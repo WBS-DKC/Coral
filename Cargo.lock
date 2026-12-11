@@ -230,6 +230,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "coralc_codegen_gpu"
+version = "0.1.0"
+dependencies = [
+ "coralc_ast",
+ "coralc_codegen",
+ "coralc_device",
+ "coralc_diag",
+ "coralc_hir",
+ "coralc_lexer",
+ "coralc_mir",
+ "coralc_mono",
+ "coralc_parser",
+ "coralc_span",
+ "coralc_typeck",
+ "llvm-sys",
+]
+
+[[package]]
 name = "coralc_codegen_llvm"
 version = "0.1.0"
 dependencies = [

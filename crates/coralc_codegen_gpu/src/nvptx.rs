@@ -1,0 +1,930 @@
+//! Lowering of device MonoMIR instances to an LLVM NVPTX module and PTX text.
+//!
+//! One LLVM function is produced per selected instance: kernels become PTX
+//! entries through the `nvptx_kernel` attribute, helpers get internal linkage.
+//! Every scalar local becomes an `alloca` slot in the entry block; reads load
+//! and writes store, and the backend's optimizers promote the slots to SSA
+//! registers before PTX emission. The structure mirrors the CPU LLVM backend
+//! (design §11.2) so both lowerings of one MonoMIR stay comparable.
+//!
+//! Compile-time information that carries no machine meaning — `StorageLive`,
+//! `StorageDead`, tag checks and `trust` claims — is dropped here because tag
+//! analysis already proved the program correct (design §7.4).
+
+use std::collections::BTreeSet;
+
+use coralc_ast::expressions::{BinaryOpKind, UnaryOpKind};
+use coralc_codegen::CodegenError;
+use coralc_codegen::abi::bitwise_copyable;
+use coralc_codegen::literals::{
+    fits_signed, fits_unsigned, invalid_constant, parse_float, parse_int, parse_uint,
+};
+use coralc_codegen::symbols::mangle;
+use coralc_device::Family;
+use coralc_mir::{
+    BlockId, Body, Callee, DropKind, Local, Operand, Place, Rvalue, Statement, StatementKind,
+    Terminator, TerminatorKind,
+};
+use coralc_mono::{Instance, MonoOutput};
+use coralc_typeck::{CheckOutput, FloatTy, IntTy, Ty, UintTy};
+use llvm_sys::prelude::{LLVMBasicBlockRef, LLVMTypeRef, LLVMValueRef};
+use llvm_sys::{LLVMIntPredicate, LLVMRealPredicate};
+
+use crate::llvm::{Emitter, Opcode, backend_error};
+use crate::{DeviceFormat, DeviceImage, PtxOptions, select};
+
+/// Compiles the device instances into one PTX image.
+///
+/// # Errors
+///
+/// Returns [`CodegenError`] for the first instance that cannot be lowered or
+/// when LLVM fails to emit the module.
+pub(crate) fn compile(
+    output: &MonoOutput,
+    checked: &CheckOutput,
+    options: &PtxOptions,
+) -> Result<DeviceImage, CodegenError> {
+    let selected = select(output, checked, Family::Cuda)?;
+    let mut emitter = Emitter::new(&options.cpu)?;
+    let mut kernels = Vec::new();
+    let mut device_functions = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (index, instance) in selected.instances.iter().enumerate() {
+        let is_kernel = selected.kernels.contains(&index);
+        let symbol = mangle(&instance.symbol);
+        if !seen.insert(symbol.clone()) {
+            return Err(backend_error(
+                &instance.symbol,
+                format!("mangled symbol `{symbol}` is not unique in the device module"),
+            ));
+        }
+        lower_instance(&mut emitter, instance, &selected.instances, is_kernel)?;
+        if is_kernel {
+            kernels.push(symbol);
+        } else {
+            device_functions.push(symbol);
+        }
+    }
+    let bytes = emitter.emit_ptx()?;
+    Ok(DeviceImage {
+        format: DeviceFormat::Ptx,
+        bytes,
+        kernels,
+        device_functions,
+    })
+}
+
+/// The LLVM types of a lowered body: parameters in order and the return type
+/// (`None` for unit).
+struct Signature {
+    params: Vec<(Local, LLVMTypeRef)>,
+    ret: Option<LLVMTypeRef>,
+}
+
+/// LLVM signature of a lowered body.
+fn signature_of(emitter: &Emitter, body: &Body) -> Result<Signature, CodegenError> {
+    let mut params = Vec::with_capacity(body.arg_count);
+    for index in 1..=body.arg_count {
+        let Some(local) = body.locals.get(index) else {
+            continue;
+        };
+        if let Some(llvm) = scalar_llvm_type(emitter, &local.ty)? {
+            params.push((index, llvm));
+        }
+    }
+    let ret = match body.locals.first() {
+        Some(local) => scalar_llvm_type(emitter, &local.ty)?,
+        None => None,
+    };
+    Ok(Signature { params, ret })
+}
+
+/// LLVM type of a scalar device local; `None` for unit.
+fn scalar_llvm_type(emitter: &Emitter, ty: &Ty) -> Result<Option<LLVMTypeRef>, CodegenError> {
+    let Some(shape) = shape_of(ty) else {
+        return Err(unsupported_type(ty));
+    };
+    let llvm = match shape {
+        Shape::Unit => return Ok(None),
+        Shape::Bool => emitter.int_type(8)?,
+        Shape::Int { bits, .. } => emitter.int_type(bits)?,
+        Shape::Float { bits } => emitter.float_type(bits)?,
+    };
+    Ok(Some(llvm))
+}
+
+/// Machine shape of a scalar Coral type.
+#[derive(Clone, Copy)]
+enum Shape {
+    Unit,
+    Bool,
+    Int { bits: u32, signed: bool },
+    Float { bits: u32 },
+}
+
+/// Shape of `ty`, or `None` when the device slice has no lowering for it.
+fn shape_of(ty: &Ty) -> Option<Shape> {
+    Some(match ty {
+        Ty::Unit => Shape::Unit,
+        Ty::Bool => Shape::Bool,
+        Ty::Int(int) => Shape::Int {
+            bits: match int {
+                IntTy::I8 => 8,
+                IntTy::I16 => 16,
+                IntTy::I32 => 32,
+                IntTy::I64 => 64,
+                IntTy::I128 | IntTy::Isize => return None,
+            },
+            signed: true,
+        },
+        Ty::Uint(uint) => Shape::Int {
+            bits: match uint {
+                UintTy::U8 => 8,
+                UintTy::U16 => 16,
+                UintTy::U32 => 32,
+                UintTy::U64 => 64,
+                UintTy::U128 | UintTy::Usize => return None,
+            },
+            signed: false,
+        },
+        Ty::Float(float) => Shape::Float {
+            bits: match float {
+                FloatTy::F16 => return None,
+                FloatTy::F32 => 32,
+                FloatTy::F64 => 64,
+            },
+        },
+        _ => return None,
+    })
+}
+
+/// Width in bits and whether the shape is a float.
+fn shape_bits(shape: Shape) -> (u32, bool) {
+    match shape {
+        Shape::Unit => (0, false),
+        Shape::Bool => (8, false),
+        Shape::Int { bits, .. } => (bits, false),
+        Shape::Float { bits } => (bits, true),
+    }
+}
+
+/// Builds the error for a type outside the device slice.
+fn unsupported_type(ty: &Ty) -> CodegenError {
+    CodegenError::UnsupportedType {
+        ty: format!("{ty:?}"),
+    }
+}
+
+/// Builds an unsupported-MIR error for `instance`.
+fn unsupported(instance: &str, detail: impl Into<String>) -> CodegenError {
+    CodegenError::UnsupportedMir {
+        instance: instance.to_owned(),
+        detail: detail.into(),
+    }
+}
+
+/// Lowering state of one instance.
+struct Lower<'a> {
+    emitter: &'a mut Emitter,
+    body: &'a Body,
+    locals: &'a Locals,
+    instances: &'a [&'a Instance],
+    blocks: &'a [LLVMBasicBlockRef],
+    name: &'a str,
+}
+
+/// One alloca slot per lowered local.
+struct Locals {
+    slots: Vec<Option<(LLVMTypeRef, LLVMValueRef)>>,
+}
+
+impl Locals {
+    fn slot(&self, local: Local) -> Option<(LLVMTypeRef, LLVMValueRef)> {
+        self.slots.get(local).copied().flatten()
+    }
+}
+
+/// Lowers one monomorphized instance into an LLVM function.
+fn lower_instance(
+    emitter: &mut Emitter,
+    instance: &Instance,
+    instances: &[&Instance],
+    is_kernel: bool,
+) -> Result<(), CodegenError> {
+    let body = &instance.body;
+    let name = instance.symbol.as_str();
+    if is_kernel && !matches!(body.locals.first().map(|local| &local.ty), Some(Ty::Unit)) {
+        return Err(backend_error(
+            name,
+            "a kernel entry point must return `()` so PTX can spell it as `.entry`",
+        ));
+    }
+    let signature = signature_of(emitter, body)?;
+    let param_types: Vec<LLVMTypeRef> = signature.params.iter().map(|(_, ty)| *ty).collect();
+    let ret_type = signature.ret.unwrap_or_else(|| emitter.void_type());
+    let function_type = emitter.function_type(ret_type, &param_types);
+    let function = emitter.declare_function(&mangle(name), function_type, is_kernel, is_kernel)?;
+
+    let blocks: Vec<LLVMBasicBlockRef> = (0..body.blocks.len())
+        .map(|index| emitter.append_block(function, &format!("bb{index}")))
+        .collect();
+
+    // Slots live in the entry block; every other block is dominated by it.
+    let first = blocks
+        .first()
+        .copied()
+        .ok_or_else(|| unsupported(name, "the body has no basic blocks"))?;
+    emitter.position_at_end(first);
+    let mut slots: Vec<Option<(LLVMTypeRef, LLVMValueRef)>> = Vec::with_capacity(body.locals.len());
+    for (index, local) in body.locals.iter().enumerate() {
+        let Some(ty) = scalar_llvm_type(emitter, &local.ty)? else {
+            slots.push(None);
+            continue;
+        };
+        let slot = emitter.alloca(ty, &format!("local{index}"));
+        slots.push(Some((ty, slot)));
+    }
+    let locals = Locals { slots };
+    for (position, (local, ty)) in signature.params.iter().enumerate() {
+        if let Some((_, slot)) = locals.slot(*local) {
+            let value = emitter.param(function, position as u32);
+            debug_assert_eq!(emitter.value_type(value), *ty);
+            emitter.store(value, slot);
+        }
+    }
+    {
+        let mut lower = Lower {
+            emitter,
+            body,
+            locals: &locals,
+            instances,
+            blocks: &blocks,
+            name,
+        };
+        for (index, block) in body.blocks.iter().enumerate() {
+            lower.emitter.position_at_end(blocks[index]);
+            for statement in &block.statements {
+                lower.statement(statement)?;
+            }
+            let Some(terminator) = &block.terminator else {
+                return Err(unsupported(
+                    name,
+                    format!("block {index} has no terminator"),
+                ));
+            };
+            lower.terminator(terminator)?;
+        }
+    }
+    Ok(())
+}
+
+impl Lower<'_> {
+    fn statement(&mut self, statement: &Statement) -> Result<(), CodegenError> {
+        match &statement.kind {
+            StatementKind::StorageLive(_)
+            | StatementKind::StorageDead(_)
+            | StatementKind::Nop
+            | StatementKind::TagCheck { .. }
+            | StatementKind::Trust { .. } => Ok(()),
+            StatementKind::SetDropFlag(flag, _) => {
+                if self.needs_drop_glue() {
+                    return Err(unsupported(self.name, format!("drop flag {flag}")));
+                }
+                // Every device local is bitwise-copyable, so the flag can never
+                // enable a destructor and its update has no machine meaning.
+                Ok(())
+            }
+            StatementKind::Await(state) => {
+                Err(unsupported(self.name, format!("suspension point {state}")))
+            }
+            StatementKind::Assign(place, rvalue) => self.assign(place, rvalue),
+        }
+    }
+
+    fn assign(&mut self, place: &Place, rvalue: &Rvalue) -> Result<(), CodegenError> {
+        self.reject_projections(place, "assignment")?;
+        let hint = self.local_type(place.local);
+        let value = self.rvalue(rvalue, hint.as_ref())?;
+        let (Some((_, slot)), Some(value)) = (self.locals.slot(place.local), value) else {
+            return Ok(());
+        };
+        self.emitter.store(value, slot);
+        Ok(())
+    }
+
+    fn terminator(&mut self, terminator: &Terminator) -> Result<(), CodegenError> {
+        match &terminator.kind {
+            TerminatorKind::Goto(target) => {
+                let block = self.block(*target)?;
+                self.emitter.branch(block);
+                Ok(())
+            }
+            TerminatorKind::SwitchInt {
+                operand,
+                targets,
+                otherwise,
+            } => self.switch(operand, targets, *otherwise),
+            TerminatorKind::Call {
+                callee,
+                args,
+                dest,
+                target,
+                unwind,
+            } => self.call(callee, args, dest, *target, unwind),
+            TerminatorKind::Drop { place, target } => {
+                if !self.drop_is_noop(place.local) {
+                    return Err(unsupported(
+                        self.name,
+                        format!("drop of local {} needs drop glue", place.local),
+                    ));
+                }
+                let block = self.block(*target)?;
+                self.emitter.branch(block);
+                Ok(())
+            }
+            TerminatorKind::Return => {
+                let Some((_, slot)) = self.locals.slot(self.body.return_local) else {
+                    self.emitter.ret_void();
+                    return Ok(());
+                };
+                let value = self.emitter.load(self.local_llvm_type()?, slot);
+                self.emitter.ret(value);
+                Ok(())
+            }
+            TerminatorKind::Unreachable => {
+                self.emitter.unreachable();
+                Ok(())
+            }
+        }
+    }
+
+    /// LLVM return type of the body, resolved through the return local.
+    fn local_llvm_type(&self) -> Result<LLVMTypeRef, CodegenError> {
+        let Some(local) = self.body.locals.first() else {
+            return Err(unsupported(self.name, "the body has no return local"));
+        };
+        scalar_llvm_type(self.emitter, &local.ty)?
+            .ok_or_else(|| unsupported(self.name, "the return local has no storage"))
+    }
+
+    fn switch(
+        &mut self,
+        operand: &Operand,
+        targets: &[(i128, BlockId)],
+        otherwise: BlockId,
+    ) -> Result<(), CodegenError> {
+        let hint = self.operand_type(operand);
+        let scrutinee = self.operand(operand, hint.as_ref())?;
+        let scrutinee_type = self.emitter.value_type(scrutinee);
+        let default = self.block(otherwise)?;
+        let switch = self.emitter.switch(scrutinee, default, targets.len());
+        for (value, target) in targets {
+            let expected = i64::try_from(*value).map_err(|_| {
+                unsupported(self.name, format!("switch arm {value} exceeds 64 bits"))
+            })?;
+            let constant = self
+                .emitter
+                .const_int(scrutinee_type, expected.cast_unsigned(), true);
+            let block = self.block(*target)?;
+            self.emitter.switch_case(switch, constant, block);
+        }
+        Ok(())
+    }
+
+    fn call(
+        &mut self,
+        callee: &Callee,
+        args: &[Operand],
+        dest: &Place,
+        next: BlockId,
+        unwind: &Option<BlockId>,
+    ) -> Result<(), CodegenError> {
+        if unwind.is_some() {
+            return Err(unsupported(self.name, "unwind edges"));
+        }
+        self.reject_projections(dest, "call destination")?;
+        let instance = match callee {
+            Callee::Function { .. } => self.resolve(callee)?,
+            _ => {
+                return Err(unsupported(
+                    self.name,
+                    "device code may only call `#[device]` functions",
+                ));
+            }
+        };
+        let Some(instance) = instance else {
+            return Err(unsupported(
+                self.name,
+                "call target has no device instance in this build",
+            ));
+        };
+        let signature = signature_of(self.emitter, &instance.body)?;
+        let symbol = mangle(&instance.symbol);
+        let param_types: Vec<LLVMTypeRef> = signature.params.iter().map(|(_, ty)| *ty).collect();
+        let ret_type = signature.ret.unwrap_or_else(|| self.emitter.void_type());
+        let function_type = self.emitter.function_type(ret_type, &param_types);
+        let function = self
+            .emitter
+            .declare_function(&symbol, function_type, false, false)?;
+        let hints = parameter_types(&instance.body);
+        let mut values = Vec::with_capacity(args.len());
+        for (position, arg) in args.iter().enumerate() {
+            let hint = hints.get(position).and_then(|hint| hint.as_ref());
+            values.push(self.operand(arg, hint)?);
+        }
+        let call = self.emitter.call(function_type, function, &values);
+        if let (Some((_, slot)), true) = (self.locals.slot(dest.local), signature.ret.is_some()) {
+            self.emitter.store(call, slot);
+        }
+        let block = self.block(next)?;
+        self.emitter.branch(block);
+        Ok(())
+    }
+
+    /// Finds the device instance a `Callee::Function` refers to.
+    fn resolve(&self, callee: &Callee) -> Result<Option<&Instance>, CodegenError> {
+        let Callee::Function {
+            module,
+            name,
+            type_args,
+            ..
+        } = callee
+        else {
+            return Err(unsupported(self.name, "callee is not a function item"));
+        };
+        Ok(self.instances.iter().copied().find(|instance| {
+            &instance.body.module == module
+                && &instance.body.name == name
+                && (type_args.is_empty() || instance.key.types == *type_args)
+        }))
+    }
+
+    fn block(&self, index: BlockId) -> Result<LLVMBasicBlockRef, CodegenError> {
+        self.blocks
+            .get(index)
+            .copied()
+            .ok_or_else(|| unsupported(self.name, format!("missing block {index}")))
+    }
+
+    fn rvalue(
+        &mut self,
+        rvalue: &Rvalue,
+        hint: Option<&Ty>,
+    ) -> Result<Option<LLVMValueRef>, CodegenError> {
+        match rvalue {
+            Rvalue::Use(operand) => self.operand(operand, hint).map(Some),
+            Rvalue::Copy(place) | Rvalue::Move(place) => self.place(place).map(Some),
+            Rvalue::BinaryOp(op, lhs, rhs) => {
+                let ty = self
+                    .operand_type(lhs)
+                    .or_else(|| self.operand_type(rhs))
+                    .or_else(|| hint.cloned())
+                    .ok_or_else(|| unsupported(self.name, format!("untyped binary {op:?}")))?;
+                let left = self.operand(lhs, Some(&ty))?;
+                let right = self.operand(rhs, Some(&ty))?;
+                self.binary(*op, left, right, &ty).map(Some)
+            }
+            Rvalue::UnaryOp(op, operand) => {
+                let ty = self
+                    .operand_type(operand)
+                    .or_else(|| hint.cloned())
+                    .ok_or_else(|| unsupported(self.name, format!("untyped unary {op:?}")))?;
+                let value = self.operand(operand, Some(&ty))?;
+                self.unary(*op, value, &ty).map(Some)
+            }
+            Rvalue::Cast(operand, ty) => {
+                let source = self.operand_type(operand).unwrap_or_else(|| ty.clone());
+                let value = self.operand(operand, Some(&source))?;
+                self.cast(value, &source, ty).map(Some)
+            }
+            Rvalue::Ref(_, mutability) => Err(unsupported(
+                self.name,
+                format!("{mutability:?} borrow of a place"),
+            )),
+            Rvalue::Aggregate(kind, _) => {
+                Err(unsupported(self.name, format!("aggregate {kind:?}")))
+            }
+            Rvalue::Len(place) => Err(unsupported(
+                self.name,
+                format!("length of local {}", place.local),
+            )),
+            Rvalue::Discriminant(place) => Err(unsupported(
+                self.name,
+                format!("discriminant of local {}", place.local),
+            )),
+            Rvalue::DropFlag(flag) => {
+                if self.needs_drop_glue() {
+                    return Err(unsupported(self.name, format!("drop flag {flag} read")));
+                }
+                Ok(Some(self.emitter.const_int(
+                    self.emitter.int_type(8)?,
+                    0,
+                    false,
+                )))
+            }
+            Rvalue::Repeat(_, count) => {
+                Err(unsupported(self.name, format!("array repeat of {count}")))
+            }
+            Rvalue::TensorOp(kind, _) => {
+                Err(unsupported(self.name, format!("tensor operation {kind:?}")))
+            }
+        }
+    }
+
+    fn operand(
+        &mut self,
+        operand: &Operand,
+        hint: Option<&Ty>,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) => self.place(place),
+            Operand::Constant(text) => {
+                let Some(ty) = hint else {
+                    return Err(CodegenError::InvalidConstant {
+                        instance: self.name.to_owned(),
+                        text: text.clone(),
+                        ty: "unknown".to_owned(),
+                    });
+                };
+                constant(self.emitter, text, ty, self.name)
+            }
+            Operand::FnRef(name) => Err(unsupported(
+                self.name,
+                format!("function item `{name}` used as a value"),
+            )),
+        }
+    }
+
+    fn place(&mut self, place: &Place) -> Result<LLVMValueRef, CodegenError> {
+        self.reject_projections(place, "operand")?;
+        let Some((ty, slot)) = self.locals.slot(place.local) else {
+            return Err(unsupported(
+                self.name,
+                format!("local {} has no register storage", place.local),
+            ));
+        };
+        Ok(self.emitter.load(ty, slot))
+    }
+
+    fn reject_projections(&self, place: &Place, what: &str) -> Result<(), CodegenError> {
+        if place.projections.is_empty() {
+            Ok(())
+        } else {
+            Err(unsupported(self.name, format!("{what} with projections")))
+        }
+    }
+
+    fn operand_type(&self, operand: &Operand) -> Option<Ty> {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) if place.projections.is_empty() => {
+                self.local_type(place.local)
+            }
+            _ => None,
+        }
+    }
+
+    fn local_type(&self, local: Local) -> Option<Ty> {
+        self.body.locals.get(local).map(|local| local.ty.clone())
+    }
+
+    /// Whether any device local of this body needs a destructor.
+    fn needs_drop_glue(&self) -> bool {
+        self.body
+            .locals
+            .iter()
+            .any(|local| local.drop_kind == DropKind::Drop && !bitwise_copyable(&local.ty))
+    }
+
+    /// Whether dropping `local` is a no-op.
+    fn drop_is_noop(&self, local: Local) -> bool {
+        self.body
+            .locals
+            .get(local)
+            .is_none_or(|local| local.drop_kind == DropKind::Copy || !self.needs_drop_glue())
+    }
+
+    fn binary(
+        &mut self,
+        op: BinaryOpKind,
+        lhs: LLVMValueRef,
+        rhs: LLVMValueRef,
+        ty: &Ty,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        let Some(shape) = shape_of(ty) else {
+            return Err(unsupported_type(ty));
+        };
+        let lhs_type = self.emitter.value_type(lhs);
+        let rhs_type = self.emitter.value_type(rhs);
+        let rhs = if rhs_type == lhs_type {
+            rhs
+        } else {
+            self.coerce(rhs, rhs_type, lhs_type, shape, shape)?
+        };
+        match shape {
+            Shape::Float { .. } => self.binary_float(op, lhs, rhs),
+            Shape::Bool => self.binary_bool(op, lhs, rhs),
+            Shape::Int { signed, .. } => self.binary_int(op, lhs, rhs, signed),
+            Shape::Unit => Err(unsupported(self.name, format!("binary {op:?} on unit"))),
+        }
+    }
+
+    fn binary_int(
+        &mut self,
+        op: BinaryOpKind,
+        lhs: LLVMValueRef,
+        rhs: LLVMValueRef,
+        signed: bool,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        if op.is_comparison() {
+            let Some(predicate) = int_predicate(op, signed) else {
+                return Err(unsupported(self.name, format!("comparison {op:?}")));
+            };
+            let flag = self.emitter.icmp(predicate, lhs, rhs);
+            return Ok(self.bool_result(flag));
+        }
+        let opcode = match op {
+            BinaryOpKind::Add => Opcode::Add,
+            BinaryOpKind::Sub => Opcode::Sub,
+            BinaryOpKind::Mul => Opcode::Mul,
+            BinaryOpKind::Div if signed => Opcode::SDiv,
+            BinaryOpKind::Div => Opcode::UDiv,
+            BinaryOpKind::Rem if signed => Opcode::SRem,
+            BinaryOpKind::Rem => Opcode::URem,
+            BinaryOpKind::Shl => Opcode::Shl,
+            BinaryOpKind::Shr if signed => Opcode::AShr,
+            BinaryOpKind::Shr => Opcode::LShr,
+            BinaryOpKind::BitAnd | BinaryOpKind::And => Opcode::And,
+            BinaryOpKind::BitOr | BinaryOpKind::Or => Opcode::Or,
+            BinaryOpKind::BitXor => Opcode::Xor,
+            BinaryOpKind::Pow => {
+                return Err(unsupported(self.name, "`**` needs a runtime helper"));
+            }
+            BinaryOpKind::MatMul => {
+                return Err(unsupported(self.name, "`@` needs the tensor runtime"));
+            }
+            other => {
+                return Err(unsupported(self.name, format!("integer binary {other:?}")));
+            }
+        };
+        Ok(self.emitter.binary(opcode, lhs, rhs))
+    }
+
+    fn binary_float(
+        &mut self,
+        op: BinaryOpKind,
+        lhs: LLVMValueRef,
+        rhs: LLVMValueRef,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        if op.is_comparison() {
+            let Some(predicate) = float_predicate(op) else {
+                return Err(unsupported(self.name, format!("comparison {op:?}")));
+            };
+            let flag = self.emitter.fcmp(predicate, lhs, rhs);
+            return Ok(self.bool_result(flag));
+        }
+        let opcode = match op {
+            BinaryOpKind::Add => Opcode::FAdd,
+            BinaryOpKind::Sub => Opcode::FSub,
+            BinaryOpKind::Mul => Opcode::FMul,
+            BinaryOpKind::Div => Opcode::FDiv,
+            other => {
+                return Err(unsupported(self.name, format!("float binary {other:?}")));
+            }
+        };
+        Ok(self.emitter.binary(opcode, lhs, rhs))
+    }
+
+    fn binary_bool(
+        &mut self,
+        op: BinaryOpKind,
+        lhs: LLVMValueRef,
+        rhs: LLVMValueRef,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        let value = match op {
+            BinaryOpKind::And => self.emitter.binary(Opcode::And, lhs, rhs),
+            BinaryOpKind::Or => self.emitter.binary(Opcode::Or, lhs, rhs),
+            BinaryOpKind::Eq => {
+                let flag = self.emitter.icmp(LLVMIntPredicate::LLVMIntEQ, lhs, rhs);
+                return Ok(self.bool_result(flag));
+            }
+            BinaryOpKind::Ne => {
+                let flag = self.emitter.icmp(LLVMIntPredicate::LLVMIntNE, lhs, rhs);
+                return Ok(self.bool_result(flag));
+            }
+            other => {
+                return Err(unsupported(self.name, format!("bool binary {other:?}")));
+            }
+        };
+        Ok(value)
+    }
+
+    fn unary(
+        &mut self,
+        op: UnaryOpKind,
+        value: LLVMValueRef,
+        ty: &Ty,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        let Some(shape) = shape_of(ty) else {
+            return Err(unsupported_type(ty));
+        };
+        match op {
+            UnaryOpKind::Neg => match shape {
+                Shape::Float { .. } => Ok(self.emitter.fneg(value)),
+                Shape::Int { .. } => Ok(self.emitter.neg(value)),
+                Shape::Unit | Shape::Bool => {
+                    Err(unsupported(self.name, format!("negation of {ty:?}")))
+                }
+            },
+            UnaryOpKind::Not => match shape {
+                Shape::Bool => {
+                    let one = self.emitter.const_int(self.emitter.int_type(8)?, 1, false);
+                    Ok(self.emitter.binary(Opcode::Xor, value, one))
+                }
+                Shape::Int { .. } => Ok(self.emitter.not(value)),
+                Shape::Unit | Shape::Float { .. } => {
+                    Err(unsupported(self.name, format!("bitwise not of {ty:?}")))
+                }
+            },
+            UnaryOpKind::Deref => Err(unsupported(self.name, "dereference")),
+            UnaryOpKind::Ref { mutable } => Err(unsupported(
+                self.name,
+                format!("address-of with mutability {mutable}"),
+            )),
+            UnaryOpKind::Move => Err(unsupported(self.name, "move prefix")),
+        }
+    }
+
+    fn cast(
+        &mut self,
+        value: LLVMValueRef,
+        source_ty: &Ty,
+        ty: &Ty,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        let Some(target_shape) = shape_of(ty) else {
+            return Err(unsupported_type(ty));
+        };
+        let Some(target) = scalar_llvm_type(self.emitter, ty)? else {
+            return Err(unsupported_type(ty));
+        };
+        let Some(source_shape) = shape_of(source_ty) else {
+            return Err(unsupported_type(source_ty));
+        };
+        let source = self.emitter.value_type(value);
+        self.coerce(value, source, target, source_shape, target_shape)
+    }
+
+    /// Widens, narrows or converts between two LLVM scalar types.
+    ///
+    /// Widening and int→float conversions follow the source signedness
+    /// (spec §3.5: sign extension, two's complement); float→int conversions
+    /// follow the target signedness.
+    fn coerce(
+        &mut self,
+        value: LLVMValueRef,
+        from: LLVMTypeRef,
+        to: LLVMTypeRef,
+        source: Shape,
+        target: Shape,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        if from == to {
+            return Ok(value);
+        }
+        let signed_from = matches!(source, Shape::Int { signed: true, .. });
+        let signed_to = matches!(target, Shape::Int { signed: true, .. });
+        let (from_bits, from_float) = shape_bits(source);
+        let (to_bits, to_float) = shape_bits(target);
+        if from_bits == 0 || to_bits == 0 {
+            return Err(unsupported(self.name, "cast between non-scalar shapes"));
+        }
+        Ok(match (from_float, to_float) {
+            (false, false) if to_bits > from_bits => {
+                if signed_from {
+                    self.emitter.sext(value, to)
+                } else {
+                    self.emitter.zext(value, to)
+                }
+            }
+            (false, false) => self.emitter.trunc(value, to),
+            (false, true) => {
+                if signed_from {
+                    self.emitter.si_to_fp(value, to)
+                } else {
+                    self.emitter.ui_to_fp(value, to)
+                }
+            }
+            (true, false) => {
+                if signed_to {
+                    self.emitter.fp_to_si(value, to)
+                } else {
+                    self.emitter.fp_to_ui(value, to)
+                }
+            }
+            (true, true) if to_bits > from_bits => self.emitter.fp_ext(value, to),
+            (true, true) => self.emitter.fp_trunc(value, to),
+        })
+    }
+
+    fn bool_result(&mut self, flag: LLVMValueRef) -> LLVMValueRef {
+        let flag_type = self.emitter.value_type(flag);
+        let bool_type = self.emitter.int_type(8).unwrap_or(flag_type);
+        if flag_type == bool_type {
+            return flag;
+        }
+        self.emitter.zext(flag, bool_type)
+    }
+}
+
+/// Types of a body's parameters, indexed by argument position.
+fn parameter_types(body: &Body) -> Vec<Option<Ty>> {
+    body.locals
+        .iter()
+        .skip(1)
+        .take(body.arg_count)
+        .map(|local| Some(local.ty.clone()))
+        .collect()
+}
+
+/// Materializes one MIR constant of a scalar device type.
+fn constant(
+    emitter: &Emitter,
+    text: &str,
+    ty: &Ty,
+    instance: &str,
+) -> Result<LLVMValueRef, CodegenError> {
+    let Some(shape) = shape_of(ty) else {
+        return Err(unsupported_type(ty));
+    };
+    let Some(llvm) = scalar_llvm_type(emitter, ty)? else {
+        return Err(unsupported_type(ty));
+    };
+    let invalid = || invalid_constant(instance, text, ty);
+    match shape {
+        Shape::Bool => {
+            let flag = match text.trim() {
+                "true" => 1,
+                "false" => 0,
+                _ => return Err(invalid()),
+            };
+            Ok(emitter.const_int(llvm, flag, false))
+        }
+        Shape::Int { bits, signed } => {
+            let value = if signed {
+                let value = parse_int(text).ok_or_else(invalid)?;
+                if !fits_signed(value, bits) {
+                    return Err(invalid());
+                }
+                value.cast_unsigned()
+            } else {
+                let value = parse_uint(text).ok_or_else(invalid)?;
+                if !fits_unsigned(value, bits) {
+                    return Err(invalid());
+                }
+                value
+            };
+            Ok(emitter.const_int(llvm, value, signed))
+        }
+        Shape::Float { bits } => {
+            let value = parse_float(text).ok_or_else(invalid)?;
+            if bits == 32 {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "the literal is re-read as the narrower float type it was written with"
+                )]
+                let narrow = value as f32;
+                Ok(emitter.const_real(llvm, f64::from(narrow)))
+            } else {
+                Ok(emitter.const_real(llvm, value))
+            }
+        }
+        Shape::Unit => Err(unsupported_type(ty)),
+    }
+}
+
+fn int_predicate(op: BinaryOpKind, signed: bool) -> Option<LLVMIntPredicate> {
+    Some(match (op, signed) {
+        (BinaryOpKind::Eq, _) => LLVMIntPredicate::LLVMIntEQ,
+        (BinaryOpKind::Ne, _) => LLVMIntPredicate::LLVMIntNE,
+        (BinaryOpKind::Lt, true) => LLVMIntPredicate::LLVMIntSLT,
+        (BinaryOpKind::Lt, false) => LLVMIntPredicate::LLVMIntULT,
+        (BinaryOpKind::Le, true) => LLVMIntPredicate::LLVMIntSLE,
+        (BinaryOpKind::Le, false) => LLVMIntPredicate::LLVMIntULE,
+        (BinaryOpKind::Gt, true) => LLVMIntPredicate::LLVMIntSGT,
+        (BinaryOpKind::Gt, false) => LLVMIntPredicate::LLVMIntUGT,
+        (BinaryOpKind::Ge, true) => LLVMIntPredicate::LLVMIntSGE,
+        (BinaryOpKind::Ge, false) => LLVMIntPredicate::LLVMIntUGE,
+        _ => return None,
+    })
+}
+
+fn float_predicate(op: BinaryOpKind) -> Option<LLVMRealPredicate> {
+    Some(match op {
+        BinaryOpKind::Eq => LLVMRealPredicate::LLVMRealOEQ,
+        // Unordered: NaN compares not-equal, as with Cranelift's `NotEqual`.
+        BinaryOpKind::Ne => LLVMRealPredicate::LLVMRealUNE,
+        BinaryOpKind::Lt => LLVMRealPredicate::LLVMRealOLT,
+        BinaryOpKind::Le => LLVMRealPredicate::LLVMRealOLE,
+        BinaryOpKind::Gt => LLVMRealPredicate::LLVMRealOGT,
+        BinaryOpKind::Ge => LLVMRealPredicate::LLVMRealOGE,
+        _ => return None,
+    })
+}

@@ -47,6 +47,9 @@ if ($llvmPrefix) {
     Write-Host "==> cargo clippy (backend with the llvm feature)"
     cargo clippy -p coralc_codegen_llvm --features llvm --all-targets --locked -- -D warnings
     Assert-LastExit
+    Write-Host "==> cargo clippy (GPU backend with the llvm feature)"
+    cargo clippy -p coralc_codegen_gpu --features llvm --all-targets --locked -- -D warnings
+    Assert-LastExit
 }
 
 # `coralrt_core` is a standalone `#![no_std]` package (see the root Cargo.toml
@@ -78,6 +81,9 @@ if ($driverLlvmArgs.Count -gt 0) {
     Write-Host "==> cargo test (backend with the llvm feature)"
     cargo test -p coralc_codegen_llvm --features llvm --all-targets --locked
     Assert-LastExit
+    Write-Host "==> cargo test (GPU backend with the llvm feature)"
+    cargo test -p coralc_codegen_gpu --features llvm --all-targets --locked
+    Assert-LastExit
 }
 
 Write-Host "==> cargo test --doc"
@@ -98,6 +104,9 @@ Assert-LastExit
 if ($llvmPrefix) {
     Write-Host "==> cargo doc (backend with the llvm feature)"
     cargo doc -p coralc_codegen_llvm --features llvm --no-deps --document-private-items --locked
+    Assert-LastExit
+    Write-Host "==> cargo doc (GPU backend with the llvm feature)"
+    cargo doc -p coralc_codegen_gpu --features llvm --no-deps --document-private-items --locked
     Assert-LastExit
 }
 

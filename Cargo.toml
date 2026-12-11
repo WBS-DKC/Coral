@@ -20,6 +20,7 @@ members = [
     "crates/coralc_codegen",
     "crates/coralc_codegen_cranelift",
     "crates/coralc_codegen_llvm",
+    "crates/coralc_codegen_gpu",
     "crates/coralc_metadata",
     "crates/coralc_driver",
     "runtime/coralrt_jit",

@@ -81,7 +81,7 @@ pub(crate) enum VariantFieldLayout {
 
 /// Which device-code attribute marks a callable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeviceKind {
+pub enum DeviceKind {
     /// `#[kernel]`: an entry point launched by the host.
     Kernel,
     /// `#[device]`: a helper callable from device code.
@@ -90,7 +90,7 @@ pub(crate) enum DeviceKind {
 
 /// Parsed device-code attribute of one callable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DeviceAttr {
+pub struct DeviceAttr {
     /// Kernel or device helper.
     pub kind: DeviceKind,
     /// Deployment family the item is restricted to; `None` is portable.
@@ -170,6 +170,7 @@ pub(crate) fn check(krate: &HirCrate, source: &SourceFile) -> CheckOutput {
         signature_by_hir,
         def_names,
         proc_inference,
+        device: facts.device,
         diagnostics,
     }
 }

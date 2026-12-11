@@ -41,6 +41,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 if [[ ${#driver_llvm_args[@]} -gt 0 ]]; then
     echo "==> cargo clippy (backend with the llvm feature)"
     cargo clippy -p coralc_codegen_llvm --features llvm --all-targets --locked -- -D warnings
+    echo "==> cargo clippy (GPU backend with the llvm feature)"
+    cargo clippy -p coralc_codegen_gpu --features llvm --all-targets --locked -- -D warnings
 fi
 
 # `coralrt_core` is a standalone `#![no_std]` package (see the root Cargo.toml
@@ -67,6 +69,8 @@ if [[ ${#driver_llvm_args[@]} -gt 0 ]]; then
     cargo test "${driver_llvm_args[@]}" --all-targets --locked
     echo "==> cargo test (backend with the llvm feature)"
     cargo test -p coralc_codegen_llvm --features llvm --all-targets --locked
+    echo "==> cargo test (GPU backend with the llvm feature)"
+    cargo test -p coralc_codegen_gpu --features llvm --all-targets --locked
 fi
 
 echo "==> cargo test --doc"
@@ -83,6 +87,8 @@ cargo doc --workspace --no-deps --document-private-items --locked
 if [[ ${#driver_llvm_args[@]} -gt 0 ]]; then
     echo "==> cargo doc (backend with the llvm feature)"
     cargo doc -p coralc_codegen_llvm --features llvm --no-deps --document-private-items --locked
+    echo "==> cargo doc (GPU backend with the llvm feature)"
+    cargo doc -p coralc_codegen_gpu --features llvm --no-deps --document-private-items --locked
 fi
 
 echo "==> cargo build"

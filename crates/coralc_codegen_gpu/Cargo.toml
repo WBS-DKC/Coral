@@ -1,0 +1,41 @@
+[package]
+name = "coralc_codegen_gpu"
+description = "GPU device code generation for Coral (NVPTX/PTX)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Enables the real NVPTX lowering and the `llvm-sys` dependency, which needs an
+# LLVM 21.1 installation with the NVPTX target at build time
+# (`LLVM_SYS_211_PREFIX`). Without the feature the crate compiles a stub that
+# reports the missing feature, so `cargo check --workspace` succeeds on hosts
+# that have no LLVM toolchain.
+llvm = ["dep:llvm-sys"]
+
+[dependencies]
+coralc_ast = { path = "../coralc_ast" }
+coralc_codegen = { path = "../coralc_codegen" }
+coralc_device = { path = "../coralc_device" }
+coralc_mir = { path = "../coralc_mir" }
+coralc_mono = { path = "../coralc_mono" }
+coralc_typeck = { path = "../coralc_typeck" }
+llvm-sys = { workspace = true, optional = true }
+
+[dev-dependencies]
+coralc_diag = { path = "../coralc_diag" }
+coralc_hir = { path = "../coralc_hir" }
+coralc_lexer = { path = "../coralc_lexer" }
+coralc_parser = { path = "../coralc_parser" }
+coralc_span = { path = "../coralc_span" }
+
+# The integration tests lower real kernels through `llvm-sys`, so they only
+# build when the LLVM toolchain is part of the build.
+[[test]]
+name = "ptx"
+required-features = ["llvm"]
+
+[lints]
+workspace = true

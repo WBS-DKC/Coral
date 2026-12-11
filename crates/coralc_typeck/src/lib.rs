@@ -20,6 +20,7 @@ use coralc_diag::Diagnostic;
 use coralc_hir::hir::{HirCrate, HirId};
 use coralc_span::{SourceFile, Span};
 
+pub use sig::{DeviceAttr, DeviceKind};
 pub use ty::{
     ConstArgTy, ConstParam, FloatTy, GenericArgTy, GenericParams, IntTy, LocalDefId, Region, Ty,
     TypeParam, UintTy, substitute_type_params,
@@ -41,6 +42,8 @@ pub struct CheckOutput {
     /// Call-site inference templates of every `proc` with omitted annotations,
     /// keyed by signature index.
     pub proc_inference: std::collections::BTreeMap<usize, ProcInference>,
+    /// Parsed `#[kernel]`/`#[device]` attributes keyed by signature index.
+    pub device: std::collections::BTreeMap<usize, DeviceAttr>,
     /// Type checking diagnostics in production order.
     pub diagnostics: Vec<Diagnostic>,
 }
