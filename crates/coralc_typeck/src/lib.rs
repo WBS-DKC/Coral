@@ -20,7 +20,7 @@ use coralc_diag::Diagnostic;
 use coralc_hir::hir::{HirCrate, HirId};
 use coralc_span::{SourceFile, Span};
 
-pub use sig::{DeviceAttr, DeviceKind};
+pub use sig::{DeviceAttr, DeviceKind, FENCE_ORDERS, FENCE_SCOPES, ThreadBuiltin};
 pub use ty::{
     ConstArgTy, ConstParam, FloatTy, GenericArgTy, GenericParams, IntTy, LocalDefId, Region, Ty,
     TypeParam, UintTy, substitute_type_params,

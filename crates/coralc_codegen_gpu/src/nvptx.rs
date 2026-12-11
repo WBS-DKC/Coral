@@ -403,6 +403,9 @@ impl Lower<'_> {
             return Err(unsupported(self.name, "unwind edges"));
         }
         self.reject_projections(dest, "call destination")?;
+        if let Callee::Intrinsic(name) = callee {
+            return self.intrinsic(name, dest, next);
+        }
         let instance = match callee {
             Callee::Function { .. } => self.resolve(callee)?,
             _ => {
@@ -457,6 +460,104 @@ impl Lower<'_> {
                 && &instance.body.name == name
                 && (type_args.is_empty() || instance.key.types == *type_args)
         }))
+    }
+
+    /// Lowers an execution-model intrinsic encoded by MIR as
+    /// `thread::<name>[:<immediate>...]` (draft §10.1).
+    ///
+    /// Axis and fence immediates were validated by the type checker, so an
+    /// unrecognized encoding here is an internal error. Fence memory orders
+    /// all lower to a full fence of the requested scope: PTX `membar` takes
+    /// no order operand, and the stronger fence satisfies weaker orders.
+    fn intrinsic(&mut self, name: &str, dest: &Place, next: BlockId) -> Result<(), CodegenError> {
+        let rest = name
+            .strip_prefix("thread::")
+            .ok_or_else(|| unsupported(self.name, format!("unknown intrinsic `{name}`")))?;
+        let mut parts = rest.split(':');
+        let builtin = parts.next().unwrap_or_default();
+        match builtin {
+            "sync" => {
+                // LLVM 21 dropped `llvm.nvvm.barrier0`; the documented
+                // replacement is an all-thread aligned CTA barrier with a
+                // zero count. `bar.sync 0` is the PTX form.
+                let void = self.emitter.void_type();
+                let count = self.emitter.int_type(32)?;
+                let function_type = self.emitter.function_type(void, &[count]);
+                let function = self
+                    .emitter
+                    .declare_intrinsic("llvm.nvvm.barrier.cta.sync.aligned.all", function_type)?;
+                let zero = self.emitter.const_int(count, 0, false);
+                self.emitter.call(function_type, function, &[zero]);
+            }
+            "fence" => {
+                let scope = parts.next().unwrap_or_default();
+                let intrinsic = match scope {
+                    "Workgroup" => "llvm.nvvm.membar.cta",
+                    "Device" => "llvm.nvvm.membar.gl",
+                    "System" => "llvm.nvvm.membar.sys",
+                    other => {
+                        return Err(unsupported(
+                            self.name,
+                            format!("fence scope `{other}` has no device lowering"),
+                        ));
+                    }
+                };
+                let void = self.emitter.void_type();
+                self.intrinsic_call(intrinsic, void)?;
+            }
+            "global_id" | "local_id" | "block_id" | "block_dim" | "grid_dim" => {
+                let axis = parts
+                    .next()
+                    .and_then(|axis| axis.parse::<usize>().ok())
+                    .filter(|axis| *axis < 3)
+                    .ok_or_else(|| {
+                        unsupported(self.name, format!("intrinsic `{name}` has no valid axis"))
+                    })?;
+                let suffix = ["x", "y", "z"][axis];
+                let value = match builtin {
+                    "local_id" => self.read_sreg(&format!("tid.{suffix}"))?,
+                    "block_dim" => self.read_sreg(&format!("ntid.{suffix}"))?,
+                    "block_id" => self.read_sreg(&format!("ctaid.{suffix}"))?,
+                    "grid_dim" => self.read_sreg(&format!("nctaid.{suffix}"))?,
+                    _ => {
+                        let tid = self.read_sreg(&format!("tid.{suffix}"))?;
+                        let block_dim = self.read_sreg(&format!("ntid.{suffix}"))?;
+                        let block_id = self.read_sreg(&format!("ctaid.{suffix}"))?;
+                        let base = self.emitter.binary(Opcode::Mul, block_id, block_dim);
+                        self.emitter.binary(Opcode::Add, base, tid)
+                    }
+                };
+                if let Some((_, slot)) = self.locals.slot(dest.local) {
+                    self.emitter.store(value, slot);
+                }
+            }
+            other => {
+                return Err(unsupported(
+                    self.name,
+                    format!("unknown device intrinsic `thread::{other}`"),
+                ));
+            }
+        }
+        let block = self.block(next)?;
+        self.emitter.branch(block);
+        Ok(())
+    }
+
+    /// Calls a no-argument LLVM intrinsic.
+    fn intrinsic_call(
+        &mut self,
+        name: &str,
+        ret: LLVMTypeRef,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        let function_type = self.emitter.function_type(ret, &[]);
+        let function = self.emitter.declare_intrinsic(name, function_type)?;
+        Ok(self.emitter.call(function_type, function, &[]))
+    }
+
+    /// Reads one NVVM special register (`llvm.nvvm.read.ptx.sreg.<name>`).
+    fn read_sreg(&mut self, register: &str) -> Result<LLVMValueRef, CodegenError> {
+        let value_type = self.emitter.int_type(32)?;
+        self.intrinsic_call(&format!("llvm.nvvm.read.ptx.sreg.{register}"), value_type)
     }
 
     fn block(&self, index: BlockId) -> Result<LLVMBasicBlockRef, CodegenError> {

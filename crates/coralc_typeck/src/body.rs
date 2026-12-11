@@ -26,7 +26,10 @@ use coralc_span::Span;
 use crate::env::{ItemTable, ModuleLookup};
 use crate::infer::{Inference, float_suffix_ty, int_suffix_ty, is_integer, is_numeric};
 use crate::lower::Lowerer;
-use crate::sig::{DeviceAttr, EnumLayout, Facts, StructLayout, ValueDef, VariantFieldLayout};
+use crate::sig::{
+    DeviceAttr, EnumLayout, FENCE_ORDERS, FENCE_SCOPES, Facts, StructLayout, ThreadBuiltin,
+    ValueDef, VariantFieldLayout,
+};
 use crate::trait_env;
 use crate::ty::{ConstArgTy, FloatTy, GenericArgTy, GenericParams, LocalDefId, Region, Ty};
 use crate::{
@@ -70,6 +73,8 @@ pub(crate) fn check_proc_records(
 
 struct Local {
     ty: Ty,
+    /// Whether the value derives from a thread identity builtin.
+    tainted: bool,
 }
 
 /// One generic signature instantiated at a call site.
@@ -147,6 +152,13 @@ struct BodyChecker<'a> {
     /// Return variables of omitted-return `proc` calls awaiting their final
     /// resolution check at the end of the enclosing body.
     pending_proc_rets: Vec<(Span, Ty)>,
+    /// Expressions whose value provably derives from a thread identity
+    /// builtin (`thread::global_id` and friends), directly or through
+    /// operands and assignments.
+    tainted: BTreeSet<HirId>,
+    /// Nesting depth of control flow guarded by a thread-tainted condition.
+    /// A barrier inside such a context may diverge across the workgroup.
+    divergence: u32,
 }
 
 impl<'a> BodyChecker<'a> {
@@ -178,6 +190,8 @@ impl<'a> BodyChecker<'a> {
             proc_inference,
             own_omitted: Vec::new(),
             pending_proc_rets: Vec::new(),
+            tainted: BTreeSet::new(),
+            divergence: 0,
         }
     }
 }
@@ -318,6 +332,8 @@ impl BodyChecker<'_> {
         self.scopes.push(BTreeMap::new());
         self.in_init = true;
         self.recording = false;
+        self.tainted.clear();
+        self.divergence = 0;
         let ty = self.infer_expr(value);
         self.in_init = false;
         if let Some(declared) = declared {
@@ -357,6 +373,8 @@ impl BodyChecker<'_> {
         self.calls.clear();
         self.pending_proc_rets.clear();
         self.own_omitted.clear();
+        self.tainted.clear();
+        self.divergence = 0;
 
         let mut omitted: Vec<Option<Ty>> = Vec::new();
         for (param, sig_param) in params.iter().zip(signature.params.iter()) {
@@ -539,7 +557,7 @@ impl BodyChecker<'_> {
         self.scopes
             .last_mut()
             .expect("scope stack is non-empty")
-            .insert(name.to_owned(), Local { ty });
+            .insert(name.to_owned(), Local { ty, tainted: false });
     }
 
     fn lookup_local(&self, name: &str) -> Option<Ty> {
@@ -549,6 +567,68 @@ impl BodyChecker<'_> {
             }
         }
         None
+    }
+
+    /// Thread-taint of the innermost binding of `name`.
+    fn local_taint(&self, name: &str) -> bool {
+        for scope in self.scopes.iter().rev() {
+            if let Some(local) = scope.get(name) {
+                return local.tainted;
+            }
+        }
+        false
+    }
+
+    /// Marks the innermost binding of `name` as thread-tainted or clean.
+    fn set_local_taint(&mut self, name: &str, tainted: bool) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(local) = scope.get_mut(name) {
+                local.tainted = tainted;
+                return;
+            }
+        }
+    }
+
+    /// Marks every binding introduced by `pattern` as thread-tainted.
+    fn mark_pattern_tainted(&mut self, pattern: &Pattern) {
+        match &pattern.kind {
+            PatternKind::Ident {
+                name, subpattern, ..
+            } => {
+                self.set_local_taint(&name.kind.name, true);
+                if let Some(subpattern) = subpattern {
+                    self.mark_pattern_tainted(subpattern);
+                }
+            }
+            PatternKind::Paren(inner) => self.mark_pattern_tainted(inner),
+            PatternKind::Tuple { items, .. } | PatternKind::TupleStruct { items, .. } => {
+                for item in items {
+                    self.mark_pattern_tainted(item);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                for field in fields {
+                    if let coralc_ast::patterns::StructPatternFieldValue::Named {
+                        pattern: Some(pattern),
+                        ..
+                    } = &field.kind.field
+                    {
+                        self.mark_pattern_tainted(pattern);
+                    }
+                }
+            }
+            PatternKind::Or { patterns, .. } => {
+                if let Some(first) = patterns.first() {
+                    self.mark_pattern_tainted(first);
+                }
+            }
+            PatternKind::Wildcard
+            | PatternKind::Rest
+            | PatternKind::Literal { .. }
+            | PatternKind::Slice { .. }
+            | PatternKind::Range { .. }
+            | PatternKind::Path(_) => {}
+        }
     }
 
     fn bind_pattern(&mut self, pattern: &Pattern, ty: &Ty) {
@@ -826,6 +906,7 @@ impl BodyChecker<'_> {
                 }
                 HirStmtKind::Let { pattern, ty, init } => {
                     let init_ty = self.infer_expr(&init.value);
+                    let tainted = self.tainted.contains(&init.value.id);
                     if init.op == LetOp::Copy {
                         self.copy_source(&init.value, &init_ty);
                     }
@@ -838,6 +919,9 @@ impl BodyChecker<'_> {
                         None => init_ty,
                     };
                     self.bind_pattern(pattern, &bound);
+                    if tainted {
+                        self.mark_pattern_tainted(pattern);
+                    }
                     diverges = false;
                 }
                 HirStmtKind::CompileAssert(condition) => {
@@ -886,10 +970,89 @@ impl BodyChecker<'_> {
 
     fn infer_expr(&mut self, expr: &HirExpr) -> Ty {
         let ty = self.infer_expr_inner(expr);
+        if self.expression_tainted(expr) {
+            self.tainted.insert(expr.id);
+        }
         if self.recording {
             self.expr_types.insert(expr.id, ty.clone());
         }
         ty
+    }
+
+    /// Whether a checked expression's value derives from a thread identity.
+    ///
+    /// The analysis is a conservative syntactic taint: thread builtins taint
+    /// their results, operands propagate taint through arithmetic, indexing
+    /// and calls, and assignments update the binding's taint. Branches and
+    /// loops restart per iteration, so loop-carried taint and taint returned
+    /// from `#[device]` helpers are not tracked; divergence left outside the
+    /// checker's precision is undefined behaviour, as the draft specifies.
+    fn expression_tainted(&self, expr: &HirExpr) -> bool {
+        let marked = |inner: &HirExpr| self.tainted.contains(&inner.id);
+        match &expr.kind {
+            HirExprKind::Literal(_) => false,
+            HirExprKind::Path(path) => self.path_tainted(path),
+            HirExprKind::Paren(inner) => marked(inner),
+            HirExprKind::Tuple { items, .. } | HirExprKind::Array { items, .. } => {
+                items.iter().any(marked)
+            }
+            HirExprKind::Repeat { value, count } => marked(value) || marked(count),
+            HirExprKind::Struct { fields, .. } => {
+                fields.iter().any(|field| match &field.kind.field {
+                    HirStructExprFieldValue::Explicit { value, .. } => marked(value),
+                    HirStructExprFieldValue::Shorthand(name) => self.local_taint(&name.kind.name),
+                })
+            }
+            HirExprKind::Cast { expr: inner, .. }
+            | HirExprKind::Unary { operand: inner, .. }
+            | HirExprKind::Field { base: inner, .. }
+            | HirExprKind::TupleField { base: inner, .. }
+            | HirExprKind::Await { base: inner }
+            | HirExprKind::Propagate { base: inner }
+            | HirExprKind::TagCheck { expr: inner, .. } => marked(inner),
+            HirExprKind::Binary { left, right, .. } => marked(left) || marked(right),
+            HirExprKind::Index { base, index } => marked(base) || marked(index),
+            HirExprKind::Call { callee, args } => {
+                if let HirExprKind::Path(path) = &callee.kind
+                    && let Some(builtin) =
+                        path_names(path).and_then(|names| ThreadBuiltin::from_segments(&names))
+                {
+                    return builtin.takes_axis();
+                }
+                args.iter().any(marked)
+            }
+            HirExprKind::MethodCall { receiver, args, .. } => {
+                marked(receiver) || args.iter().any(marked)
+            }
+            HirExprKind::Block(block) => block.kind.tail.as_deref().is_some_and(marked),
+            HirExprKind::If { .. }
+            | HirExprKind::Match { .. }
+            | HirExprKind::Loop { .. }
+            | HirExprKind::While { .. }
+            | HirExprKind::For { .. }
+            | HirExprKind::Closure { .. }
+            | HirExprKind::Unsafe(_)
+            | HirExprKind::TryBlock(_)
+            | HirExprKind::Launch { .. }
+            | HirExprKind::MacroCall { .. }
+            | HirExprKind::Return(_)
+            | HirExprKind::Break { .. }
+            | HirExprKind::Continue { .. }
+            | HirExprKind::Assign { .. }
+            | HirExprKind::Range { .. } => false,
+        }
+    }
+
+    /// Thread-taint of a value path: a tainted binding or an axis builtin
+    /// used as a function value.
+    fn path_tainted(&self, path: &ExprPath) -> bool {
+        let Some(names) = path_names(path) else {
+            return false;
+        };
+        match names.as_slice() {
+            [name] => self.local_taint(name),
+            _ => ThreadBuiltin::from_segments(&names).is_some_and(ThreadBuiltin::takes_axis),
+        }
     }
 
     fn infer_expr_inner(&mut self, expr: &HirExpr) -> Ty {
@@ -940,8 +1103,12 @@ impl BodyChecker<'_> {
             } => {
                 let condition_ty = self.infer_expr(condition);
                 self.unify_or(&Ty::Bool, &condition_ty, condition.span);
+                let guarded = self.tainted.contains(&condition.id);
+                if guarded {
+                    self.divergence += 1;
+                }
                 let then_ty = self.infer_block(then_branch);
-                match else_branch {
+                let ty = match else_branch {
                     Some(branch) => {
                         let else_ty = match &branch.kind {
                             HirElseBranchKind::If(inner) => self.infer_expr(inner),
@@ -954,14 +1121,25 @@ impl BodyChecker<'_> {
                         self.unify_or(&Ty::Unit, &then_ty, then_branch.span);
                         Ty::Unit
                     }
+                };
+                if guarded {
+                    self.divergence -= 1;
                 }
+                ty
             }
             HirExprKind::Match { scrutinee, arms } => {
                 let scrutinee_ty = self.infer_expr(scrutinee);
+                let guarded = self.tainted.contains(&scrutinee.id);
+                if guarded {
+                    self.divergence += 1;
+                }
                 let mut result: Option<Ty> = None;
                 for arm in arms {
                     self.push_scope();
                     self.bind_pattern(&arm.kind.pattern, &scrutinee_ty);
+                    if guarded {
+                        self.mark_pattern_tainted(&arm.kind.pattern);
+                    }
                     if let Some(guard) = &arm.kind.guard {
                         let guard_ty = self.infer_expr(guard);
                         self.unify_or(&Ty::Bool, &guard_ty, guard.span);
@@ -976,6 +1154,9 @@ impl BodyChecker<'_> {
                         }
                     }
                     self.pop_scope();
+                }
+                if guarded {
+                    self.divergence -= 1;
                 }
                 result.unwrap_or(Ty::Never)
             }
@@ -1009,8 +1190,15 @@ impl BodyChecker<'_> {
                 });
                 let condition_ty = self.infer_expr(condition);
                 self.unify_or(&Ty::Bool, &condition_ty, condition.span);
+                let guarded = self.tainted.contains(&condition.id);
+                if guarded {
+                    self.divergence += 1;
+                }
                 let body_ty = self.infer_block(body);
                 self.unify_or(&Ty::Unit, &body_ty, body.span);
+                if guarded {
+                    self.divergence -= 1;
+                }
                 self.loops.pop();
                 Ty::Unit
             }
@@ -1021,6 +1209,10 @@ impl BodyChecker<'_> {
                 body,
             } => {
                 let iterator_ty = self.infer_expr(iterator);
+                let guarded = self.tainted.contains(&iterator.id);
+                if guarded {
+                    self.divergence += 1;
+                }
                 self.loops.push(LoopContext {
                     label: label.as_ref().map(|label| label.kind.name.clone()),
                     ty: Ty::Unit,
@@ -1029,10 +1221,16 @@ impl BodyChecker<'_> {
                 self.push_scope();
                 let element = self.range_element(&iterator_ty).unwrap_or(Ty::Error);
                 self.bind_pattern(pattern, &element);
+                if guarded {
+                    self.mark_pattern_tainted(pattern);
+                }
                 let body_ty = self.infer_block(body);
                 self.unify_or(&Ty::Unit, &body_ty, body.span);
                 self.pop_scope();
                 self.loops.pop();
+                if guarded {
+                    self.divergence -= 1;
+                }
                 Ty::Unit
             }
             HirExprKind::Closure { params, body, .. } => {
@@ -1125,6 +1323,9 @@ impl BodyChecker<'_> {
                 let left_ty = self.infer_expr(left);
                 let right_ty = self.infer_expr(right);
                 self.unify_or(&left_ty, &right_ty, right.span);
+                let tainted = self.tainted.contains(&right.id)
+                    || (*op != AssignOpKind::Assign && self.tainted.contains(&left.id));
+                self.assign_taint(left, tainted);
                 if *op == AssignOpKind::Assign {
                     self.check_assign_space(left);
                     self.copy_source(right, &right_ty);
@@ -1567,6 +1768,30 @@ impl BodyChecker<'_> {
         );
     }
 
+    fn report_device_builtin(&mut self, span: Span, detail: impl Into<String>) {
+        self.diagnostics.push(
+            Diagnostic::error(
+                messages::TY_DEVICE_BUILTIN_CODE,
+                messages::TY_DEVICE_BUILTIN,
+                span,
+            )
+            .with_arg("detail", detail.into()),
+        );
+    }
+
+    /// Propagates thread-taint to the binding a plain-name assignment writes.
+    fn assign_taint(&mut self, left: &HirExpr, tainted: bool) {
+        let HirExprKind::Path(path) = &left.kind else {
+            return;
+        };
+        let Some(names) = path_names(path) else {
+            return;
+        };
+        if let [name] = names.as_slice() {
+            self.set_local_taint(name, tainted);
+        }
+    }
+
     fn check_index_space(&mut self, base_ty: &Ty, span: Span) {
         let Some(space) = self.space_of(base_ty) else {
             return;
@@ -1616,6 +1841,142 @@ impl BodyChecker<'_> {
                 args: vec![GenericArgTy::Type(element)],
             }),
         }
+    }
+
+    /// Checks a `thread::*` execution-model builtin call (draft §10.1).
+    ///
+    /// Builtins exist only in device code. Axis builtins take one integer
+    /// literal `0..=2`; `thread::fence` takes a `Scope::` and an `Order::`
+    /// path. Barriers and workgroup-scoped fences are workgroup-uniform
+    /// operations (draft §10.4): they must not sit in control flow guarded
+    /// by a thread-dependent condition, where they would diverge across the
+    /// workgroup. `Device`/`System` fences have no such requirement.
+    fn thread_builtin(&mut self, builtin: ThreadBuiltin, args: &[HirExpr], span: Span) -> Ty {
+        if self.device.is_none() {
+            self.report_device_builtin(
+                span,
+                format!(
+                    "`thread::{}` may only be used in device code",
+                    builtin.name()
+                ),
+            );
+            self.value_args(args);
+            return builtin_result(builtin);
+        }
+        if builtin.takes_axis() {
+            self.axis_builtin(builtin, args, span);
+        } else if matches!(builtin, ThreadBuiltin::Fence) {
+            self.fence_builtin(args, span);
+        } else {
+            self.check_args(&[], args, span);
+            self.check_barrier_uniformity(builtin, span);
+        }
+        builtin_result(builtin)
+    }
+
+    /// Infers arguments that carry values, skipping immediate paths (such as
+    /// fence scopes) the builtin grammar consumes syntactically.
+    fn value_args(&mut self, args: &[HirExpr]) {
+        for arg in args {
+            if !matches!(arg.kind, HirExprKind::Path(_)) {
+                self.infer_expr(arg);
+            }
+        }
+    }
+
+    /// Checks one axis builtin: exactly one integer literal in `0..=2`.
+    fn axis_builtin(&mut self, builtin: ThreadBuiltin, args: &[HirExpr], span: Span) {
+        if args.len() != 1 {
+            self.check_args(&[Ty::Uint(crate::ty::UintTy::U32)], args, span);
+            return;
+        }
+        let arg = &args[0];
+        self.infer_expr(arg);
+        let axis = match &arg.kind {
+            HirExprKind::Literal(literal) => literal
+                .kind
+                .text
+                .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+                .parse::<u32>()
+                .ok(),
+            _ => None,
+        };
+        if !matches!(axis, Some(0..=2)) {
+            self.report_device_builtin(
+                arg.span,
+                format!(
+                    "`thread::{}` takes one integer literal axis in `0..=2`",
+                    builtin.name()
+                ),
+            );
+        }
+    }
+
+    /// Checks `thread::fence(scope, order)`.
+    fn fence_builtin(&mut self, args: &[HirExpr], span: Span) {
+        if args.len() != 2 {
+            self.value_args(args);
+            self.diagnostics.push(
+                Diagnostic::error(messages::TY_MISMATCH_CODE, messages::TY_TYPE_MISMATCH, span)
+                    .with_arg("expected", "2 argument(s)".to_owned())
+                    .with_arg("found", format!("{} argument(s)", args.len())),
+            );
+            return;
+        }
+        let scope = self.fence_argument(&args[0], "Scope", FENCE_SCOPES);
+        self.fence_argument(&args[1], "Order", FENCE_ORDERS);
+        if scope.as_deref() == Some("Workgroup") {
+            self.check_barrier_uniformity(ThreadBuiltin::Fence, span);
+        }
+    }
+
+    /// Checks one fence argument against `prefix::<accepted>` and returns
+    /// the accepted name on success.
+    fn fence_argument(&mut self, arg: &HirExpr, prefix: &str, accepted: &[&str]) -> Option<String> {
+        let found = match &arg.kind {
+            HirExprKind::Path(path) => {
+                if let Some(names) = path_names(path)
+                    && let [head, name] = names.as_slice()
+                    && head == prefix
+                    && accepted.contains(&name.as_str())
+                {
+                    return Some(name.clone());
+                }
+                path_text(path)
+                    .map(|text| format!("`{text}`"))
+                    .unwrap_or_else(|| "an unqualified path".to_owned())
+            }
+            _ => {
+                self.infer_expr(arg);
+                "a non-path expression".to_owned()
+            }
+        };
+        let expected = accepted
+            .iter()
+            .map(|name| format!("`{prefix}::{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.report_device_builtin(
+            arg.span,
+            format!("`thread::fence` expects {expected}; found {found}"),
+        );
+        None
+    }
+
+    /// Reports a workgroup-uniform operation that executes under a
+    /// thread-dependent condition.
+    fn check_barrier_uniformity(&mut self, builtin: ThreadBuiltin, span: Span) {
+        if self.divergence == 0 {
+            return;
+        }
+        self.report_device_builtin(
+            span,
+            format!(
+                "`thread::{}` may diverge across the workgroup: it is guarded by a \
+                 thread-dependent condition",
+                builtin.name()
+            ),
+        );
     }
 
     fn infer_path(&mut self, path: &ExprPath) -> Ty {
@@ -2190,7 +2551,15 @@ impl BodyChecker<'_> {
         match op {
             BinaryOpKind::And | BinaryOpKind::Or => {
                 let left_ty = self.infer_expr(left);
+                // The right operand is a conditional execution context.
+                let guarded = self.tainted.contains(&left.id);
+                if guarded {
+                    self.divergence += 1;
+                }
                 let right_ty = self.infer_expr(right);
+                if guarded {
+                    self.divergence -= 1;
+                }
                 self.unify_or(&Ty::Bool, &left_ty, left.span);
                 self.unify_or(&Ty::Bool, &right_ty, right.span);
                 Ty::Bool
@@ -2257,6 +2626,11 @@ impl BodyChecker<'_> {
 
     fn infer_call(&mut self, callee: &HirExpr, args: &[HirExpr], span: Span) -> Ty {
         if let HirExprKind::Path(path) = &callee.kind {
+            if let Some(builtin) =
+                path_names(path).and_then(|names| ThreadBuiltin::from_segments(&names))
+            {
+                return self.thread_builtin(builtin, args, span);
+            }
             let (resolved, generics) = self.resolve_value(path);
             match resolved {
                 Resolved::Function(index) => {
@@ -3150,6 +3524,15 @@ fn builtin_variant_pattern(names: &[String]) -> Option<BuiltinVariant> {
             Some("Err") => Some(BuiltinVariant::Err),
             _ => None,
         },
+    }
+}
+
+/// Result type of an execution-model builtin call.
+fn builtin_result(builtin: ThreadBuiltin) -> Ty {
+    if builtin.takes_axis() {
+        Ty::Uint(crate::ty::UintTy::U32)
+    } else {
+        Ty::Unit
     }
 }
 

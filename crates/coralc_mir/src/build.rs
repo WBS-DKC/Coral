@@ -36,7 +36,8 @@ use coralc_hir::hir::{
 use coralc_lexer::token::{Delimiter, LiteralKind, Punct, Token, TokenKind, TokenTree};
 use coralc_span::{SourceFile, Span};
 use coralc_typeck::{
-    CheckOutput, CopyClass, GenericArgTy, ItemSignature, ParamSig, Region, Ty, TypedBody, UintTy,
+    CheckOutput, CopyClass, GenericArgTy, ItemSignature, ParamSig, Region, ThreadBuiltin, Ty,
+    TypedBody, UintTy,
 };
 
 use crate::inline;
@@ -1737,13 +1738,15 @@ impl<'a> Builder<'a> {
     }
 
     fn lower_call(&mut self, expr: &HirExpr, callee: &HirExpr, args: &[HirExpr]) -> Operand {
-        let callee = match &callee.kind {
-            HirExprKind::Path(path) => {
-                let segments = plain_segments(path);
-                self.call_target(&segments, callee.id)
+        if let HirExprKind::Path(path) = &callee.kind {
+            let segments = plain_segments(path);
+            if let Some(intrinsic) = device_intrinsic(&segments, args) {
+                return self.emit_call(expr, Callee::Intrinsic(intrinsic), &[]);
             }
-            _ => Callee::External(format!("<expr@{}>", callee.span.start)),
-        };
+            let callee = self.call_target(&segments, callee.id);
+            return self.emit_call(expr, callee, args);
+        }
+        let callee = Callee::External(format!("<expr@{}>", callee.span.start));
         self.emit_call(expr, callee, args)
     }
 
@@ -2520,6 +2523,48 @@ fn plain_segments(path: &ExprPath) -> Vec<String> {
             PathIdentKind::Crate => "crate".to_owned(),
         })
         .collect()
+}
+
+/// Encodes a `thread::*` execution-model builtin call as its MIR intrinsic.
+///
+/// The type checker validated the argument shapes; the axis, scope and order
+/// are immediates with no machine operand, so they fold into the intrinsic
+/// name and the call carries no lowered arguments.
+fn device_intrinsic(segments: &[String], args: &[HirExpr]) -> Option<String> {
+    let builtin = ThreadBuiltin::from_segments(segments)?;
+    Some(match builtin {
+        ThreadBuiltin::Sync => "thread::sync".to_owned(),
+        ThreadBuiltin::Fence => {
+            let scope = immediate_path(args.first()?)?;
+            let order = immediate_path(args.get(1)?)?;
+            format!("thread::fence:{scope}:{order}")
+        }
+        axis => {
+            let index = axis_literal(args.first()?)?;
+            format!("thread::{}:{index}", axis.name())
+        }
+    })
+}
+
+/// The validated integer literal of an axis builtin argument.
+fn axis_literal(expr: &HirExpr) -> Option<u32> {
+    let HirExprKind::Literal(literal) = &expr.kind else {
+        return None;
+    };
+    literal
+        .kind
+        .text
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .parse::<u32>()
+        .ok()
+}
+
+/// The final path segment of a builtin argument such as `Scope::Device`.
+fn immediate_path(expr: &HirExpr) -> Option<String> {
+    let HirExprKind::Path(path) = &expr.kind else {
+        return None;
+    };
+    plain_segments(path).pop()
 }
 
 fn expr_path_name(path: &ExprPath) -> String {

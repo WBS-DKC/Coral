@@ -192,3 +192,46 @@ fn bad() -> i32 {
         "unexpected error: {error}"
     );
 }
+
+const EXECUTION_MODEL_KERNEL: &str = r#"
+#[kernel]
+fn plan(_seed: u32) {
+    let mut acc = thread::global_id(0);
+    acc = acc + thread::local_id(1);
+    acc = acc + thread::block_id(2);
+    acc = acc + thread::block_dim(0);
+    acc = acc + thread::grid_dim(1);
+    thread::sync();
+    thread::fence(Scope::Workgroup, Order::Release);
+    thread::fence(Scope::Device, Order::AcqRel);
+    thread::fence(Scope::System, Order::SeqCst);
+    let _ = acc;
+}
+"#;
+
+#[test]
+fn execution_model_builtins_lower_to_ptx() {
+    let image = compile(EXECUTION_MODEL_KERNEL);
+    assert_eq!(image.kernels, ["_coral_plan"]);
+    let text = ptx(&image);
+    assert!(
+        text.contains(".visible .entry _coral_plan("),
+        "missing kernel entry: {text}"
+    );
+    assert!(text.contains("bar.sync"), "missing barrier: {text}");
+    assert!(
+        text.contains("membar.cta"),
+        "missing workgroup fence: {text}"
+    );
+    assert!(text.contains("membar.gl"), "missing device fence: {text}");
+    assert!(text.contains("membar.sys"), "missing system fence: {text}");
+}
+
+#[test]
+fn execution_model_ptx_is_deterministic() {
+    let (output, checked) = front_end(EXECUTION_MODEL_KERNEL);
+    let backend = PtxBackend::new(PtxOptions::default());
+    let first = backend.compile(&output, &checked).expect("first image");
+    let second = backend.compile(&output, &checked).expect("second image");
+    assert_eq!(first, second, "PTX emission is not byte-stable");
+}

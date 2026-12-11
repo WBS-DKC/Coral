@@ -97,6 +97,81 @@ pub struct DeviceAttr {
     pub family: Option<Family>,
 }
 
+/// Execution-model builtin of the device prelude, spelled `thread::<name>`
+/// (draft §10.1/§10.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadBuiltin {
+    /// `thread::global_id(axis)`: grid-wide thread index.
+    GlobalId,
+    /// `thread::local_id(axis)`: workgroup-local thread index.
+    LocalId,
+    /// `thread::block_id(axis)`: workgroup index.
+    BlockId,
+    /// `thread::block_dim(axis)`: workgroup dimensions.
+    BlockDim,
+    /// `thread::grid_dim(axis)`: grid dimensions.
+    GridDim,
+    /// `thread::sync()`: workgroup barrier plus workgroup-scope fence.
+    Sync,
+    /// `thread::fence(scope, order)`: device memory fence.
+    Fence,
+}
+
+/// Accepted `thread::fence` scopes (draft §10.1).
+pub const FENCE_SCOPES: &[&str] = &["Workgroup", "Device", "System"];
+
+/// Accepted `thread::fence` memory orders (draft §10.1).
+pub const FENCE_ORDERS: &[&str] = &["Relaxed", "Acquire", "Release", "AcqRel", "SeqCst"];
+
+impl ThreadBuiltin {
+    /// Resolves the bare device-prelude path `thread::<name>`.
+    ///
+    /// Only the two-segment bare path is a builtin; qualified paths such as
+    /// `std::thread::*` name host facilities and never match.
+    #[must_use]
+    pub fn from_segments(segments: &[String]) -> Option<Self> {
+        let [head, name] = segments else {
+            return None;
+        };
+        if head != "thread" {
+            return None;
+        }
+        Some(match name.as_str() {
+            "global_id" => Self::GlobalId,
+            "local_id" => Self::LocalId,
+            "block_id" => Self::BlockId,
+            "block_dim" => Self::BlockDim,
+            "grid_dim" => Self::GridDim,
+            "sync" => Self::Sync,
+            "fence" => Self::Fence,
+            _ => return None,
+        })
+    }
+
+    /// Spelling of the builtin without the `thread::` prefix.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GlobalId => "global_id",
+            Self::LocalId => "local_id",
+            Self::BlockId => "block_id",
+            Self::BlockDim => "block_dim",
+            Self::GridDim => "grid_dim",
+            Self::Sync => "sync",
+            Self::Fence => "fence",
+        }
+    }
+
+    /// Whether the builtin takes the `axis` argument and returns `u32`.
+    #[must_use]
+    pub fn takes_axis(self) -> bool {
+        matches!(
+            self,
+            Self::GlobalId | Self::LocalId | Self::BlockId | Self::BlockDim | Self::GridDim
+        )
+    }
+}
+
 /// Item facts collected by the signature pass and consumed by body checking.
 #[derive(Default)]
 pub(crate) struct Facts {

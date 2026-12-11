@@ -893,6 +893,14 @@
         "name": "string"
       }
     },
+    "ty.device_builtin": {
+      "code": "E-TY-025",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "detail": "string"
+      }
+    },
     "ty.device_dyn": {
       "code": "E-TY-013",
       "severity": "error",

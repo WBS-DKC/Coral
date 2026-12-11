@@ -362,6 +362,9 @@
     "ty.device_async": {
       "text": "`{name}` is marked as device code and cannot be `async`"
     },
+    "ty.device_builtin": {
+      "text": "device builtin misuse: {detail}"
+    },
     "ty.device_dyn": {
       "text": "device code cannot use trait objects (`{ty}`)"
     },

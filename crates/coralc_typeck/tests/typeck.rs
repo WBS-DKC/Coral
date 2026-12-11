@@ -1197,3 +1197,187 @@ fn hold_constant(c: &gpu::Constant<[f32; 4]>) {}
             .contains("&gpu::Constant")
     );
 }
+
+#[test]
+fn thread_builtins_are_accepted_in_device_code() {
+    let output = check_source(
+        r#"
+#[kernel]
+fn fills(out: &gpu::DeviceSlice<u32>) {
+    let i = thread::global_id(0);
+    let lane = thread::local_id(1);
+    let block = thread::block_id(2);
+    let width = thread::block_dim(0);
+    let span = thread::grid_dim(0);
+    thread::sync();
+    thread::fence(Scope::Workgroup, Order::Relaxed);
+    thread::fence(Scope::Device, Order::AcqRel);
+    thread::fence(Scope::System, Order::SeqCst);
+    out[i] = i + lane + block + width + span;
+}
+#[device]
+fn barrier_helper() {
+    thread::sync();
+}
+"#,
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+}
+
+#[test]
+fn thread_builtins_reject_host_use_and_bad_arguments() {
+    let output = check_source(
+        r#"
+fn host_ids() -> u32 { thread::global_id(0) }
+#[kernel]
+fn bad_axis() { let _ = thread::global_id(3); }
+#[kernel]
+fn bad_axis_var(axis: u32) { let _ = thread::global_id(axis); }
+#[kernel]
+fn bad_scope() { thread::fence(Scope::Grid, Order::AcqRel); }
+#[kernel]
+fn bad_order() { thread::fence(Scope::Device, Order::Sometimes); }
+fn host_sync() { thread::sync(); }
+"#,
+    );
+    assert_eq!(
+        messages(&output),
+        [
+            "ty.device_builtin",
+            "ty.device_builtin",
+            "ty.device_builtin",
+            "ty.device_builtin",
+            "ty.device_builtin",
+            "ty.device_builtin"
+        ]
+    );
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|d| d.code.as_str() == "E-TY-025")
+    );
+    assert!(
+        arg(&output.diagnostics[0], "detail")
+            .unwrap()
+            .contains("device code")
+    );
+    assert!(
+        arg(&output.diagnostics[1], "detail")
+            .unwrap()
+            .contains("0..=2")
+    );
+    assert!(
+        arg(&output.diagnostics[2], "detail")
+            .unwrap()
+            .contains("0..=2")
+    );
+    assert!(
+        arg(&output.diagnostics[3], "detail")
+            .unwrap()
+            .contains("Scope::Grid")
+    );
+    assert!(
+        arg(&output.diagnostics[4], "detail")
+            .unwrap()
+            .contains("Order::Sometimes")
+    );
+    assert!(
+        arg(&output.diagnostics[5], "detail")
+            .unwrap()
+            .contains("device code")
+    );
+}
+
+#[test]
+fn barriers_reject_thread_divergent_control_flow() {
+    let output = check_source(
+        r#"
+#[kernel]
+fn divergent_if(t: u32) {
+    let id = thread::global_id(0);
+    if id < t {
+        thread::sync();
+    }
+}
+#[kernel]
+fn divergent_while(t: u32) {
+    let mut i = thread::local_id(0);
+    while i < t {
+        thread::fence(Scope::Workgroup, Order::Acquire);
+        i += 1;
+    }
+}
+#[kernel]
+fn divergent_local(t: u32) {
+    let id = thread::block_id(0);
+    let ok = id < t && id > 0;
+    if ok {
+        thread::sync();
+    }
+    let _ = ok;
+}
+#[kernel]
+fn divergent_short_circuit(t: u32) {
+    let id = thread::grid_dim(1);
+    let ok = id < t && {
+        thread::sync();
+        true
+    };
+    let _ = ok;
+}
+"#,
+    );
+    assert_eq!(
+        messages(&output),
+        [
+            "ty.device_builtin",
+            "ty.device_builtin",
+            "ty.device_builtin",
+            "ty.device_builtin"
+        ]
+    );
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|d| d.code.as_str() == "E-TY-025")
+    );
+    for diagnostic in &output.diagnostics {
+        assert!(
+            arg(diagnostic, "detail")
+                .unwrap()
+                .contains("diverge across the workgroup"),
+            "{:?}",
+            diagnostic
+        );
+    }
+}
+
+#[test]
+fn barriers_accept_unconditional_and_uniform_control_flow() {
+    let output = check_source(
+        r#"
+#[kernel]
+fn uniform_if(t: u32, out: &gpu::DeviceSlice<u32>) {
+    if t < 4 {
+        thread::sync();
+    }
+    for i in 0..t {
+        out[i] = t;
+        thread::sync();
+    }
+    thread::fence(Scope::Workgroup, Order::SeqCst);
+}
+#[kernel]
+fn divergent_device_fence(t: u32) {
+    let id = thread::global_id(0);
+    if id < t {
+        thread::fence(Scope::Device, Order::Release);
+        thread::fence(Scope::System, Order::AcqRel);
+    }
+}
+"#,
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+}

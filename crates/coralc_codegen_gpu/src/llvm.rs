@@ -246,6 +246,35 @@ impl Emitter {
         }
     }
 
+    /// Declares an LLVM intrinsic, or returns the existing declaration.
+    ///
+    /// Intrinsics take external linkage and the C calling convention; neither
+    /// the PTX calling conventions nor kernel attributes apply to them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Backend`] when LLVM rejects the name or the declaration.
+    pub(crate) fn declare_intrinsic(
+        &self,
+        name: &str,
+        ty: LLVMTypeRef,
+    ) -> Result<LLVMValueRef, CodegenError> {
+        let c_name =
+            CString::new(name).map_err(|_| backend_error(name, "symbol contains a NUL"))?;
+        // SAFETY: module, name and type belong to this emitter.
+        unsafe {
+            let existing = LLVMGetNamedFunction(self.module, c_name.as_ptr());
+            if !existing.is_null() {
+                return Ok(existing);
+            }
+            let function = LLVMAddFunction(self.module, c_name.as_ptr(), ty);
+            if function.is_null() {
+                return Err(backend_error(name, "LLVM rejected the intrinsic"));
+            }
+            Ok(function)
+        }
+    }
+
     /// Appends a basic block to a function.
     pub(crate) fn append_block(&self, function: LLVMValueRef, name: &str) -> LLVMBasicBlockRef {
         let c_name = CString::new(name).unwrap_or_default();
