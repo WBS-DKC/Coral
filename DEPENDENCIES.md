@@ -3,14 +3,14 @@
 本文件记录 D0 冻结、D6/D7/D8/D9 扩充的依赖集合。数据来源：
 
 - `Cargo.lock`（提交）与 `cargo metadata --format-version 1 --locked --all-features`
-- crates.io 注册表清单中的 `license` 字段（2026-12-11 更新，155 个包 = 24 个 workspace 成员 + 131 个注册表包；D9 新增 `coralc_device` 与 `coralc_codegen_gpu`，无新增第三方依赖）
+- crates.io 注册表清单中的 `license` 字段（2026-12-11 更新，156 个包 = 25 个 workspace 成员 + 131 个注册表包；D9 新增 `coralc_device`、`coralc_codegen_gpu` 与 `coralrt_gpu`，无新增第三方依赖）
 - 设计冻结版本见 `Coral_编译器设计.md` 附录 D
 
 升级依赖时按 `Coral_编译器设计.md` §D.4 执行，并同步更新本文件。
 
 ## 直接依赖（workspace）
 
-D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库）与 `coralc_codegen_gpu`（复用 `llvm-sys`，无新增第三方依赖）。
+D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库）、`coralc_codegen_gpu`（复用 `llvm-sys`）与 `coralrt_gpu`（动态加载 CUDA 驱动：`libc` 的 `dlopen`/`dlsym`、`windows-sys` 新增 `Win32_System_LibraryLoader` feature，无新增第三方依赖）。
 
 | crate | 版本 | 许可证 | 获取结果 |
 | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | `tracing-subscriber` | `=0.3.19` | MIT | crates.io，已锁定 |
 | `unicode-ident` | `=1.0.18` | (MIT OR Apache-2.0) AND Unicode-3.0 | crates.io，已锁定 |
 | `unicode-normalization` | `=0.1.26` | (MIT OR Apache-2.0) AND Unicode-3.0 | crates.io，已锁定 |
-| `windows-sys`（feature `Win32_System_Memory`/`Win32_System_SystemInformation`/`Win32_Foundation`） | `=0.59.0` | MIT OR Apache-2.0 | crates.io，已锁定 |
+| `windows-sys`（feature `Win32_System_Memory`/`Win32_System_SystemInformation`/`Win32_System_LibraryLoader`/`Win32_Foundation`） | `=0.59.0` | MIT OR Apache-2.0 | crates.io，已锁定 |
 | `insta`（dev） | `=1.43.1` | Apache-2.0 | crates.io，已锁定 |
 | `tempfile`（dev） | `=3.20.0` | MIT OR Apache-2.0 | crates.io，已锁定 |
 

@@ -6,7 +6,7 @@ Coral 是一门面向高性能计算、人工智能训练与推理、游戏引�
 
 ## 当前阶段
 
-D9：GPU 异构编译进行中（2026-12-11 启动）——切片 1 起步（`coralc_device`：逻辑设备、能力集合、内核需求与确定性匹配，源码不感知后端家族；`coralc_typeck`：DeviceSafe 空间类型与边界检查、`#[kernel]`/`#[device]` 家族校验，E-TY-023/E-TY-024 为待评审勘误提案）；切片 2 完成 `coralc_codegen_gpu`（LLVM NVPTX → PTX，确定性输出与结构断言）。切片计划见 [`开发路线图.md`](开发路线图.md) §7 D9 记录。D8：CPU JIT（分层编译与热重载）已完成实现并通过 `Coral_编译器_D8_review_4.md` 关闭（流程性 Reject：项目已推送至 GitHub；Tip 明确无实质修改、可进入 D9），见 [`开发路线图.md`](开发路线图.md) §7 D8 记录。D6：Cranelift AOT 与最小运行时已通过评审（`Coral_编译器_D6_review_4.md`，Accept）。D7：LLVM AOT、AOT-only 与多目标已完成实现与双主机验证，已通过 `Coral_编译器_D7_review_3.md`（Accept）；第三轮 GPU 设计深化反馈（执行模型/内存模型/空间类型/后端映射策略/底层暴露/数学库/NPU-TPU）已按规范勘误落地（草案 v1.3、编译器设计 v1.3 等）；Windows 原生 LLVM 后端已解除（2026-12-10：自建 `/MD` 版 21.1.8 于 `C:\LLVM-21-md`，`--features llvm` 全量 410 项 CI 通过，见 `LLVM工具链部署-Windows.md`）。D5：标签系统已通过评审（`Coral_编译器_D5_review_2.md`，Accept）；D4：MIR、借用检查与单态化已通过评审（`Coral_编译器_D4_review_2.md`，Accept）；D3（类型检查与 trait 求解）亦已通过评审（`Coral_编译器_D3_review_2.md`，Accept）。阶段记录与验证结果见 [`开发路线图.md`](开发路线图.md) §7。当前二十二个编译器 crate、两个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`）与一个独立运行时包（`runtime/coralrt_core`）：
+D9：GPU 异构编译进行中（2026-12-11 启动）——切片 1 起步（`coralc_device`：逻辑设备、能力集合、内核需求与确定性匹配，源码不感知后端家族；`coralc_typeck`：DeviceSafe 空间类型与边界检查、`#[kernel]`/`#[device]` 家族校验，E-TY-023/E-TY-024 为待评审勘误提案）；切片 2 完成 `coralc_codegen_gpu`（LLVM NVPTX → PTX，确定性输出与结构断言）；切片 3a 完成 `coralrt_gpu`（CUDA Driver API 动态加载、缓冲区/流/事件/模块 RAII、launch 参数编组与几何校验，真实驱动手写 PTX 冒烟计算 42，7 项测试）。切片计划见 [`开发路线图.md`](开发路线图.md) §7 D9 记录。D8：CPU JIT（分层编译与热重载）已完成实现并通过 `Coral_编译器_D8_review_4.md` 关闭（流程性 Reject：项目已推送至 GitHub；Tip 明确无实质修改、可进入 D9），见 [`开发路线图.md`](开发路线图.md) §7 D8 记录。D6：Cranelift AOT 与最小运行时已通过评审（`Coral_编译器_D6_review_4.md`，Accept）。D7：LLVM AOT、AOT-only 与多目标已完成实现与双主机验证，已通过 `Coral_编译器_D7_review_3.md`（Accept）；第三轮 GPU 设计深化反馈（执行模型/内存模型/空间类型/后端映射策略/底层暴露/数学库/NPU-TPU）已按规范勘误落地（草案 v1.3、编译器设计 v1.3 等）；Windows 原生 LLVM 后端已解除（2026-12-10：自建 `/MD` 版 21.1.8 于 `C:\LLVM-21-md`，`--features llvm` 全量 410 项 CI 通过，见 `LLVM工具链部署-Windows.md`）。D5：标签系统已通过评审（`Coral_编译器_D5_review_2.md`，Accept）；D4：MIR、借用检查与单态化已通过评审（`Coral_编译器_D4_review_2.md`，Accept）；D3（类型检查与 trait 求解）亦已通过评审（`Coral_编译器_D3_review_2.md`，Accept）。阶段记录与验证结果见 [`开发路线图.md`](开发路线图.md) §7。当前二十二个编译器 crate、三个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`、`runtime/coralrt_gpu`）与一个独立运行时包（`runtime/coralrt_core`）：
 
 - `coralc_span`：`SourceMap`、`Span`、UTF-8 解码与行列映射。
 - `coralc_diag`：结构化诊断、诊断目录、语言包渲染、JSON 输出。
@@ -31,6 +31,7 @@ D9：GPU 异构编译进行中（2026-12-11 启动）——切片 1 起步（`co
 - `coralrt_core`（`runtime/`，独立包）：最小 `no_std` 运行时——CRT 入口、`coral_main` 调用、标准流写入、panic 边界（退出码 101）与进程退出；已支持/尚未支持的功能清单见路线图 §7 D6 记录。
 - `coralrt_jit`（`runtime/`，workspace 内）：CPU JIT 运行时——多页 W^X 可执行内存（代码页 RX、数据页 RO）、稳定入口 trampoline、注册表原子换绑热重载、对象文件加载与重定位（COFF/ELF）、`CacheKeyBuilder`（§12.7 缓存键）；`unsafe` 使用按工程规范 §5.2 登记。
 - `coralrt_profile`（`runtime/`，workspace 内）：剖析计数 hub——每符号调用/侧出口原子计数、确定性 tier 决策与热阈值。
+- `coralrt_gpu`（`runtime/`，workspace 内）：GPU 运行时——运行时动态加载 CUDA 驱动（无头文件/链接依赖，缺失时结构化 `LoadError`）、主上下文保留与线程亲和、设备缓冲区、FIFO 流与事件计时、PTX 模块装载与内核 launch（参数按 8 字节小端编组、几何越限报 `NoSuitable`）；`unsafe` 使用按工程规范 §5.2 登记。
 - `coralc_workflow`：确定性构建计划与本地顺序执行器。
 - `coralc_driver`：`coralc` 命令行入口。
 
@@ -119,6 +120,7 @@ Coral/
 ├── runtime/coralrt_core/             # 独立 no_std 运行时包（不在 workspace 内）
 ├── runtime/coralrt_jit/              # W^X 可执行内存、热重载、对象加载与缓存键（workspace 内）
 ├── runtime/coralrt_profile/          # 剖析计数与 tier 决策（workspace 内）
+├── runtime/coralrt_gpu/              # CUDA 驱动动态加载、缓冲区/流/事件/launch（workspace 内）
 ├── tests/bench/                      # 性能基线内核（scripts/bench.sh）
 ├── scripts/ci.sh / ci.ps1 / bench.sh # 本地 CI 与性能基线入口
 └── .github/workflows/ci.yml          # 远端 CI

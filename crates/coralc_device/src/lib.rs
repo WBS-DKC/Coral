@@ -294,6 +294,17 @@ pub struct NoSuitableDevice {
 }
 
 impl NoSuitableDevice {
+    /// Creates the error for a requirement set that no device satisfied.
+    ///
+    /// Runtimes construct this when a launch configuration exceeds the
+    /// selected device's limits, mirroring discovery-time selection failures.
+    pub fn new(requirement: RequirementSet, family: Option<Family>) -> Self {
+        Self {
+            requirement,
+            family,
+        }
+    }
+
     /// The requirements that could not be satisfied.
     pub fn requirement(&self) -> &RequirementSet {
         &self.requirement

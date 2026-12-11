@@ -470,6 +470,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "coralrt_gpu"
+version = "0.1.0"
+dependencies = [
+ "coralc_device",
+ "libc",
+ "thiserror",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "coralrt_jit"
 version = "0.1.0"
 dependencies = [
