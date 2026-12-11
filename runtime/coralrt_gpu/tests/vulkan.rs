@@ -341,3 +341,146 @@ fn unknown_device_ids_are_rejected() {
         .expect_err("an out-of-range device id is rejected");
     assert!(matches!(error, VkError::Invalid { .. }), "got {error}");
 }
+
+const VEC_ADD_SOURCE: &str = r#"
+use std::gpu;
+
+#[kernel]
+fn vec_add(a: &gpu::DeviceSlice<f32>, b: &gpu::DeviceSlice<f32>, out: &mut gpu::DeviceSlice<f32>) {
+    let i = thread::global_id(0);
+    if i < out.len() {
+        out[i] = a[i] + b[i];
+    }
+}
+"#;
+
+#[test]
+fn vec_add_runs_end_to_end() {
+    let Some((vulkan, devices)) = hardware() else {
+        return;
+    };
+    let (output, checked) = front_end(VEC_ADD_SOURCE);
+    let backend = SpirvBackend::new(SpirvOptions {
+        workgroup: [256, 1, 1],
+    });
+    let image = backend
+        .compile(&output, &checked)
+        .unwrap_or_else(|error| panic!("device compilation failed: {error:?}"));
+    assert_eq!(image.format, DeviceFormat::Spirv);
+    assert_eq!(image.kernels, ["_coral_vec_add"]);
+    for info in &devices {
+        run_vec_add(&vulkan, info.id(), &image.bytes, "_coral_vec_add");
+    }
+    println!("vec_add ok");
+}
+
+/// Dispatches E-18 verbatim: `n = 1<<20` elements of 1.0 plus 2.0 in
+/// 4097 workgroups of 256 threads; every element of `out` must be 3.0 and
+/// the descriptor-bound length must guard the tail threads.
+fn run_vec_add(vulkan: &Vulkan, id: DeviceId, bytes: &[u8], entry: &str) {
+    let device = vulkan.open(id).expect("the device opens");
+    assert_eq!(device.family(), Family::Vulkan);
+
+    let kernel = device
+        .create_kernel(bytes, entry, 3, 0)
+        .expect("pipeline creation");
+    assert_eq!(kernel.descriptor_count(), 3);
+    assert_eq!(kernel.push_constant_bytes(), 0);
+
+    const LEN: usize = 1 << 20;
+    let a = device.allocate(LEN * 4).expect("buffer a");
+    let b = device.allocate(LEN * 4).expect("buffer b");
+    let out = device.allocate(LEN * 4).expect("buffer out");
+    let ones: Vec<u8> = (0..LEN).flat_map(|_| 1.0f32.to_le_bytes()).collect();
+    let twos: Vec<u8> = (0..LEN).flat_map(|_| 2.0f32.to_le_bytes()).collect();
+    a.upload(&ones).expect("upload a");
+    b.upload(&twos).expect("upload b");
+    out.upload(&vec![0u8; LEN * 4]).expect("clear out");
+
+    kernel
+        .launch([4097, 1, 1], &[&a, &b, &out], &[])
+        .expect("dispatch");
+
+    let mut result = vec![0u8; LEN * 4];
+    out.readback(&mut result).expect("readback out");
+    for index in 0..LEN {
+        let start = index * 4;
+        let value = f32::from_le_bytes(result[start..start + 4].try_into().unwrap());
+        assert_eq!(value, 3.0, "out[{index}] on `{}`", device.name());
+    }
+}
+
+const RELU_SOURCE: &str = r#"
+use std::gpu;
+
+#[device]
+proc relu(x: f32) -> f32 {
+    if x > 0.0 { x } else { 0.0 }
+}
+
+#[kernel]
+fn relu_apply(input: &gpu::DeviceSlice<f32>, out: &mut gpu::DeviceSlice<f32>) {
+    let i = thread::global_id(0);
+    if i < out.len() {
+        out[i] = relu(input[i]);
+    }
+}
+"#;
+
+#[test]
+fn device_proc_relu_runs_end_to_end() {
+    let Some((vulkan, devices)) = hardware() else {
+        return;
+    };
+    let (output, checked) = front_end(RELU_SOURCE);
+    let backend = SpirvBackend::new(SpirvOptions {
+        workgroup: [256, 1, 1],
+    });
+    let image = backend
+        .compile(&output, &checked)
+        .unwrap_or_else(|error| panic!("device compilation failed: {error:?}"));
+    assert_eq!(image.format, DeviceFormat::Spirv);
+    assert_eq!(image.kernels, ["_coral_relu_apply"]);
+    for info in &devices {
+        run_relu(&vulkan, info.id(), &image.bytes, "_coral_relu_apply");
+    }
+    println!("0 2 3");
+}
+
+/// Dispatches E-21 verbatim: four inputs under one workgroup of 256 threads;
+/// the printed elements are relu(-1) = 0, relu(2) = 2 and relu(3) = 3.
+fn run_relu(vulkan: &Vulkan, id: DeviceId, bytes: &[u8], entry: &str) {
+    let device = vulkan.open(id).expect("the device opens");
+    assert_eq!(device.family(), Family::Vulkan);
+
+    let kernel = device
+        .create_kernel(bytes, entry, 2, 0)
+        .expect("pipeline creation");
+    assert_eq!(kernel.descriptor_count(), 2);
+    assert_eq!(kernel.push_constant_bytes(), 0);
+
+    let host = [-1.0f32, 0.0, 2.0, 3.0];
+    let mut data = Vec::with_capacity(host.len() * 4);
+    for value in host {
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+    let input = device.allocate(data.len()).expect("buffer input");
+    let out = device.allocate(data.len()).expect("buffer out");
+    input.upload(&data).expect("upload input");
+    out.upload(&vec![9u8; data.len()]).expect("clear out");
+
+    kernel
+        .launch([1, 1, 1], &[&input, &out], &[])
+        .expect("dispatch");
+
+    let mut result = vec![0u8; data.len()];
+    out.readback(&mut result).expect("readback out");
+    let value = |index: usize| {
+        let start = index * 4;
+        f32::from_le_bytes(result[start..start + 4].try_into().unwrap())
+    };
+    assert_eq!(value(0), 0.0, "relu(-1) on `{}`", device.name());
+    assert_eq!(value(1), 0.0, "relu(0) on `{}`", device.name());
+    assert_eq!(value(2), 2.0, "relu(2) on `{}`", device.name());
+    assert_eq!(value(3), 3.0, "relu(3) on `{}`", device.name());
+}

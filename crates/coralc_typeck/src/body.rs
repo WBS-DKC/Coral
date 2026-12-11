@@ -1377,12 +1377,21 @@ impl BodyChecker<'_> {
                 self.index_ty(&base_ty)
             }
             HirExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span),
-            HirExprKind::MethodCall { receiver, args, .. } => {
-                self.infer_expr(receiver);
+            HirExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                let receiver_ty = self.infer_expr(receiver);
                 for arg in args {
                     self.infer_expr(arg);
                 }
-                Ty::Error
+                if method.kind.name == "len" && device_slice_len(&receiver_ty) {
+                    Ty::Uint(crate::ty::UintTy::U32)
+                } else {
+                    Ty::Error
+                }
             }
             HirExprKind::Await { base } => {
                 if !self.in_async {
@@ -3545,6 +3554,16 @@ fn builtin_result(builtin: ThreadBuiltin) -> Ty {
         Ty::Uint(crate::ty::UintTy::U32)
     } else {
         Ty::Unit
+    }
+}
+
+/// `&gpu::DeviceSlice<T>.len()` reports the descriptor-bound element count
+/// as a thread-domain `u32` index (draft §10.2).
+fn device_slice_len(receiver: &Ty) -> bool {
+    match receiver {
+        Ty::Ref { inner, .. } | Ty::Ptr { inner, .. } => device_slice_len(inner),
+        Ty::External { path, .. } => path.last().is_some_and(|name| name == "DeviceSlice"),
+        _ => false,
     }
 }
 

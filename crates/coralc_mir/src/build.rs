@@ -2353,6 +2353,16 @@ impl<'a> Builder<'a> {
         method: &Ident,
         args: &[HirExpr],
     ) -> Operand {
+        if method.kind.name == "len"
+            && let Some(place) = self.lower_place(receiver)
+        {
+            let dest = self.new_temp(self.ty(expr), expr.span);
+            self.emit(
+                StatementKind::Assign(Place::local(dest), Rvalue::Len(place)),
+                expr.span,
+            );
+            return self.temp_operand(dest);
+        }
         let receiver_operand = if let Some(place) = self.lower_place(receiver) {
             Operand::Copy(place)
         } else {

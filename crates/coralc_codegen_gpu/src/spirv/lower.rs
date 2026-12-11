@@ -315,12 +315,17 @@ fn rvalue_shape(rvalue: &Rvalue, body: &Body, slots: &[Option<Slot>]) -> Option<
     match rvalue {
         Rvalue::Use(operand) => operand_shape(operand, body, slots),
         Rvalue::Copy(place) | Rvalue::Move(place) => place_shape(place, body, slots),
-        Rvalue::BinaryOp(_, lhs, rhs) => {
-            operand_shape(lhs, body, slots).or_else(|| operand_shape(rhs, body, slots))
+        Rvalue::BinaryOp(kind, lhs, rhs) => {
+            if kind.is_comparison() || matches!(kind, BinaryOpKind::And | BinaryOpKind::Or) {
+                Some(Shape::Bool)
+            } else {
+                operand_shape(lhs, body, slots).or_else(|| operand_shape(rhs, body, slots))
+            }
         }
         Rvalue::UnaryOp(_, operand) => operand_shape(operand, body, slots),
         Rvalue::Cast(_, ty) => shape_of_ty(ty).ok().flatten(),
         Rvalue::DropFlag(_) => Some(Shape::Bool),
+        Rvalue::Len(_) => Some(Shape::uint32()),
         _ => None,
     }
 }
@@ -1839,10 +1844,36 @@ impl<'a> Lowerer<'a> {
             Rvalue::Aggregate(kind, _) => {
                 Err(unsupported(self.name, format!("aggregate {kind:?}")))
             }
-            Rvalue::Len(place) => Err(unsupported(
-                self.name,
-                format!("length of local {}", place.local),
-            )),
+            Rvalue::Len(place) => {
+                if !place.projections.is_empty() {
+                    return Err(unsupported(
+                        self.name,
+                        format!("length of projected place of local {}", place.local),
+                    ));
+                }
+                match self.slots.get(place.local).copied().flatten() {
+                    Some(Slot::Buffer(_)) => {
+                        // The descriptor variable points at the block struct
+                        // whose only member is the runtime array, so its
+                        // length is the bound of the descriptor (SPIR-V
+                        // `OpArrayLength`, member 0).
+                        let var = self.buffer_var(place.local)?;
+                        let uint = self.module.uint();
+                        let id = self.module.id();
+                        self.module
+                            .funcs
+                            .inst(op::ARRAY_LENGTH, &[uint, id, var, 0]);
+                        Ok(Some(Value {
+                            id,
+                            shape: Shape::uint32(),
+                        }))
+                    }
+                    _ => Err(unsupported(
+                        self.name,
+                        format!("length of local {}", place.local),
+                    )),
+                }
+            }
             Rvalue::Discriminant(place) => Err(unsupported(
                 self.name,
                 format!("discriminant of local {}", place.local),
@@ -1879,7 +1910,11 @@ impl<'a> Lowerer<'a> {
             let Some(Slot::Scalar(shape)) = self.slots.get(place.local).copied().flatten() else {
                 return Err(unsupported(
                     self.name,
-                    format!("local {} has no scalar storage", place.local),
+                    format!(
+                        "local {} of type {:?} has no scalar storage",
+                        place.local,
+                        self.body.locals.get(place.local).map(|local| &local.ty)
+                    ),
                 ));
             };
             let ty = shape.ty_id(self.module);

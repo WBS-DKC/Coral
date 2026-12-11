@@ -39,6 +39,7 @@ pub(crate) mod op {
     pub(crate) const FUNCTION_END: u16 = 56;
     pub(crate) const FUNCTION_CALL: u16 = 57;
     pub(crate) const VARIABLE: u16 = 59;
+    pub(crate) const ARRAY_LENGTH: u16 = 68;
     pub(crate) const LOAD: u16 = 61;
     pub(crate) const STORE: u16 = 62;
     pub(crate) const ACCESS_CHAIN: u16 = 65;
