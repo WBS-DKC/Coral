@@ -30,6 +30,16 @@ impl Library {
         Err(LoadError::LibraryNotFound { tried: TRIED })
     }
 
+    /// Probes an explicit candidate list, returning the first library found.
+    pub(crate) fn open_named(candidates: &[&str]) -> Option<Self> {
+        for name in candidates {
+            if let Some(handle) = open_library(name) {
+                return Some(Self { handle });
+            }
+        }
+        None
+    }
+
     /// Address of one exported symbol, if the library provides it.
     pub(crate) fn symbol(&self, name: &str) -> Option<*mut c_void> {
         symbol_from(self.handle, name)

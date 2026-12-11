@@ -10,6 +10,17 @@ description = "Coral GPU runtime: CUDA driver discovery, buffers, FIFO streams, 
 coralc_device = { path = "../../crates/coralc_device" }
 thiserror.workspace = true
 
+[dev-dependencies]
+coralc_codegen_gpu = { path = "../../crates/coralc_codegen_gpu" }
+coralc_diag = { path = "../../crates/coralc_diag" }
+coralc_hir = { path = "../../crates/coralc_hir" }
+coralc_lexer = { path = "../../crates/coralc_lexer" }
+coralc_mir = { path = "../../crates/coralc_mir" }
+coralc_mono = { path = "../../crates/coralc_mono" }
+coralc_parser = { path = "../../crates/coralc_parser" }
+coralc_span = { path = "../../crates/coralc_span" }
+coralc_typeck = { path = "../../crates/coralc_typeck" }
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 

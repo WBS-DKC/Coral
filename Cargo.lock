@@ -473,7 +473,16 @@ dependencies = [
 name = "coralrt_gpu"
 version = "0.1.0"
 dependencies = [
+ "coralc_codegen_gpu",
  "coralc_device",
+ "coralc_diag",
+ "coralc_hir",
+ "coralc_lexer",
+ "coralc_mir",
+ "coralc_mono",
+ "coralc_parser",
+ "coralc_span",
+ "coralc_typeck",
  "libc",
  "thiserror",
  "windows-sys 0.59.0",

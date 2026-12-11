@@ -417,6 +417,41 @@ fn saxpy(a: &gpu::DeviceSlice<f32>, x: &gpu::DeviceSlice<f32>, out: &gpu::Device
 }
 "#;
 
+/// All branch targets of one `OpSwitch`: the default and every case label.
+fn switch_targets(inst: &Inst) -> Vec<u32> {
+    let mut targets = vec![inst.operands[1]];
+    let mut position = 3;
+    while position < inst.operands.len() {
+        targets.push(inst.operands[position]);
+        position += 2;
+    }
+    targets
+}
+
+/// Nested block selections must stay inside their construct: an arm records
+/// the successor state and joins the arm's own merge instead of jumping into
+/// a sibling state-dispatch arm, which is invalid structured control flow
+/// that drivers may reject (the NVIDIA compiler crashes on it).
+#[test]
+fn block_switches_stay_inside_their_selection() {
+    let image = compile(SCALAR_KERNEL);
+    let insts = instructions(&words(&image));
+    let switches: Vec<&Inst> = find_inst(&insts, OP_SWITCH);
+    assert!(
+        switches.len() >= 2,
+        "state dispatch plus the loop comparison"
+    );
+    let dispatch_arms = switch_targets(switches[0]);
+    for nested in &switches[1..] {
+        for target in switch_targets(nested) {
+            assert!(
+                !dispatch_arms.contains(&target),
+                "switch arm jumps into dispatch arm {target}"
+            );
+        }
+    }
+}
+
 #[test]
 fn device_slices_lower_to_storage_buffers() {
     let image = compile(SAXPY_KERNEL);

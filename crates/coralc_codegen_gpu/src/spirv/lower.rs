@@ -978,13 +978,16 @@ impl<'a> Lowerer<'a> {
         };
         let scrutinee = self.operand_value(operand, shape)?;
         let (selector, bits) = self.selector(scrutinee)?;
-        self.module
-            .funcs
-            .inst(op::SELECTION_MERGE, &[self.swmerge_label, 0]);
-        // The default arm stores the fallback state and joins the selection
-        // merge block; value arms hand control back to the loop directly.
+        // Every selection construct gets its own merge block, dominated by
+        // its header. Arms record the successor state and join the merge;
+        // they must not jump into sibling dispatch arms, which would escape
+        // the construct without targeting its merge (invalid structured
+        // control flow that some drivers reject).
+        let merge = self.module.id();
+        self.module.funcs.inst(op::SELECTION_MERGE, &[merge, 0]);
         let default_label = self.module.id();
         let mut switch = vec![selector, default_label];
+        let mut thunks = Vec::with_capacity(targets.len());
         for (value, target) in targets {
             if bits == 64 {
                 let pattern = u64::try_from(*value)
@@ -1004,12 +1007,21 @@ impl<'a> Lowerer<'a> {
                     })?;
                 switch.push(pattern);
             }
-            switch.push(self.label(*target)?);
+            let thunk = self.module.id();
+            thunks.push((thunk, *target));
+            switch.push(thunk);
         }
         self.module.funcs.inst(op::SWITCH, &switch);
         self.module.funcs.inst(op::LABEL, &[default_label]);
         self.store_state(otherwise)?;
-        self.branch(self.swmerge_label);
+        self.branch(merge);
+        for (thunk, target) in thunks {
+            self.module.funcs.inst(op::LABEL, &[thunk]);
+            self.store_state(target)?;
+            self.branch(merge);
+        }
+        self.module.funcs.inst(op::LABEL, &[merge]);
+        self.branch(self.contin_label);
         Ok(())
     }
 
@@ -1031,13 +1043,6 @@ impl<'a> Lowerer<'a> {
                 "float switch operand needs an integer conversion",
             )),
         }
-    }
-
-    fn label(&self, block: BlockId) -> Result<u32, CodegenError> {
-        self.labels
-            .get(block)
-            .copied()
-            .ok_or_else(|| unsupported(self.name, format!("missing block {block}")))
     }
 
     fn store_state(&mut self, block: BlockId) -> Result<(), CodegenError> {
