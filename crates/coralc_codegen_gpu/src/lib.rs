@@ -1,26 +1,31 @@
 //! GPU device code generation for Coral (compiler design §10.5).
 //!
-//! This slice emits **PTX** for the CUDA family through LLVM's NVPTX
-//! backend (strategy A). Input is the same monomorphized MIR the CPU backends
-//! consume; the device image carries only instances marked `#[kernel]` or
-//! `#[device]` whose family restriction (if any) admits the requested family.
-//! Host instances never enter the device module.
+//! Two device backends share the same input — the monomorphized MIR the CPU
+//! backends consume — and select instances marked `#[kernel]` or `#[device]`
+//! whose family restriction (if any) admits the requested family. Host
+//! instances never enter a device module.
+//!
+//! * [`PtxBackend`] emits **PTX** for the CUDA family through LLVM's NVPTX
+//!   backend (strategy A). Its real lowering lives behind this crate's
+//!   `llvm` feature, which enables the `llvm-sys` dependency and requires an
+//!   LLVM 21.1 build with the NVPTX target (`LLVM_SYS_211_PREFIX`).
+//! * [`SpirvBackend`] emits **SPIR-V 1.6** binaries for the Vulkan family
+//!   with a self-contained pure-Rust emitter; it is available in every
+//!   build, including hosts without an LLVM toolchain.
 //!
 //! # Build modes
 //!
-//! The real lowering lives behind this crate's `llvm` feature, which enables
-//! the `llvm-sys` dependency and requires an LLVM 21.1 build with the NVPTX
-//! target (`LLVM_SYS_211_PREFIX`). Without the feature the crate compiles a
-//! stub whose backend reports the missing feature, so `cargo check
-//! --workspace` succeeds on hosts without an LLVM toolchain.
+//! Without the `llvm` feature the PTX backend reports the missing feature,
+//! so `cargo check --workspace` succeeds on hosts without an LLVM toolchain.
 //!
 //! # Coverage
 //!
-//! The slice covers scalar device functions — integers, floats and `bool` —
-//! with locals, arithmetic, comparisons, casts, direct calls, `goto`/`switch`
-//! control flow and returns. Address spaces, device builtins (`gpu::thread`
-//! indices, barriers), aggregates and tensor operations report
-//! [`CodegenError`]; they belong to the execution-model slice.
+//! Both backends cover scalar device code — integers, floats and `bool` —
+//! with locals, arithmetic, comparisons, casts, direct calls and
+//! `goto`/`switch` control flow. Execution-model builtins (`thread::*`
+//! indices, barriers and fences) lower on both paths; the SPIR-V backend
+//! additionally reads and writes device-slice elements. Aggregates, tensor
+//! operations and shared memory report [`CodegenError`].
 
 // Driving the LLVM C API means raw-pointer calls; every wrapper in this crate
 // confines them to a safe signature, so the workspace-wide denial is lifted
@@ -31,21 +36,22 @@
 mod llvm;
 #[cfg(feature = "llvm")]
 mod nvptx;
+mod spirv;
 
 use coralc_codegen::CodegenError;
 use coralc_device::Family;
-#[cfg(feature = "llvm")]
-use coralc_mono::Instance;
-use coralc_mono::MonoOutput;
-use coralc_typeck::CheckOutput;
-#[cfg(feature = "llvm")]
-use coralc_typeck::DeviceKind;
+use coralc_mono::{Instance, MonoOutput};
+use coralc_typeck::{CheckOutput, DeviceKind};
+
+pub use spirv::{SpirvBackend, SpirvOptions};
 
 /// Format of an emitted device image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DeviceFormat {
     /// PTX virtual assembly for the CUDA family.
     Ptx,
+    /// SPIR-V binary for the Vulkan family.
+    Spirv,
 }
 
 /// One emitted device image.
@@ -123,7 +129,6 @@ impl PtxBackend {
 }
 
 /// Device instances admitted into one image, in emission order.
-#[cfg(feature = "llvm")]
 pub(crate) struct Selected<'a> {
     /// Kernels and device helpers together, preserving `MonoOutput` order.
     pub(crate) instances: Vec<&'a Instance>,
@@ -132,7 +137,6 @@ pub(crate) struct Selected<'a> {
 }
 
 /// Selects the device instances admitted by `family`.
-#[cfg(feature = "llvm")]
 pub(crate) fn select<'a>(
     output: &'a MonoOutput,
     checked: &CheckOutput,
