@@ -260,6 +260,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "coralc_device"
+version = "0.1.0"
+
+[[package]]
 name = "coralc_diag"
 version = "0.1.0"
 dependencies = [

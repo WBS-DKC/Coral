@@ -2,11 +2,11 @@
 
 Coral 是一门面向高性能计算、人工智能训练与推理、游戏引擎与游戏开发的系统级编程语言。本仓库是 Coral 的初代编译器工程。
 
-规范与路线图位于 [`工程规范.md`](工程规范.md) 与 [`开发路线图.md`](开发路线图.md)；语言草案位于仓库上级目录的 `Coral_*.md`，本仓库不复制其内容。Windows 主机的 LLVM 部署见 [`LLVM工具链部署-Windows.md`](LLVM工具链部署-Windows.md)；构建/目标环境优先级汇总见 [`环境支持矩阵.md`](环境支持矩阵.md)（v0.4.1，已与用户讨论确认）。
+规范与路线图位于 [`工程规范.md`](工程规范.md) 与 [`开发路线图.md`](开发路线图.md)；语言草案位于仓库上级目录的 `Coral_*.md`，本仓库不复制其内容。Windows 主机的 LLVM 部署见 [`LLVM工具链部署-Windows.md`](LLVM工具链部署-Windows.md)；构建/目标环境优先级汇总见 [`环境支持矩阵.md`](环境支持矩阵.md)（v0.5.1，已与用户讨论确认）。
 
 ## 当前阶段
 
-D8：CPU JIT（分层编译与热重载）进行中——切片 1（W^X 可执行内存、`--emit=run`、JIT-0/JIT-1）、切片 2（注入式剖析与 tier 提升）、切片 3（`--watch` 热重载）与切片 4（JIT 缓存持久化 `--jit-cache-dir`，编译器设计 §12.7）已落地并通过本地全量 CI；E-23–E-26/E-28 示例已按标量子集改写纳入端到端（三层级与 AOT 差分一致），D8 编码工作完成、等待评审，见 [`开发路线图.md`](开发路线图.md) §7 D8 记录。D6：Cranelift AOT 与最小运行时已通过评审（`Coral_编译器_D6_review_4.md`，Accept）。D7：LLVM AOT、AOT-only 与多目标已完成实现与双主机验证，`Coral_编译器_D7_review_1.md`（Reject，IDE 疑似误报）已清理，`Coral_编译器_D7_review_2.md`（文档同步、Windows LLVM 部署指南、环境支持矩阵三项）已修复，等待 `Coral_编译器_D7_review_3.md`；第三轮 GPU 设计深化反馈（执行模型/内存模型/空间类型/后端映射策略/底层暴露/数学库/NPU-TPU）已按规范勘误落地（草案 v1.3、编译器设计 v1.3 等）；Windows 原生 LLVM 后端已解除（2026-12-10：自建 `/MD` 版 21.1.8 于 `C:\LLVM-21-md`，`--features llvm` 全量 410 项 CI 通过，见 `LLVM工具链部署-Windows.md`）。D5：标签系统已通过评审（`Coral_编译器_D5_review_2.md`，Accept）；D4：MIR、借用检查与单态化已通过评审（`Coral_编译器_D4_review_2.md`，Accept）；D3（类型检查与 trait 求解）亦已通过评审（`Coral_编译器_D3_review_2.md`，Accept）。阶段记录与验证结果见 [`开发路线图.md`](开发路线图.md) §7。当前二十个编译器 crate、两个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`）与一个独立运行时包（`runtime/coralrt_core`）：
+D9：GPU 异构编译进行中（2026-12-11 启动）——切片 1 起步（`coralc_device`：逻辑设备、能力集合、内核需求与确定性匹配，源码不感知后端家族），切片计划见 [`开发路线图.md`](开发路线图.md) §7 D9 记录。D8：CPU JIT（分层编译与热重载）已完成实现并通过 `Coral_编译器_D8_review_4.md` 关闭（流程性 Reject：项目已推送至 GitHub；Tip 明确无实质修改、可进入 D9），见 [`开发路线图.md`](开发路线图.md) §7 D8 记录。D6：Cranelift AOT 与最小运行时已通过评审（`Coral_编译器_D6_review_4.md`，Accept）。D7：LLVM AOT、AOT-only 与多目标已完成实现与双主机验证，已通过 `Coral_编译器_D7_review_3.md`（Accept）；第三轮 GPU 设计深化反馈（执行模型/内存模型/空间类型/后端映射策略/底层暴露/数学库/NPU-TPU）已按规范勘误落地（草案 v1.3、编译器设计 v1.3 等）；Windows 原生 LLVM 后端已解除（2026-12-10：自建 `/MD` 版 21.1.8 于 `C:\LLVM-21-md`，`--features llvm` 全量 410 项 CI 通过，见 `LLVM工具链部署-Windows.md`）。D5：标签系统已通过评审（`Coral_编译器_D5_review_2.md`，Accept）；D4：MIR、借用检查与单态化已通过评审（`Coral_编译器_D4_review_2.md`，Accept）；D3（类型检查与 trait 求解）亦已通过评审（`Coral_编译器_D3_review_2.md`，Accept）。阶段记录与验证结果见 [`开发路线图.md`](开发路线图.md) §7。当前二十一个编译器 crate、两个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`）与一个独立运行时包（`runtime/coralrt_core`）：
 
 - `coralc_span`：`SourceMap`、`Span`、UTF-8 解码与行列映射。
 - `coralc_diag`：结构化诊断、诊断目录、语言包渲染、JSON 输出。
@@ -22,6 +22,7 @@ D8：CPU JIT（分层编译与热重载）进行中——切片 1（W^X 可执�
 - `coralc_borrowck`：基于 MIR 的所有权与借用检查——移动/部分移动失效、借用冲突（非词法、按引用载体活跃性判定）、返回局部引用（E-TY-009）与未被参数捕获的返回生命周期（E-TY-009）；`--check` 与 `--emit=mir` 均覆盖借用检查。
 - `coralc_mono`：单态化收集器——以“定义 + 生命周期擦除后的类型实参”为实例键去重，代入 MonoMIR 并擦除生命周期，实例深度上限报 E-TY-010（含实例链），按模块划分代码生成单元；`--check` 运行单态化，`--emit=mir` 追加 MonoMIR 与单元划分。
 - `coralc_tags`：编译期标签系统——标签声明/并交差/冲突与文件标签、三值（保障原子 +/−/?、污染原子、H 事实）数据流不动点、构造器推断与深拷贝/移动语义、`fragile`/`infectious`、`assert` 确定性检查、跨过程契约（`ensures`/`preserves`/`break`）、白名单库函数效果、E-TAG-001–014 与 W-TAG 诊断（含状态来源 provenance JSON）；`--check` 覆盖标签检查，`--emit=tag-state` 输出逐块状态报告。
+- `coralc_device`：逻辑设备与能力模型——后端家族（部署维度，源码不可见）、布尔能力集合与工作组/网格上限、内核需求集、确定性设备匹配与 `NoSuitableDevice`（不静默降级）；D9 切片 1。
 - `coralc_metadata`：`.coralmeta` 骨架、规范签名渲染、SHA-256 校验与往返验证。
 - `coralc_codegen`：后端无关的代码生成接口——`Backend` trait、目标表（三元组/数据模型/指针宽度）、对象格式、标量与记录布局、调用约定（设计 §13.1/§13.2）。
 - `coralc_codegen_cranelift`：Cranelift AOT 后端——MonoMIR 实例降级、确定性对象输出、`coral_main` 入口包装、`print!`/`println!` 字面量经 `coral_write` 写标准输出（标签检查与 `trust` 不生成机器码）、`extern "C"` 标量调用回退为导入符号。
@@ -112,7 +113,7 @@ Coral/
 ├── 工程规范.md                        # 工程规范（命名、诊断、CI 门槛等）
 ├── 开发路线图.md                      # 阶段任务、状态与阶段记录（§6/§7）
 ├── LLVM工具链部署-Windows.md          # Windows 主机 LLVM 部署指南
-├── 环境支持矩阵.md                    # 构建/目标环境优先级（v0.4.1，已确认）
+├── 环境支持矩阵.md                    # 构建/目标环境优先级（v0.5.1，已确认）
 ├── crates/                           # 编译器各阶段 crate
 ├── runtime/coralrt_core/             # 独立 no_std 运行时包（不在 workspace 内）
 ├── runtime/coralrt_jit/              # W^X 可执行内存、热重载、对象加载与缓存键（workspace 内）

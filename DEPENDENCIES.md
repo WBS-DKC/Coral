@@ -3,14 +3,14 @@
 本文件记录 D0 冻结、D6/D7/D8 扩充的依赖集合。数据来源：
 
 - `Cargo.lock`（提交）与 `cargo metadata --format-version 1 --locked --all-features`
-- crates.io 注册表清单中的 `license` 字段（2026-12-10 重新生成，153 个包 = 22 个 workspace 成员 + 131 个注册表包）
+- crates.io 注册表清单中的 `license` 字段（2026-12-11 更新，154 个包 = 23 个 workspace 成员 + 131 个注册表包；D9 新增 `coralc_device`，无新增第三方依赖）
 - 设计冻结版本见 `Coral_编译器设计.md` 附录 D
 
 升级依赖时按 `Coral_编译器设计.md` §D.4 执行，并同步更新本文件。
 
 ## 直接依赖（workspace）
 
-D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）。
+D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库，无新增第三方依赖）。
 
 | crate | 版本 | 许可证 | 获取结果 |
 | --- | --- | --- | --- |
@@ -133,4 +133,4 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | Ninja | 1.12.1（设计冻结；宿主实测 1.13.2） | 已安装 1.13.2（同上） | 同上 |
 | Python | 3.14.6 | 已安装 3.14.6（LLVM 构建脚本使用） | 已满足 |
 
-LLVM/CUDA/CMake/Ninja 缺失不阻塞 D0；按 `开发路线图.md` §5 在对应阶段门禁处理并记录偏差。CMake/Ninja 原为 D7 门禁，实际接入路径使用系统 LLVM 包，无需二者，偏差异常见 §7 D7 记录。构建/部署环境（host）与目标环境（target）的完整优先级矩阵见 `环境支持矩阵.md`（v0.4.1，已与用户讨论确认）。
+LLVM/CUDA/CMake/Ninja 缺失不阻塞 D0；按 `开发路线图.md` §5 在对应阶段门禁处理并记录偏差。CMake/Ninja 原为 D7 门禁，实际接入路径使用系统 LLVM 包，无需二者，偏差异常见 §7 D7 记录。构建/部署环境（host）与目标环境（target）的完整优先级矩阵见 `环境支持矩阵.md`（v0.5.1，已与用户讨论确认）。

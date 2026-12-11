@@ -16,6 +16,7 @@ members = [
     "crates/coralc_borrowck",
     "crates/coralc_mono",
     "crates/coralc_tags",
+    "crates/coralc_device",
     "crates/coralc_codegen",
     "crates/coralc_codegen_cranelift",
     "crates/coralc_codegen_llvm",
