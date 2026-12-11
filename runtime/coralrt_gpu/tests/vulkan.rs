@@ -190,6 +190,84 @@ fn run_saxpy(vulkan: &Vulkan, id: DeviceId, bytes: &[u8], entry: &str) {
     }
 }
 
+const BLOCK_SUM_SOURCE: &str = r#"
+#[kernel]
+fn block_sum(input: &gpu::DeviceSlice<f32>, out: &mut gpu::DeviceSlice<f32>) {
+    let tile = gpu::shared::<[f32; 256]>();
+    let lid = thread::local_id(0);
+    let gid = thread::global_id(0);
+
+    tile[lid] = input[gid];
+    thread::sync();
+
+    let mut stride = thread::block_dim(0) / 2;
+    while stride > 0 {
+        if lid < stride {
+            tile[lid] = tile[lid] + tile[lid + stride];
+        }
+        thread::sync();
+        stride = stride / 2;
+    }
+
+    if lid == 0 {
+        out[thread::block_id(0)] = tile[0];
+    }
+}
+"#;
+
+#[test]
+fn workgroup_reduction_runs_end_to_end() {
+    let Some((vulkan, devices)) = hardware() else {
+        return;
+    };
+    let (output, checked) = front_end(BLOCK_SUM_SOURCE);
+    let backend = SpirvBackend::new(SpirvOptions {
+        workgroup: [256, 1, 1],
+    });
+    let image = backend
+        .compile(&output, &checked)
+        .unwrap_or_else(|error| panic!("device compilation failed: {error:?}"));
+    assert_eq!(image.format, DeviceFormat::Spirv);
+    assert_eq!(image.kernels, ["_coral_block_sum"]);
+    for info in &devices {
+        run_block_sum(&vulkan, info.id(), &image.bytes, "_coral_block_sum");
+    }
+}
+
+/// Dispatches the shared-memory reduction on one device: 1024 values of 1.0
+/// in four workgroups of 256 threads; each workgroup reduces its tile to
+/// 256.0 in `out[workgroup]`.
+fn run_block_sum(vulkan: &Vulkan, id: DeviceId, bytes: &[u8], entry: &str) {
+    let device = vulkan.open(id).expect("the device opens");
+    assert_eq!(device.family(), Family::Vulkan);
+
+    let kernel = device
+        .create_kernel(bytes, entry, 2, 0)
+        .expect("pipeline creation");
+    assert_eq!(kernel.descriptor_count(), 2);
+    assert_eq!(kernel.push_constant_bytes(), 0);
+
+    const LEN: usize = 1024;
+    const GROUPS: usize = 4;
+    let input = device.allocate(LEN * 4).expect("buffer input");
+    let out = device.allocate(GROUPS * 4).expect("buffer out");
+    let ones: Vec<u8> = (0..LEN).flat_map(|_| 1.0f32.to_le_bytes()).collect();
+    input.upload(&ones).expect("upload input");
+    out.upload(&[0u8; GROUPS * 4]).expect("clear out");
+
+    kernel
+        .launch([4, 1, 1], &[&input, &out], &[])
+        .expect("dispatch");
+
+    let mut result = vec![0u8; GROUPS * 4];
+    out.readback(&mut result).expect("readback out");
+    for group in 0..GROUPS {
+        let start = group * 4;
+        let value = f32::from_le_bytes(result[start..start + 4].try_into().unwrap());
+        assert_eq!(value, 256.0, "workgroup {group} sum on `{}`", device.name());
+    }
+}
+
 #[test]
 fn host_transfers_respect_capacity() {
     let Some((vulkan, devices)) = hardware() else {

@@ -170,6 +170,17 @@ impl ThreadBuiltin {
             Self::GlobalId | Self::LocalId | Self::BlockId | Self::BlockDim | Self::GridDim
         )
     }
+
+    /// Whether the builtin's value varies between threads of one workgroup.
+    ///
+    /// Global and local thread indices differ per invocation; workgroup
+    /// indices and launch dimensions are identical for every thread of a
+    /// workgroup, so conditions over them cannot diverge a barrier within
+    /// its scope (draft §10.4).
+    #[must_use]
+    pub fn thread_varying(self) -> bool {
+        matches!(self, Self::GlobalId | Self::LocalId)
+    }
 }
 
 /// Item facts collected by the signature pass and consumed by body checking.

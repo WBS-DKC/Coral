@@ -26,6 +26,7 @@ pub(crate) mod op {
     pub(crate) const TYPE_INT: u16 = 21;
     pub(crate) const TYPE_FLOAT: u16 = 22;
     pub(crate) const TYPE_VECTOR: u16 = 23;
+    pub(crate) const TYPE_ARRAY: u16 = 28;
     pub(crate) const TYPE_RUNTIME_ARRAY: u16 = 29;
     pub(crate) const TYPE_STRUCT: u16 = 30;
     pub(crate) const TYPE_POINTER: u16 = 32;
@@ -95,10 +96,12 @@ pub(crate) mod op {
     pub(crate) const NOT: u16 = 200;
     pub(crate) const CONTROL_BARRIER: u16 = 224;
     pub(crate) const MEMORY_BARRIER: u16 = 225;
+    pub(crate) const ATOMIC_I_ADD: u16 = 234;
     pub(crate) const LOOP_MERGE: u16 = 246;
     pub(crate) const SELECTION_MERGE: u16 = 247;
     pub(crate) const LABEL: u16 = 248;
     pub(crate) const BRANCH: u16 = 249;
+    pub(crate) const BRANCH_CONDITIONAL: u16 = 250;
     pub(crate) const SWITCH: u16 = 251;
     pub(crate) const RETURN: u16 = 253;
     pub(crate) const RETURN_VALUE: u16 = 254;
@@ -123,6 +126,7 @@ pub(crate) const CAPABILITY_INT64: u32 = 11;
 /// Storage classes.
 pub(crate) mod storage {
     pub(crate) const INPUT: u32 = 1;
+    pub(crate) const WORKGROUP: u32 = 4;
     pub(crate) const FUNCTION: u32 = 7;
     pub(crate) const PUSH_CONSTANT: u32 = 9;
     pub(crate) const STORAGE_BUFFER: u32 = 12;
@@ -176,6 +180,7 @@ enum TypeKey {
     Float(u32),
     Vec3U32,
     Pointer(u32, u32),
+    Array(u32, u32),
     RuntimeArray(u32),
     Struct(Vec<u32>),
     Function(u32, Vec<u32>),
@@ -251,6 +256,7 @@ impl Module {
                 (op::TYPE_VECTOR, vec![id, uint, 3])
             }
             TypeKey::Pointer(storage, pointee) => (op::TYPE_POINTER, vec![id, *storage, *pointee]),
+            TypeKey::Array(element, length) => (op::TYPE_ARRAY, vec![id, *element, *length]),
             TypeKey::RuntimeArray(element) => (op::TYPE_RUNTIME_ARRAY, vec![id, *element]),
             TypeKey::Struct(members) => {
                 let mut operands = vec![id];
@@ -306,6 +312,11 @@ impl Module {
     /// Type id of a pointer.
     pub(crate) fn pointer(&mut self, storage: u32, pointee: u32) -> u32 {
         self.intern(TypeKey::Pointer(storage, pointee))
+    }
+
+    /// Type id of a fixed-size array; `length` is the count constant id.
+    pub(crate) fn array(&mut self, element: u32, length: u32) -> u32 {
+        self.intern(TypeKey::Array(element, length))
     }
 
     /// Type id of a runtime-sized array.

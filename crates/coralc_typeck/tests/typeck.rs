@@ -1310,7 +1310,7 @@ fn divergent_while(t: u32) {
 }
 #[kernel]
 fn divergent_local(t: u32) {
-    let id = thread::block_id(0);
+    let id = thread::local_id(0);
     let ok = id < t && id > 0;
     if ok {
         thread::sync();
@@ -1319,7 +1319,7 @@ fn divergent_local(t: u32) {
 }
 #[kernel]
 fn divergent_short_circuit(t: u32) {
-    let id = thread::grid_dim(1);
+    let id = thread::global_id(1);
     let ok = id < t && {
         thread::sync();
         true
@@ -1375,6 +1375,26 @@ fn divergent_device_fence(t: u32) {
     if id < t {
         thread::fence(Scope::Device, Order::Release);
         thread::fence(Scope::System, Order::AcqRel);
+    }
+}
+#[kernel]
+fn workgroup_uniform_builtins(t: u32) {
+    // Workgroup indices and launch dimensions are uniform across one
+    // workgroup, so barriers under them cannot diverge in scope.
+    let block = thread::block_id(0);
+    if block < t {
+        thread::sync();
+    }
+    let span = thread::grid_dim(1);
+    let ok = span < t && {
+        thread::sync();
+        true
+    };
+    let _ = ok;
+    let mut stride = thread::block_dim(0) / 2;
+    while stride > 0 {
+        thread::sync();
+        stride = stride / 2;
     }
 }
 "#,

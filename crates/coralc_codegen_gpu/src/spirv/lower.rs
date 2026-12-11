@@ -10,6 +10,17 @@
 //! `Binding` in parameter order); device helpers take scalar parameters
 //! directly.
 //!
+//! Functions that execute `thread::sync` use a *sweep scheduler* instead of
+//! the per-lane switch: every pass over the function visits the blocks in
+//! index order, running each block only for the lanes parked at it, and the
+//! rendezvous itself is hoisted to a slot every lane still in the pass
+//! executes. A per-lane switch lets lanes that skipped an `if` arm reach the
+//! barrier state a dispatch iteration before the lanes inside the arm, which
+//! executes `OpControlBarrier` under a partial mask — undefined behaviour in
+//! SPIR-V, miscompiled by drivers at some workgroup sizes. The sweep keeps
+//! every barrier in convergent control flow: lanes never leave the pass until
+//! a workgroup-wide arrival count shows that every lane has returned.
+//!
 //! Element reads arrive from MIR as `Clone::clone` intrinsic calls on an
 //! indexed place and element writes as assignments with an `Index`
 //! projection; both lower to `OpAccessChain` into the descriptor's runtime
@@ -28,7 +39,7 @@ use coralc_mir::{
     StatementKind, Terminator, TerminatorKind,
 };
 use coralc_mono::Instance;
-use coralc_typeck::{FloatTy, GenericArgTy, IntTy, Ty, UintTy};
+use coralc_typeck::{ConstArgTy, FloatTy, GenericArgTy, IntTy, Ty, UintTy};
 
 use super::FnUsage;
 use super::asm::{Module, builtin, decoration, op, storage};
@@ -79,6 +90,11 @@ enum Slot {
     Scalar(Shape),
     /// `&gpu::DeviceSlice<T>` parameter: a storage-buffer descriptor.
     Buffer(Shape),
+    /// `&gpu::Shared<[T; N]>` handle: a workgroup-storage array variable.
+    Shared {
+        shape: Shape,
+        len: u32,
+    },
 }
 
 /// Builds the error for a type outside the device slice.
@@ -151,6 +167,24 @@ fn device_slice_element(ty: &Ty) -> Option<&Ty> {
     }
 }
 
+/// Shared slot carried by a plain copy or move between locals, when the
+/// source local already holds one.
+fn shared_value_slot(rvalue: &Rvalue, slots: &[Option<Slot>]) -> Option<Slot> {
+    let place = match rvalue {
+        Rvalue::Use(Operand::Copy(place) | Operand::Move(place))
+        | Rvalue::Copy(place)
+        | Rvalue::Move(place) => place,
+        _ => return None,
+    };
+    if !place.projections.is_empty() {
+        return None;
+    }
+    match slots.get(place.local).copied().flatten() {
+        Some(slot @ Slot::Shared { .. }) => Some(slot),
+        _ => None,
+    }
+}
+
 /// Slot of one parameter local.
 fn param_slot(ty: &Ty) -> Result<Slot, CodegenError> {
     if let Some(element) = device_slice_element(ty) {
@@ -170,6 +204,47 @@ fn param_slot(ty: &Ty) -> Result<Slot, CodegenError> {
     })
 }
 
+/// Slot of a `&gpu::Shared<[T; N]>` handle type; `None` for every other type.
+fn shared_slot(ty: &Ty) -> Result<Option<Slot>, CodegenError> {
+    let (Ty::Ref { inner, .. } | Ty::Ptr { inner, .. }) = ty else {
+        return Ok(None);
+    };
+    let Ty::External { path, args } = &**inner else {
+        return Ok(None);
+    };
+    if path.last().map(String::as_str) != Some("Shared") {
+        return Ok(None);
+    }
+    let Some(GenericArgTy::Type(array)) = args.first() else {
+        return Err(unsupported_type(inner));
+    };
+    let Ty::Array(element, len) = array else {
+        return Err(unsupported_type(array));
+    };
+    let Some(shape) = shape_of_ty(element)? else {
+        return Err(unsupported_type(element));
+    };
+    if shape == Shape::Bool {
+        return Err(CodegenError::UnsupportedType {
+            ty: "bool workgroup-shared element".to_owned(),
+        });
+    }
+    let ConstArgTy::Literal(text) = len else {
+        return Err(CodegenError::UnsupportedType {
+            ty: format!("workgroup-shared length {len:?}"),
+        });
+    };
+    let Some(len) = parse_uint(text) else {
+        return Err(CodegenError::UnsupportedType {
+            ty: format!("workgroup-shared length `{text}`"),
+        });
+    };
+    let len = u32::try_from(len).map_err(|_| CodegenError::UnsupportedType {
+        ty: format!("workgroup-shared length `{text}`"),
+    })?;
+    Ok(Some(Slot::Shared { shape, len }))
+}
+
 fn pointee(ty: &Ty) -> Option<Ty> {
     match ty {
         Ty::Ref { inner, .. } | Ty::Ptr { inner, .. } => Some((**inner).clone()),
@@ -182,11 +257,23 @@ fn element_of(ty: &Ty) -> Option<Ty> {
         Ty::Ref { inner, .. } | Ty::Ptr { inner, .. } => element_of(inner),
         Ty::Slice(inner) | Ty::Vec(inner) => Some((**inner).clone()),
         Ty::Array(inner, _) => Some((**inner).clone()),
-        Ty::External { path, args } if path.last().map(String::as_str) == Some("DeviceSlice") => {
-            args.iter().find_map(|arg| match arg {
-                GenericArgTy::Type(ty) => Some(ty.clone()),
+        Ty::External { path, args }
+            if matches!(
+                path.last().map(String::as_str),
+                Some("DeviceSlice" | "Shared")
+            ) =>
+        {
+            let inner = args.iter().find_map(|arg| match arg {
+                GenericArgTy::Type(ty) => Some(ty),
                 _ => None,
-            })
+            })?;
+            // A device slice indexes its element directly; a shared handle
+            // indexes the array it wraps.
+            if path.last().map(String::as_str) == Some("Shared") {
+                element_of(inner)
+            } else {
+                Some(inner.clone())
+            }
         }
         _ => None,
     }
@@ -356,6 +443,9 @@ fn infer_slots(
                             &mut changed,
                         )?;
                     }
+                    if let Some(slot) = shared_value_slot(rvalue, &slots) {
+                        merge_slot(&mut slots, place.local, slot, name, &mut changed)?;
+                    }
                 }
             }
             if let Some(Terminator {
@@ -366,9 +456,18 @@ fn infer_slots(
                 ..
             }) = &block.terminator
                 && dest.projections.is_empty()
-                && let Some(slot) = call_slot(callee, args, body, &slots, instances)?
             {
-                merge_slot(&mut slots, dest.local, slot, name, &mut changed)?;
+                if let Callee::Intrinsic(intrinsic) = callee
+                    && intrinsic == "gpu::shared"
+                {
+                    if let Some(local) = body.locals.get(dest.local)
+                        && let Some(slot) = shared_slot(&local.ty)?
+                    {
+                        merge_slot(&mut slots, dest.local, slot, name, &mut changed)?;
+                    }
+                } else if let Some(slot) = call_slot(callee, args, body, &slots, instances)? {
+                    merge_slot(&mut slots, dest.local, slot, name, &mut changed)?;
+                }
             }
         }
     }
@@ -431,6 +530,74 @@ fn declare_push_constants(
     var
 }
 
+/// Whether a body calls `thread::sync`, which makes its lowering use the
+/// sweep scheduler so the barrier stays in convergent control flow.
+fn body_has_sync(body: &Body) -> bool {
+    body.blocks.iter().any(|block| {
+        matches!(
+            block.terminator.as_ref().map(|terminator| &terminator.kind),
+            Some(TerminatorKind::Call { callee: Callee::Intrinsic(name), .. })
+                if name == "thread::sync"
+        )
+    })
+}
+
+/// Identity of one monomorphized instance: source module path and item name.
+type FnKey = (Vec<String>, String);
+
+/// Names `(module, name)` of the instances that execute `thread::sync`,
+/// directly or through a callee.
+///
+/// Calls into such helpers are rejected: the call instruction would sit in a
+/// per-lane dispatch region, so the helper's barrier would run under a
+/// partial mask.
+fn barrier_closure(instances: &[&Instance]) -> BTreeSet<FnKey> {
+    let mut edges: Vec<(FnKey, Vec<FnKey>, bool)> = Vec::new();
+    for instance in instances {
+        let key = (instance.body.module.clone(), instance.body.name.clone());
+        let mut callees = Vec::new();
+        let mut direct = false;
+        for block in &instance.body.blocks {
+            let Some(Terminator {
+                kind: TerminatorKind::Call { callee, .. },
+                ..
+            }) = &block.terminator
+            else {
+                continue;
+            };
+            match callee {
+                Callee::Intrinsic(name) if name == "thread::sync" => direct = true,
+                Callee::Function { module, name, .. } => {
+                    callees.push((module.clone(), name.clone()));
+                }
+                _ => {}
+            }
+        }
+        edges.push((key, callees, direct));
+    }
+    let mut closure: BTreeSet<FnKey> = edges
+        .iter()
+        .filter(|(_, _, direct)| *direct)
+        .map(|(key, _, _)| key.clone())
+        .collect();
+    loop {
+        let mut changed = false;
+        for (key, callees, _) in &edges {
+            if closure.contains(key) {
+                continue;
+            }
+            if callees.iter().any(|callee| closure.contains(callee)) {
+                closure.insert(key.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    closure
+}
+
 /// Lowers one monomorphized instance into a SPIR-V function appended to
 /// `module.funcs`.
 pub(crate) fn lower_instance(
@@ -450,9 +617,18 @@ pub(crate) fn lower_instance(
         ));
     }
     let slots = infer_slots(body, instances, symbol)?;
+    let barrier_fns = barrier_closure(instances);
     module.name(fn_id, symbol);
     let lower = Lowerer::new(
-        module, body, instances, fn_ids, symbol, fn_id, is_kernel, slots,
+        module,
+        body,
+        instances,
+        fn_ids,
+        &barrier_fns,
+        symbol,
+        fn_id,
+        is_kernel,
+        slots,
     )?;
     lower.run()
 }
@@ -462,11 +638,13 @@ struct Lowerer<'a> {
     module: &'a mut Module,
     instances: &'a [&'a Instance],
     fn_ids: &'a BTreeMap<String, u32>,
+    barrier_fns: &'a BTreeSet<FnKey>,
     body: &'a Body,
     name: &'a str,
     slots: Vec<Option<Slot>>,
     vars: Vec<Option<u32>>,
     kernel_buffers: Vec<(Local, u32)>,
+    shared_vars: Vec<(Local, u32)>,
     push: Option<(u32, Vec<(Local, u32)>)>,
     labels: Vec<u32>,
     state: u32,
@@ -477,6 +655,11 @@ struct Lowerer<'a> {
     merge_label: u32,
     sd_exit_label: u32,
     swmerge_label: u32,
+    /// End of the current emission unit: block terminators branch here
+    /// instead of always returning to the dispatch loop.
+    region_end: u32,
+    /// Workgroup arrival counter of a sweep function.
+    done: Option<u32>,
     is_kernel: bool,
     ret_shape: Option<Shape>,
     fn_id: u32,
@@ -486,11 +669,13 @@ struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         module: &'a mut Module,
         body: &'a Body,
         instances: &'a [&'a Instance],
         fn_ids: &'a BTreeMap<String, u32>,
+        barrier_fns: &'a BTreeSet<FnKey>,
         name: &'a str,
         fn_id: u32,
         is_kernel: bool,
@@ -539,6 +724,9 @@ impl<'a> Lowerer<'a> {
                     Slot::Unit => {
                         return Err(backend_error(name, "unit kernel parameter"));
                     }
+                    Slot::Shared { .. } => {
+                        return Err(backend_error(name, "workgroup-shared kernel parameter"));
+                    }
                 }
             }
             if !scalars.is_empty() {
@@ -563,11 +751,13 @@ impl<'a> Lowerer<'a> {
             module,
             instances,
             fn_ids,
+            barrier_fns,
             body,
             name,
             slots,
             vars: vec![None; body.locals.len()],
             kernel_buffers,
+            shared_vars: Vec::new(),
             push,
             labels,
             state,
@@ -578,6 +768,8 @@ impl<'a> Lowerer<'a> {
             merge_label,
             sd_exit_label,
             swmerge_label,
+            region_end: contin_label,
+            done: None,
             is_kernel,
             ret_shape,
             fn_id,
@@ -613,6 +805,12 @@ impl<'a> Lowerer<'a> {
                     }
                     Slot::Unit => {
                         return Err(unsupported(self.name, "unit device-function parameter"));
+                    }
+                    Slot::Shared { .. } => {
+                        return Err(unsupported(
+                            self.name,
+                            "device function parameters of workgroup-shared type",
+                        ));
                     }
                 }
             }
@@ -671,54 +869,11 @@ impl<'a> Lowerer<'a> {
         }
         let zero = self.module.const_u32(0);
         self.module.funcs.inst(op::STORE, &[self.state, zero]);
-        self.module.funcs.inst(op::BRANCH, &[self.loop_label]);
-
-        // Loop header and state dispatch.
-        self.module.funcs.inst(op::LABEL, &[self.loop_label]);
-        self.module
-            .funcs
-            .inst(op::LOOP_MERGE, &[self.merge_label, self.contin_label, 0]);
-        self.module.funcs.inst(op::BRANCH, &[self.dispatch_label]);
-        self.module.funcs.inst(op::LABEL, &[self.dispatch_label]);
-        let selector = self.module.id();
-        self.module
-            .funcs
-            .inst(op::LOAD, &[state_ty, selector, self.state]);
-        self.module
-            .funcs
-            .inst(op::SELECTION_MERGE, &[self.swmerge_label, 0]);
-        let mut switch = vec![selector, self.swmerge_label];
-        for (index, label) in self.labels.iter().enumerate() {
-            switch.push(u32::try_from(index).expect("block index fits u32"));
-            switch.push(*label);
+        if body_has_sync(body) {
+            self.sweep_schedule()?;
+        } else {
+            self.switch_schedule()?;
         }
-        let exit = u32::try_from(body.blocks.len()).expect("block count fits u32");
-        switch.push(exit);
-        switch.push(self.sd_exit_label);
-        self.module.funcs.inst(op::SWITCH, &switch);
-
-        // One switch arm per MIR block.
-        for (index, block) in body.blocks.iter().enumerate() {
-            self.module.funcs.inst(op::LABEL, &[self.labels[index]]);
-            for statement in &block.statements {
-                self.statement(statement)?;
-            }
-            let Some(terminator) = &block.terminator else {
-                return Err(unsupported(
-                    self.name,
-                    format!("block {index} has no terminator"),
-                ));
-            };
-            self.terminator(terminator)?;
-        }
-
-        // Exit and loop plumbing.
-        self.module.funcs.inst(op::LABEL, &[self.sd_exit_label]);
-        self.module.funcs.inst(op::BRANCH, &[self.merge_label]);
-        self.module.funcs.inst(op::LABEL, &[self.swmerge_label]);
-        self.module.funcs.inst(op::BRANCH, &[self.contin_label]);
-        self.module.funcs.inst(op::LABEL, &[self.contin_label]);
-        self.module.funcs.inst(op::BRANCH, &[self.loop_label]);
 
         // Merge: the single function exit.
         self.module.funcs.inst(op::LABEL, &[self.merge_label]);
@@ -742,6 +897,231 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// Per-lane state dispatch: one `OpSwitch` arm per MIR block, selected by
+    /// the block id parked in the state variable. Used by functions without
+    /// workgroup barriers, where lanes only diverge over private data.
+    fn switch_schedule(&mut self) -> Result<(), CodegenError> {
+        let state_ty = self.module.uint();
+        self.module.funcs.inst(op::BRANCH, &[self.loop_label]);
+
+        // Loop header and state dispatch.
+        self.module.funcs.inst(op::LABEL, &[self.loop_label]);
+        self.module
+            .funcs
+            .inst(op::LOOP_MERGE, &[self.merge_label, self.contin_label, 0]);
+        self.module.funcs.inst(op::BRANCH, &[self.dispatch_label]);
+        self.module.funcs.inst(op::LABEL, &[self.dispatch_label]);
+        let selector = self.module.id();
+        self.module
+            .funcs
+            .inst(op::LOAD, &[state_ty, selector, self.state]);
+        self.module
+            .funcs
+            .inst(op::SELECTION_MERGE, &[self.swmerge_label, 0]);
+        let mut switch = vec![selector, self.swmerge_label];
+        for (index, label) in self.labels.iter().enumerate() {
+            switch.push(u32::try_from(index).expect("block index fits u32"));
+            switch.push(*label);
+        }
+        let exit = u32::try_from(self.body.blocks.len()).expect("block count fits u32");
+        switch.push(exit);
+        switch.push(self.sd_exit_label);
+        self.module.funcs.inst(op::SWITCH, &switch);
+
+        // One switch arm per MIR block.
+        for index in 0..self.body.blocks.len() {
+            self.module.funcs.inst(op::LABEL, &[self.labels[index]]);
+            let block = &self.body.blocks[index];
+            for statement in &block.statements {
+                self.statement(statement)?;
+            }
+            let Some(terminator) = &block.terminator else {
+                return Err(unsupported(
+                    self.name,
+                    format!("block {index} has no terminator"),
+                ));
+            };
+            self.terminator(terminator)?;
+        }
+
+        // Exit and loop plumbing.
+        self.module.funcs.inst(op::LABEL, &[self.sd_exit_label]);
+        self.module.funcs.inst(op::BRANCH, &[self.merge_label]);
+        self.module.funcs.inst(op::LABEL, &[self.swmerge_label]);
+        self.module.funcs.inst(op::BRANCH, &[self.contin_label]);
+        self.module.funcs.inst(op::LABEL, &[self.contin_label]);
+        self.module.funcs.inst(op::BRANCH, &[self.loop_label]);
+        Ok(())
+    }
+
+    /// Workgroup-lockstep sweep: every pass visits the blocks in index order
+    /// and runs each block only for the lanes parked at it, so the lanes that
+    /// skipped an arm have caught up before a barrier slot executes. Barrier
+    /// slots run for every lane still in the loop, which keeps
+    /// `OpControlBarrier` in convergent control flow; lanes leave the loop
+    /// together once the workgroup arrival counter shows every lane returned.
+    fn sweep_schedule(&mut self) -> Result<(), CodegenError> {
+        let body = self.body;
+        let done_ty = self.module.uint();
+        let done_ptr = self.module.pointer(storage::WORKGROUP, done_ty);
+        let done = self.module.global_variable(done_ptr, storage::WORKGROUP);
+        self.module.name(done, &format!("{}.done", self.name));
+        self.globals.push(done);
+        self.done = Some(done);
+        self.sweep_init()?;
+
+        let sweep_end = self.module.id();
+        self.module.funcs.inst(op::BRANCH, &[self.loop_label]);
+        self.module.funcs.inst(op::LABEL, &[self.loop_label]);
+        self.module
+            .funcs
+            .inst(op::LOOP_MERGE, &[self.merge_label, self.contin_label, 0]);
+        self.module.funcs.inst(op::BRANCH, &[self.labels[0]]);
+
+        for index in 0..body.blocks.len() {
+            self.module.funcs.inst(op::LABEL, &[self.labels[index]]);
+            let block = &body.blocks[index];
+            let sync = matches!(
+                block.terminator.as_ref().map(|terminator| &terminator.kind),
+                Some(TerminatorKind::Call { callee: Callee::Intrinsic(name), .. })
+                    if name == "thread::sync"
+            );
+            if sync {
+                // Statements run for the arriving lanes, the rendezvous
+                // executes for the whole sweep, then the arriving lanes move
+                // on — the barrier never sits in lane-divergent code.
+                if !block.statements.is_empty() {
+                    let merge = self.region_begin(index)?;
+                    for statement in &block.statements {
+                        self.statement(statement)?;
+                    }
+                    self.branch(merge);
+                    self.module.funcs.inst(op::LABEL, &[merge]);
+                }
+                self.emit_barrier();
+                let merge = self.region_begin(index)?;
+                if let Some(Terminator {
+                    kind: TerminatorKind::Call { target, .. },
+                    ..
+                }) = &block.terminator
+                {
+                    self.store_state(*target)?;
+                }
+                self.branch(merge);
+                self.module.funcs.inst(op::LABEL, &[merge]);
+            } else {
+                let merge = self.region_begin(index)?;
+                for statement in &block.statements {
+                    self.statement(statement)?;
+                }
+                let Some(terminator) = &block.terminator else {
+                    return Err(unsupported(
+                        self.name,
+                        format!("block {index} has no terminator"),
+                    ));
+                };
+                self.terminator(terminator)?;
+                self.module.funcs.inst(op::LABEL, &[merge]);
+            }
+            let next = self.labels.get(index + 1).copied().unwrap_or(sweep_end);
+            self.branch(next);
+        }
+
+        // The count is read after a rendezvous, so every lane agrees on it
+        // and the whole workgroup leaves the sweep in convergent control flow.
+        self.module.funcs.inst(op::LABEL, &[sweep_end]);
+        self.emit_barrier();
+        let ty = self.module.uint();
+        let loaded = self.module.id();
+        self.module.funcs.inst(op::LOAD, &[ty, loaded, done]);
+        let lanes = self.module.workgroup.iter().product::<u32>();
+        let lanes = self.module.const_u32(lanes);
+        let bool_ty = self.module.bool_ty();
+        let finished = self.module.id();
+        self.module
+            .funcs
+            .inst(op::I_EQUAL, &[bool_ty, finished, loaded, lanes]);
+        self.module.funcs.inst(
+            op::BRANCH_CONDITIONAL,
+            &[finished, self.merge_label, self.contin_label],
+        );
+        self.module.funcs.inst(op::LABEL, &[self.contin_label]);
+        self.module.funcs.inst(op::BRANCH, &[self.loop_label]);
+        Ok(())
+    }
+
+    /// Clears the arrival counter from one lane, then locks the workgroup
+    /// step before the first sweep.
+    fn sweep_init(&mut self) -> Result<(), CodegenError> {
+        let var = self.module.builtin_var(builtin::LOCAL_INVOCATION_ID);
+        self.builtins_used.insert(var);
+        let vector = self.module.vec3u32();
+        let loaded = self.module.id();
+        self.module.funcs.inst(op::LOAD, &[vector, loaded, var]);
+        let ty = self.module.uint();
+        let x = self.module.id();
+        self.module
+            .funcs
+            .inst(op::COMPOSITE_EXTRACT, &[ty, x, loaded, 0]);
+        let zero = self.module.const_u32(0);
+        let bool_ty = self.module.bool_ty();
+        let first = self.module.id();
+        self.module
+            .funcs
+            .inst(op::I_EQUAL, &[bool_ty, first, x, zero]);
+        let merge = self.module.id();
+        let body = self.module.id();
+        self.module.funcs.inst(op::SELECTION_MERGE, &[merge, 0]);
+        self.module
+            .funcs
+            .inst(op::BRANCH_CONDITIONAL, &[first, body, merge]);
+        self.module.funcs.inst(op::LABEL, &[body]);
+        let done = self.done.expect("sweep function has an arrival counter");
+        self.module.funcs.inst(op::STORE, &[done, zero]);
+        self.branch(merge);
+        self.module.funcs.inst(op::LABEL, &[merge]);
+        self.emit_barrier();
+        Ok(())
+    }
+
+    /// Opens a selection region executed only by the lanes parked at
+    /// `state_index`; returns the region's merge label, which also becomes
+    /// the end that block terminators branch to.
+    fn region_begin(&mut self, state_index: usize) -> Result<u32, CodegenError> {
+        let state_ty = self.module.uint();
+        let loaded = self.module.id();
+        self.module
+            .funcs
+            .inst(op::LOAD, &[state_ty, loaded, self.state]);
+        let value = self
+            .module
+            .const_u32(u32::try_from(state_index).expect("block index fits u32"));
+        let bool_ty = self.module.bool_ty();
+        let parked = self.module.id();
+        self.module
+            .funcs
+            .inst(op::I_EQUAL, &[bool_ty, parked, loaded, value]);
+        let merge = self.module.id();
+        let body = self.module.id();
+        self.module.funcs.inst(op::SELECTION_MERGE, &[merge, 0]);
+        self.module
+            .funcs
+            .inst(op::BRANCH_CONDITIONAL, &[parked, body, merge]);
+        self.module.funcs.inst(op::LABEL, &[body]);
+        self.region_end = merge;
+        Ok(merge)
+    }
+
+    /// Full workgroup barrier: execution and memory scope `Workgroup` with
+    /// acquire-release ordering over workgroup memory.
+    fn emit_barrier(&mut self) {
+        let scope = self.module.const_u32(2);
+        let semantics = self.module.const_u32(0x108);
+        self.module
+            .funcs
+            .inst(op::CONTROL_BARRIER, &[scope, scope, semantics]);
+    }
+
     fn var(&self, local: Local) -> Result<u32, CodegenError> {
         self.vars
             .get(local)
@@ -759,6 +1139,20 @@ impl<'a> Lowerer<'a> {
                 unsupported(
                     self.name,
                     format!("device-slice parameter {local} has no descriptor"),
+                )
+            })
+    }
+
+    fn shared_var(&self, local: Local) -> Result<u32, CodegenError> {
+        self.shared_vars
+            .iter()
+            .rev()
+            .find(|(index, _)| *index == local)
+            .map(|(_, var)| *var)
+            .ok_or_else(|| {
+                unsupported(
+                    self.name,
+                    format!("shared handle {local} has no workgroup variable"),
                 )
             })
     }
@@ -824,20 +1218,43 @@ impl<'a> Lowerer<'a> {
                     "assignment to a device-slice parameter",
                 )),
             },
+            // A shared handle is the workgroup variable itself: assignments
+            // between shared locals alias the destination to the source's
+            // variable instead of storing a machine value.
+            Some(Slot::Shared { .. }) => match rvalue {
+                Rvalue::Ref(inner, _) if inner.projections.is_empty() => Ok(()),
+                Rvalue::Use(Operand::Copy(source) | Operand::Move(source))
+                | Rvalue::Copy(source)
+                | Rvalue::Move(source)
+                    if source.projections.is_empty() =>
+                {
+                    let var = self.shared_var(source.local)?;
+                    self.shared_vars.push((place.local, var));
+                    Ok(())
+                }
+                _ => Err(unsupported(
+                    self.name,
+                    "assignment to a workgroup-shared reference",
+                )),
+            },
             // Rvalues are pure: evaluating one has no observable effect, so
             // an assignment that stores nothing can be dropped.
             Some(Slot::Unit) | None => Ok(()),
         }
     }
 
-    /// Address of a projected device-slice element: `OpAccessChain` through
-    /// the descriptor's runtime array.
+    /// Address of a projected element of device-visible memory:
+    /// `OpAccessChain` through the descriptor's runtime array or through the
+    /// workgroup-storage array.
     fn element_pointer(&mut self, place: &Place) -> Result<(u32, Shape), CodegenError> {
-        let Some(Slot::Buffer(shape)) = self.slots.get(place.local).copied().flatten() else {
-            return Err(unsupported(
-                self.name,
-                "projected place over a non-slice local",
-            ));
+        let slot = match self.slots.get(place.local).copied().flatten() {
+            Some(slot @ (Slot::Buffer(_) | Slot::Shared { .. })) => slot,
+            _ => {
+                return Err(unsupported(
+                    self.name,
+                    "projected place over a non-slice local",
+                ));
+            }
         };
         let mut index = None;
         for projection in &place.projections {
@@ -858,16 +1275,32 @@ impl<'a> Lowerer<'a> {
                 "device-slice place without an index",
             ));
         };
-        let base = self.buffer_var(place.local)?;
         let index = self.index_value(index)?;
-        let element_ty = shape.ty_id(self.module);
-        let pointer_ty = self.module.pointer(storage::STORAGE_BUFFER, element_ty);
-        let zero = self.module.const_u32(0);
-        let pointer = self.module.id();
-        self.module
-            .funcs
-            .inst(op::ACCESS_CHAIN, &[pointer_ty, pointer, base, zero, index]);
-        Ok((pointer, shape))
+        let pointer = match slot {
+            Slot::Buffer(shape) => {
+                let base = self.buffer_var(place.local)?;
+                let element_ty = shape.ty_id(self.module);
+                let pointer_ty = self.module.pointer(storage::STORAGE_BUFFER, element_ty);
+                let zero = self.module.const_u32(0);
+                let pointer = self.module.id();
+                self.module
+                    .funcs
+                    .inst(op::ACCESS_CHAIN, &[pointer_ty, pointer, base, zero, index]);
+                (pointer, shape)
+            }
+            Slot::Shared { shape, .. } => {
+                let base = self.shared_var(place.local)?;
+                let element_ty = shape.ty_id(self.module);
+                let pointer_ty = self.module.pointer(storage::WORKGROUP, element_ty);
+                let pointer = self.module.id();
+                self.module
+                    .funcs
+                    .inst(op::ACCESS_CHAIN, &[pointer_ty, pointer, base, index]);
+                (pointer, shape)
+            }
+            Slot::Unit | Slot::Scalar(_) => unreachable!("slot filtered above"),
+        };
+        Ok(pointer)
     }
 
     /// Lowers a device-slice index operand to an integer value; SPIR-V
@@ -906,7 +1339,7 @@ impl<'a> Lowerer<'a> {
         match &terminator.kind {
             TerminatorKind::Goto(target) => {
                 self.store_state(*target)?;
-                self.branch(self.contin_label);
+                self.branch(self.region_end);
                 Ok(())
             }
             TerminatorKind::SwitchInt {
@@ -929,7 +1362,7 @@ impl<'a> Lowerer<'a> {
                 }
                 self.call(callee, args, dest.local)?;
                 self.store_state(*target)?;
-                self.branch(self.contin_label);
+                self.branch(self.region_end);
                 Ok(())
             }
             TerminatorKind::Drop { place, target } => {
@@ -947,14 +1380,26 @@ impl<'a> Lowerer<'a> {
                     return Err(unsupported(self.name, "drop with projections"));
                 }
                 self.store_state(*target)?;
-                self.branch(self.contin_label);
+                self.branch(self.region_end);
                 Ok(())
             }
             TerminatorKind::Return => {
+                if let Some(done) = self.done {
+                    // Lanes never leave the sweep individually; count the
+                    // arrival so the sweep end can release the workgroup.
+                    let ty = self.module.uint();
+                    let scope = self.module.const_u32(2);
+                    let semantics = self.module.const_u32(0x108);
+                    let one = self.module.const_u32(1);
+                    let result = self.module.id();
+                    self.module
+                        .funcs
+                        .inst(op::ATOMIC_I_ADD, &[ty, result, done, scope, semantics, one]);
+                }
                 let exit = u32::try_from(self.body.blocks.len()).expect("block count fits u32");
                 let value = self.module.const_u32(exit);
                 self.module.funcs.inst(op::STORE, &[self.state, value]);
-                self.branch(self.contin_label);
+                self.branch(self.region_end);
                 Ok(())
             }
             TerminatorKind::Unreachable => {
@@ -1021,7 +1466,7 @@ impl<'a> Lowerer<'a> {
             self.branch(merge);
         }
         self.module.funcs.inst(op::LABEL, &[merge]);
-        self.branch(self.contin_label);
+        self.branch(self.region_end);
         Ok(())
     }
 
@@ -1061,6 +1506,9 @@ impl<'a> Lowerer<'a> {
             if name == "Clone::clone" {
                 return self.clone_call(args, dest);
             }
+            if name == "gpu::shared" {
+                return self.shared_call(dest);
+            }
             if name.starts_with("thread::") {
                 return self.thread_call(name, dest);
             }
@@ -1076,6 +1524,18 @@ impl<'a> Lowerer<'a> {
                 "call target has no device instance in this build",
             ));
         };
+        if self
+            .barrier_fns
+            .contains(&(instance.body.module.clone(), instance.body.name.clone()))
+        {
+            return Err(unsupported(
+                self.name,
+                format!(
+                    "callee `{}` executes `thread::sync`, which is only allowed in a kernel entry, not in a helper",
+                    instance.body.name
+                ),
+            ));
+        }
         let symbol = mangle(&instance.symbol);
         let callee_id = *self.fn_ids.get(&symbol).ok_or_else(|| {
             unsupported(self.name, format!("callee `{symbol}` has no function id"))
@@ -1139,6 +1599,29 @@ impl<'a> Lowerer<'a> {
                 && &instance.body.name == name
                 && (type_args.is_empty() || instance.key.types == *type_args)
         }))
+    }
+
+    /// Declares the workgroup-storage array behind one `gpu::shared` handle.
+    /// The destination local stores no machine value; the module-scope
+    /// variable becomes the element base of every indexed access.
+    fn shared_call(&mut self, dest: Local) -> Result<(), CodegenError> {
+        let Some(Slot::Shared { shape, len }) = self.slots.get(dest).copied().flatten() else {
+            return Err(unsupported(
+                self.name,
+                "`gpu::shared` destination without shared storage",
+            ));
+        };
+        let element = shape.ty_id(self.module);
+        let length = self.module.const_u32(len);
+        let array = self.module.array(element, length);
+        let pointer = self.module.pointer(storage::WORKGROUP, array);
+        let var = self.module.global_variable(pointer, storage::WORKGROUP);
+        let ordinal = self.shared_vars.len();
+        self.module
+            .name(var, &format!("{}.shared{ordinal}", self.name));
+        self.globals.push(var);
+        self.shared_vars.push((dest, var));
+        Ok(())
     }
 
     /// `Clone::clone` on a place is MIR's element read: a bitwise load.

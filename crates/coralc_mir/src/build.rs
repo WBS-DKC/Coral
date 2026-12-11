@@ -2531,6 +2531,12 @@ fn plain_segments(path: &ExprPath) -> Vec<String> {
 /// are immediates with no machine operand, so they fold into the intrinsic
 /// name and the call carries no lowered arguments.
 fn device_intrinsic(segments: &[String], args: &[HirExpr]) -> Option<String> {
+    if matches!(
+        segments.join("::").as_str(),
+        "gpu::shared" | "std::gpu::shared" | "core::gpu::shared"
+    ) {
+        return Some("gpu::shared".to_owned());
+    }
     let builtin = ThreadBuiltin::from_segments(segments)?;
     Some(match builtin {
         ThreadBuiltin::Sync => "thread::sync".to_owned(),

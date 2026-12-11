@@ -1017,7 +1017,7 @@ impl BodyChecker<'_> {
                     && let Some(builtin) =
                         path_names(path).and_then(|names| ThreadBuiltin::from_segments(&names))
                 {
-                    return builtin.takes_axis();
+                    return builtin.thread_varying();
                 }
                 args.iter().any(marked)
             }
@@ -1051,7 +1051,7 @@ impl BodyChecker<'_> {
         };
         match names.as_slice() {
             [name] => self.local_taint(name),
-            _ => ThreadBuiltin::from_segments(&names).is_some_and(ThreadBuiltin::takes_axis),
+            _ => ThreadBuiltin::from_segments(&names).is_some_and(ThreadBuiltin::thread_varying),
         }
     }
 
@@ -2368,6 +2368,18 @@ impl BodyChecker<'_> {
 
     fn index_ty(&mut self, base: &Ty) -> Ty {
         let base = self.autoderef(base);
+        // A workgroup-shared handle indexes the array it wraps.
+        let base = match base {
+            Ty::External { path, args } if path.last().map(String::as_str) == Some("Shared") => {
+                args.iter()
+                    .find_map(|arg| match arg {
+                        GenericArgTy::Type(ty) => Some(ty.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or(Ty::Error)
+            }
+            other => other,
+        };
         match base {
             Ty::Array(element, _) | Ty::Vec(element) | Ty::Slice(element) => *element,
             Ty::Error | Ty::Infer(_) | Ty::External { .. } => Ty::Error,
