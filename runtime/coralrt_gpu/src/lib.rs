@@ -22,6 +22,15 @@
 //! synchronous fenced dispatch of SPIR-V images produced by
 //! `coralc_codegen_gpu::SpirvBackend`.
 //!
+//! Cross-family interoperability mirrors `gpu::Buffer::export()` and
+//! `gpu::Event::export()`: [`Device::allocate_shared`] creates an exportable
+//! CUDA allocation ([`SharedBuffer`]) whose `export()` hands out an NT handle
+//! ([`ExternalBuffer`]), `VulkanDevice::import_external_buffer` maps it into
+//! the Vulkan device, and an exported `TimelineSemaphore` plus
+//! `Device::import_timeline_semaphore` and `VulkanKernel::launch_waiting`
+//! order the two families. The NT-handle path is Windows-only; allocations
+//! work on every platform.
+//!
 //! # Thread affinity
 //!
 //! CUDA driver calls act on the calling thread's current context. The handle
@@ -37,8 +46,9 @@
 //! This slice covers CUDA discovery, buffer upload/download, unified and
 //! pinned memory, asynchronous copies, FIFO streams, events, device-side
 //! error slots, PTX module loading and kernel launch with the scalar/pointer
-//! argument packer, plus the Vulkan compute path. The cross-family
-//! interoperability layer belongs to a later D9 slice.
+//! argument packer, plus the Vulkan compute path, [`DeviceSet`] for unified
+//! multi-family discovery and explicit selection, and the cross-family
+//! external memory/external semaphore interoperability layer.
 
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -48,6 +58,8 @@ mod device;
 mod driver;
 mod error;
 mod error_slot;
+mod external;
+mod family;
 mod loader;
 mod module;
 mod pinned;
@@ -60,9 +72,13 @@ pub use device::Device;
 pub use driver::Gpu;
 pub use error::{CudaError, GpuError, KernelAbort, LoadError};
 pub use error_slot::ErrorSlot;
+pub use external::{ExternalBuffer, ExternalSemaphore, SharedBuffer};
+pub use family::{DeviceSet, DiscoverError, OpenError, OpenedDevice};
 pub use module::{Kernel, Module};
 pub use pinned::PinnedBuffer;
 pub use stream::{Arg, Event, LaunchConfig, Stream};
+#[cfg(windows)]
+pub use vulkan::TimelineSemaphore;
 pub use vulkan::{
     VkError, VkLoadError, VkStatus, Vulkan, VulkanBuffer, VulkanDevice, VulkanKernel,
 };

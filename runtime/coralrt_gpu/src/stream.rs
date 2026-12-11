@@ -120,6 +120,19 @@ impl Stream {
         Self { device, handle }
     }
 
+    /// Raw `CUstream` handle for `gpu::raw` interop.
+    ///
+    /// The handle belongs to this stream: callers must not destroy it and
+    /// must not use it after the stream is dropped.
+    #[must_use]
+    pub fn raw_stream(&self) -> *mut std::ffi::c_void {
+        self.handle
+    }
+
+    pub(crate) fn device(&self) -> &Device {
+        &self.device
+    }
+
     /// Records `event` at the current tail of this stream.
     ///
     /// # Errors
@@ -439,6 +452,15 @@ impl Event {
         // drop.
         driver.check(unsafe { (driver.api.cu_event_create)(&mut handle, CREATE_DEFAULT) })?;
         Ok(Self { device, handle })
+    }
+
+    /// Raw `CUevent` handle for `gpu::raw` interop.
+    ///
+    /// The handle belongs to this event: callers must not destroy it and
+    /// must not use it after the event is dropped.
+    #[must_use]
+    pub fn raw_event(&self) -> *mut std::ffi::c_void {
+        self.handle
     }
 
     /// Blocks until this event completes.

@@ -15,7 +15,7 @@
 mod error;
 mod sys;
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
@@ -25,6 +25,8 @@ use coralc_device::{DeviceCapabilities, DeviceId, DeviceInfo, Family};
 use error::check;
 pub use error::{VkError, VkLoadError, VkStatus};
 
+#[cfg(windows)]
+use crate::external::ExternalBuffer;
 use crate::loader::Library;
 use sys::*;
 
@@ -153,6 +155,15 @@ impl Vulkan {
                 destroy_device,
             }),
         })
+    }
+
+    /// Raw `VkInstance` handle for `gpu::raw` interop.
+    ///
+    /// The instance belongs to this handle: callers must not destroy it and
+    /// must not use it after the last Vulkan handle is dropped.
+    #[must_use]
+    pub fn raw_instance(&self) -> *mut std::ffi::c_void {
+        self.inner.instance
     }
 
     /// Portable descriptions of every Vulkan physical device, in loader
@@ -289,15 +300,27 @@ impl Vulkan {
             queue_count: 1,
             ..Default::default()
         };
-        let create_info = VkDeviceCreateInfo {
+        let (extensions, external_memory, external_semaphore) = device_extensions(api, physical)?;
+        let extension_pointers: Vec<*const std::ffi::c_char> =
+            extensions.iter().map(|name| name.as_ptr()).collect();
+        let timeline = timeline_features(api, physical, &properties);
+        let mut create_info = VkDeviceCreateInfo {
             s_type: STRUCTURE_TYPE_DEVICE_CREATE_INFO,
             queue_create_info_count: 1,
             p_queue_create_infos: &queue_info,
+            enabled_extension_count: u32::try_from(extension_pointers.len()).unwrap_or(0),
+            pp_enabled_extension_names: extension_pointers.as_ptr(),
             ..Default::default()
         };
+        if let Some(timeline) = &timeline {
+            create_info.p_next =
+                (timeline as *const VkPhysicalDeviceTimelineSemaphoreFeatures).cast();
+        }
+        let timeline_semaphore = timeline.is_some();
         let mut device: VkDevice = null_mut();
         // SAFETY: the create info references live locals and requests one
-        // compute queue; no layers or extensions are enabled.
+        // compute queue plus the external-memory extensions the physical
+        // device advertises.
         check(unsafe { (api.create_device)(physical, &create_info, null(), &mut device) })?;
 
         let device_api = match DeviceApi::resolve(|name| {
@@ -352,6 +375,9 @@ impl Vulkan {
                 memory,
                 id,
                 name,
+                external_memory,
+                external_semaphore,
+                timeline_semaphore,
             }),
         })
     }
@@ -376,6 +402,14 @@ struct DeviceInner {
     memory: VkPhysicalDeviceMemoryProperties,
     id: DeviceId,
     name: String,
+    /// Whether `VK_KHR_external_memory_win32` is enabled on the logical
+    /// device.
+    external_memory: bool,
+    /// Whether `VK_KHR_external_semaphore_win32` is enabled on the logical
+    /// device.
+    external_semaphore: bool,
+    /// Whether the logical device enabled the timeline-semaphore feature.
+    timeline_semaphore: bool,
 }
 
 impl Drop for DeviceInner {
@@ -433,6 +467,21 @@ impl VulkanDevice {
     /// Name the loader reported for the physical device.
     pub fn name(&self) -> &str {
         &self.inner.name
+    }
+
+    /// Raw `VkDevice` handle for `gpu::raw` interop.
+    ///
+    /// The device is owned by this handle: callers must not destroy it and
+    /// must not use it after the last device clone is dropped.
+    #[must_use]
+    pub fn raw_device(&self) -> *mut std::ffi::c_void {
+        self.inner.device
+    }
+
+    /// Raw `VkQueue` handle of the compute queue, for `gpu::raw` interop.
+    #[must_use]
+    pub fn raw_queue(&self) -> *mut std::ffi::c_void {
+        self.inner.queue
     }
 
     /// Allocates a host-visible storage buffer of `len` bytes.
@@ -509,6 +558,187 @@ impl VulkanDevice {
             memory,
             len,
         })
+    }
+
+    /// Imports a buffer exported by another family
+    /// (`VK_KHR_external_memory_win32`).
+    ///
+    /// `external` carries the NT handle and the exported allocation size; the
+    /// returned buffer covers its first `len` bytes. The import is dedicated,
+    /// so the returned buffer owns the allocation; the NT handle itself stays
+    /// owned by `external`, which duplicates it into the driver.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VkError::Unsupported`] when the device does not enable
+    /// `VK_KHR_external_memory_win32`, [`VkError::Invalid`] when `len` does
+    /// not fit the exported allocation, and [`VkError::Status`] when the
+    /// buffer or its memory cannot be created or bound.
+    #[cfg(windows)]
+    pub fn import_external_buffer(
+        &self,
+        external: &ExternalBuffer,
+        len: usize,
+    ) -> Result<VulkanBuffer, VkError> {
+        if !self.inner.external_memory {
+            return Err(VkError::Unsupported {
+                feature: "VK_KHR_external_memory_win32",
+            });
+        }
+        if len == 0 || len > external.len() {
+            return Err(VkError::Invalid {
+                detail: format!(
+                    "an import of {len} bytes does not fit a {}-byte allocation",
+                    external.len()
+                ),
+            });
+        }
+        let inner = &*self.inner;
+        let api = &inner.api;
+        let size = u64::try_from(len).map_err(|_| VkError::Invalid {
+            detail: "buffer length exceeds the Vulkan size domain".to_owned(),
+        })?;
+        let external_info = VkExternalMemoryBufferCreateInfo {
+            s_type: STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+            p_next: null(),
+            handle_types: EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32,
+        };
+        let info = VkBufferCreateInfo {
+            s_type: STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            p_next: (&external_info as *const VkExternalMemoryBufferCreateInfo).cast(),
+            size,
+            usage: BUFFER_USAGE_STORAGE_BUFFER
+                | BUFFER_USAGE_TRANSFER_SRC
+                | BUFFER_USAGE_TRANSFER_DST,
+            sharing_mode: SHARING_MODE_EXCLUSIVE,
+            ..Default::default()
+        };
+        let mut buffer: VkBuffer = NULL_HANDLE;
+        // SAFETY: the create-info chain references live locals; the
+        // out-pointer is valid.
+        check(unsafe { (api.create_buffer)(inner.device, &info, null(), &mut buffer) })?;
+        let mut requirements = VkMemoryRequirements::default();
+        // SAFETY: `requirements` is a live out-pointer for the call.
+        unsafe { (api.get_buffer_memory_requirements)(inner.device, buffer, &mut requirements) };
+        let Some(memory_type) = inner.memory_type(requirements.memory_type_bits, 0) else {
+            // SAFETY: the buffer was created above and owns no memory yet.
+            unsafe { (api.destroy_buffer)(inner.device, buffer, null()) };
+            return Err(VkError::Invalid {
+                detail: "no memory type matches the imported buffer".to_owned(),
+            });
+        };
+        let import = VkImportMemoryWin32HandleInfoKHR {
+            s_type: STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR,
+            p_next: null(),
+            handle_type: EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32,
+            handle: external.win32_handle() as usize as *mut std::ffi::c_void,
+            name: std::ptr::null(),
+        };
+        let dedicated = VkMemoryDedicatedAllocateInfo {
+            s_type: STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+            p_next: (&import as *const VkImportMemoryWin32HandleInfoKHR).cast(),
+            image: 0,
+            buffer,
+        };
+        let allocate = VkMemoryAllocateInfo {
+            s_type: STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            p_next: (&dedicated as *const VkMemoryDedicatedAllocateInfo).cast(),
+            allocation_size: external.len() as u64,
+            memory_type_index: memory_type,
+        };
+        let mut memory: VkDeviceMemory = NULL_HANDLE;
+        if let Err(error) =
+            check(unsafe { (api.allocate_memory)(inner.device, &allocate, null(), &mut memory) })
+        {
+            // SAFETY: the buffer was created above and owns no memory yet.
+            unsafe { (api.destroy_buffer)(inner.device, buffer, null()) };
+            return Err(error);
+        }
+        if let Err(error) =
+            check(unsafe { (api.bind_buffer_memory)(inner.device, buffer, memory, 0) })
+        {
+            // SAFETY: both objects were created above and nothing else
+            // references them.
+            unsafe {
+                (api.free_memory)(inner.device, memory, null());
+                (api.destroy_buffer)(inner.device, buffer, null());
+            }
+            return Err(error);
+        }
+        Ok(VulkanBuffer {
+            device: Rc::clone(&self.inner),
+            buffer,
+            memory,
+            len,
+        })
+    }
+
+    /// Creates a timeline semaphore that other families can import
+    /// (`VK_KHR_external_semaphore_win32`).
+    ///
+    /// The semaphore starts at value 0 and is exported as an NT handle by
+    /// [`TimelineSemaphore::win32_handle`]. A launch issued through
+    /// [`VulkanKernel::launch_waiting`] waits for a value signalled by the
+    /// exporting family, so host-visible buffer contents written before that
+    /// signal are visible to the waiting dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VkError::Unsupported`] when the device does not enable the
+    /// Win32 external-semaphore extension and [`VkError::Status`] when the
+    /// semaphore cannot be created.
+    #[cfg(windows)]
+    pub fn export_timeline_semaphore(&self) -> Result<TimelineSemaphore, VkError> {
+        if !self.inner.external_semaphore || !self.inner.timeline_semaphore {
+            return Err(VkError::Unsupported {
+                feature: "VK_KHR_external_semaphore_win32 with timeline semaphores",
+            });
+        }
+        let inner = &*self.inner;
+        let export = VkExportSemaphoreCreateInfo {
+            s_type: STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+            p_next: null(),
+            handle_types: EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32,
+        };
+        let timeline = VkSemaphoreTypeCreateInfo {
+            s_type: STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            p_next: (&export as *const VkExportSemaphoreCreateInfo).cast(),
+            semaphore_type: SEMAPHORE_TYPE_TIMELINE,
+            initial_value: 0,
+        };
+        let info = VkSemaphoreCreateInfo {
+            s_type: STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+            p_next: (&timeline as *const VkSemaphoreTypeCreateInfo).cast(),
+            flags: 0,
+        };
+        let mut semaphore: u64 = NULL_HANDLE;
+        // SAFETY: the create-info chain references live locals; the
+        // out-pointer is valid.
+        check(unsafe {
+            (inner.api.create_semaphore)(inner.device, &info, null(), &mut semaphore)
+        })?;
+        Ok(TimelineSemaphore {
+            device: Rc::clone(&self.inner),
+            semaphore,
+        })
+    }
+
+    /// Whether this device enabled `VK_KHR_external_memory_win32`.
+    #[cfg(windows)]
+    pub fn supports_external_memory(&self) -> bool {
+        self.inner.external_memory
+    }
+
+    /// Whether this device enabled `VK_KHR_external_semaphore_win32`.
+    #[cfg(windows)]
+    pub fn supports_external_semaphore(&self) -> bool {
+        self.inner.external_semaphore
+    }
+
+    /// Whether this device enabled the timeline-semaphore feature.
+    #[cfg(windows)]
+    pub fn supports_timeline_semaphore(&self) -> bool {
+        self.inner.timeline_semaphore
     }
 
     /// Builds a compute kernel from a SPIR-V image.
@@ -791,6 +1021,22 @@ impl VulkanBuffer {
         self.len == 0
     }
 
+    /// Raw `VkBuffer` handle for `gpu::raw` interop (a non-dispatchable
+    /// handle carried as `u64`).
+    ///
+    /// The buffer is destroyed by this value's owner; callers must not
+    /// destroy it.
+    #[must_use]
+    pub fn raw_buffer(&self) -> u64 {
+        self.buffer
+    }
+
+    /// Raw `VkDeviceMemory` handle backing the buffer.
+    #[must_use]
+    pub fn raw_memory(&self) -> u64 {
+        self.memory
+    }
+
     /// Copies host bytes to the start of the buffer.
     ///
     /// # Errors
@@ -901,6 +1147,15 @@ impl VulkanKernel {
         self.push_size
     }
 
+    /// Raw `VkPipeline` handle for `gpu::raw` interop.
+    ///
+    /// The pipeline is destroyed by this kernel's owner; callers must not
+    /// destroy it.
+    #[must_use]
+    pub fn raw_pipeline(&self) -> u64 {
+        self.pipeline
+    }
+
     /// Dispatch of a transient command buffer, synchronously waited.
     ///
     /// `groups` is the dispatch group count; `buffers` fills descriptor set 0
@@ -917,6 +1172,50 @@ impl VulkanKernel {
         groups: [u32; 3],
         buffers: &[&VulkanBuffer],
         push_constants: &[u8],
+    ) -> Result<(), VkError> {
+        self.dispatch(groups, buffers, push_constants, None, u64::MAX)
+    }
+
+    /// Launches after the queue waits for `semaphore` to reach `value`.
+    ///
+    /// The wait blocks the queue until the exporting family signals, with a
+    /// 30-second ceiling so a lost producer surfaces as a
+    /// [`VkError::Status`] (`VK_TIMEOUT`) instead of hanging the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`VulkanKernel::launch`], plus
+    /// [`VkError::Invalid`] when `semaphore` belongs to another device.
+    #[cfg(windows)]
+    pub fn launch_waiting(
+        &self,
+        groups: [u32; 3],
+        buffers: &[&VulkanBuffer],
+        push_constants: &[u8],
+        semaphore: &TimelineSemaphore,
+        value: u64,
+    ) -> Result<(), VkError> {
+        if !Rc::ptr_eq(&self.device, &semaphore.device) {
+            return Err(VkError::Invalid {
+                detail: "the wait semaphore belongs to a different device".to_owned(),
+            });
+        }
+        self.dispatch(
+            groups,
+            buffers,
+            push_constants,
+            Some((semaphore.semaphore, value)),
+            30_000_000_000,
+        )
+    }
+
+    fn dispatch(
+        &self,
+        groups: [u32; 3],
+        buffers: &[&VulkanBuffer],
+        push_constants: &[u8],
+        wait: Option<(u64, u64)>,
+        timeout: u64,
     ) -> Result<(), VkError> {
         if buffers.len() != self.descriptor_count as usize {
             return Err(VkError::Invalid {
@@ -1036,16 +1335,31 @@ impl VulkanKernel {
         }
 
         let command_buffers = [self.command_buffer];
-        let submit = VkSubmitInfo {
+        let wait_semaphore = [wait.map_or(0, |(semaphore, _)| semaphore)];
+        let wait_value = [wait.map_or(0, |(_, value)| value)];
+        let wait_stage = [PIPELINE_STAGE_ALL_COMMANDS];
+        let timeline_info = wait.is_some().then(|| VkTimelineSemaphoreSubmitInfo {
+            s_type: STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+            wait_semaphore_value_count: 1,
+            p_wait_semaphore_values: wait_value.as_ptr(),
+            ..Default::default()
+        });
+        let mut submit = VkSubmitInfo {
             s_type: STRUCTURE_TYPE_SUBMIT_INFO,
             command_buffer_count: 1,
             p_command_buffers: command_buffers.as_ptr(),
             ..Default::default()
         };
+        if let Some(timeline) = &timeline_info {
+            submit.wait_semaphore_count = 1;
+            submit.p_wait_semaphores = wait_semaphore.as_ptr();
+            submit.p_wait_dst_stage_mask = wait_stage.as_ptr();
+            submit.p_next = (timeline as *const VkTimelineSemaphoreSubmitInfo).cast();
+        }
         let fences = [self.fence];
-        // SAFETY: the fence guards this command buffer's completion; the
-        // queue belongs to the device. The wait blocks until completion (no
-        // timeout), making the launch synchronous.
+        // SAFETY: the fence guards this command buffer's completion and any
+        // semaphore wait references a semaphore created on this device. The
+        // wait blocks until completion or the caller's timeout.
         unsafe {
             check((api.reset_fences)(inner.device, 1, fences.as_ptr()))?;
             check((api.queue_submit)(inner.queue, 1, &submit, self.fence))?;
@@ -1054,7 +1368,7 @@ impl VulkanKernel {
                 1,
                 &self.fence,
                 VK_TRUE,
-                u64::MAX,
+                timeout,
             ))?;
         }
         Ok(())
@@ -1091,6 +1405,170 @@ impl Drop for VulkanKernel {
             );
         }
     }
+}
+
+/// A timeline semaphore another family imports as an external event.
+///
+/// Created by [`VulkanDevice::export_timeline_semaphore`]; dropping it
+/// destroys the semaphore, so keep it alive until every waiting submit has
+/// completed.
+#[cfg(windows)]
+pub struct TimelineSemaphore {
+    device: Rc<DeviceInner>,
+    semaphore: u64,
+}
+
+#[cfg(windows)]
+impl TimelineSemaphore {
+    /// Raw `VkSemaphore` handle (non-dispatchable) for `gpu::raw` interop.
+    #[must_use]
+    pub fn raw_semaphore(&self) -> u64 {
+        self.semaphore
+    }
+
+    /// Exports the semaphore as an opaque Win32 NT handle.
+    ///
+    /// The caller owns the returned handle and closes it with `CloseHandle`
+    /// once the other family imported it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VkError::Unsupported`] when the entry point was not resolved
+    /// and [`VkError::Status`] when the export fails.
+    pub fn win32_handle(&self) -> Result<u64, VkError> {
+        let api = &self.device.api;
+        let Some(get_handle) = api.get_semaphore_win32_handle else {
+            return Err(VkError::Unsupported {
+                feature: "VK_KHR_external_semaphore_win32",
+            });
+        };
+        let info = VkSemaphoreGetWin32HandleInfoKHR {
+            s_type: STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR,
+            p_next: null(),
+            semaphore: self.semaphore,
+            handle_type: EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32,
+        };
+        let mut handle: *mut std::ffi::c_void = null_mut();
+        // SAFETY: `handle` is a valid out-pointer; the semaphore is live and
+        // created with exportable handle types.
+        check(unsafe { get_handle(self.device.device, &info, &mut handle) })?;
+        Ok(handle as usize as u64)
+    }
+}
+
+#[cfg(windows)]
+impl fmt::Debug for TimelineSemaphore {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TimelineSemaphore")
+            .field("semaphore", &self.semaphore)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TimelineSemaphore {
+    fn drop(&mut self) {
+        // SAFETY: no launch can still wait on the semaphore once the caller
+        // drops it (launches are synchronous); the device is kept alive by
+        // `device`.
+        unsafe { (self.device.api.destroy_semaphore)(self.device.device, self.semaphore, null()) };
+    }
+}
+
+/// Device-level extensions this runtime enables when the physical device
+/// advertises them. `VK_KHR_external_memory_win32` and
+/// `VK_KHR_external_semaphore_win32` carry NT-handle imports and exports;
+/// other platforms use the portable allocation path without them.
+#[cfg(windows)]
+const WANTED_EXTENSIONS: &[&CStr] = &[
+    c"VK_KHR_external_memory_win32",
+    c"VK_KHR_external_semaphore_win32",
+];
+#[cfg(unix)]
+const WANTED_EXTENSIONS: &[&CStr] = &[];
+
+/// Queries the physical device's extensions and returns the enabled subset
+/// plus whether each external-memory extension is present.
+fn device_extensions(
+    api: &InstanceApi,
+    physical: VkPhysicalDevice,
+) -> Result<(Vec<&'static CStr>, bool, bool), VkError> {
+    let mut count: u32 = 0;
+    // SAFETY: a null property array asks for the count.
+    check(unsafe {
+        (api.enumerate_device_extension_properties)(physical, null(), &mut count, null_mut())
+    })?;
+    let mut properties = vec![VkExtensionProperties::default(); count as usize];
+    if count > 0 {
+        let mut written = count;
+        // SAFETY: `properties` is sized for `written` entries.
+        check(unsafe {
+            (api.enumerate_device_extension_properties)(
+                physical,
+                null(),
+                &mut written,
+                properties.as_mut_ptr(),
+            )
+        })?;
+        properties.truncate(written as usize);
+    }
+    let has = |name: &[u8]| {
+        properties.iter().any(|property| {
+            let end = property
+                .name
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(property.name.len());
+            &property.name[..end] == name
+        })
+    };
+    let mut enabled = Vec::new();
+    for name in WANTED_EXTENSIONS {
+        if has(name.to_bytes()) {
+            enabled.push(*name);
+        }
+    }
+    let external_memory = enabled
+        .iter()
+        .any(|name| name.to_bytes() == b"VK_KHR_external_memory_win32");
+    let external_semaphore = enabled
+        .iter()
+        .any(|name| name.to_bytes() == b"VK_KHR_external_semaphore_win32");
+    Ok((enabled, external_memory, external_semaphore))
+}
+
+/// Probes the timeline-semaphore feature and returns the create-info struct
+/// that enables it, or `None` when the loader or device cannot provide it.
+///
+/// Timeline semaphores entered core in Vulkan 1.2; without the enabled
+/// feature a driver may silently create binary semaphores, whose NT handles
+/// other families reject as timeline imports.
+fn timeline_features(
+    api: &InstanceApi,
+    physical: VkPhysicalDevice,
+    properties: &VkPhysicalDeviceProperties,
+) -> Option<VkPhysicalDeviceTimelineSemaphoreFeatures> {
+    let get_features = api.get_physical_device_features2?;
+    if properties.api_version < API_VERSION_1_2 {
+        return None;
+    }
+    let mut timeline = VkPhysicalDeviceTimelineSemaphoreFeatures {
+        s_type: STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+        ..Default::default()
+    };
+    let mut features = VkPhysicalDeviceFeatures2 {
+        s_type: STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        p_next: (&mut timeline as *mut VkPhysicalDeviceTimelineSemaphoreFeatures).cast(),
+        ..Default::default()
+    };
+    // SAFETY: the `p_next` chain references the live `timeline` local.
+    unsafe { (get_features)(physical, &mut features) };
+    if timeline.timeline_semaphore == 0 {
+        return None;
+    }
+    timeline.timeline_semaphore = 1;
+    Some(timeline)
 }
 
 /// Instance-create info around one application description.

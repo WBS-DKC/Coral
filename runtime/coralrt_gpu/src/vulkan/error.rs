@@ -97,6 +97,11 @@ pub enum VkError {
         /// What is wrong.
         detail: String,
     },
+    /// The device does not provide an optional extension the call needs.
+    Unsupported {
+        /// Extension or feature name.
+        feature: &'static str,
+    },
 }
 
 impl fmt::Display for VkError {
@@ -112,6 +117,9 @@ impl fmt::Display for VkError {
                 "transfer of {requested} bytes exceeds the {available}-byte buffer"
             ),
             Self::Invalid { detail } => write!(f, "invalid Vulkan argument: {detail}"),
+            Self::Unsupported { feature } => {
+                write!(f, "the Vulkan device does not support `{feature}`")
+            }
         }
     }
 }

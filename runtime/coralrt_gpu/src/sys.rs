@@ -26,6 +26,129 @@ pub(crate) type CUfunction = *mut c_void;
 pub(crate) type CUstream = *mut c_void;
 /// Event handle (`CUevent`).
 pub(crate) type CUevent = *mut c_void;
+/// Virtual-memory allocation handle (`CUmemGenericAllocationHandle`).
+pub(crate) type CUmemGenericAllocationHandle = u64;
+/// External semaphore handle (`CUexternalSemaphore`), opaque to the driver.
+pub(crate) type CUexternalSemaphore = *mut c_void;
+
+/// `CUmemLocation`: where an allocation lives.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CUmemLocation {
+    /// `CUmemLocationType`.
+    pub(crate) location_type: i32,
+    /// Device ordinal for `CU_MEM_LOCATION_TYPE_DEVICE`.
+    pub(crate) id: i32,
+}
+
+/// `CUmemAllocationProp`: properties of a `cuMemCreate` allocation.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct CUmemAllocationProp {
+    /// `CUmemAllocationType`; pinned is the only exportable kind.
+    pub(crate) allocation_type: i32,
+    /// `CUmemAllocationHandleType` bitmask.
+    pub(crate) requested_handle_types: i32,
+    /// Where the allocation lives.
+    pub(crate) location: CUmemLocation,
+    /// Windows security attributes; CUDA 13 requires a valid
+    /// `SECURITY_ATTRIBUTES` for `CU_MEM_HANDLE_TYPE_WIN32` allocations.
+    pub(crate) win32_handle_metadata: *mut c_void,
+    /// Compression hint (`CUmemAllocationCompType`).
+    pub(crate) compression_type: u8,
+    /// RDMA hint.
+    pub(crate) gpu_direct_rdma_capable: u8,
+    /// `CUmemCreateUsage` bitmask.
+    pub(crate) usage: u16,
+    /// Reserved by the ABI.
+    pub(crate) reserved: [u8; 4],
+}
+
+impl Default for CUmemAllocationProp {
+    fn default() -> Self {
+        Self {
+            allocation_type: 0,
+            requested_handle_types: 0,
+            location: CUmemLocation::default(),
+            win32_handle_metadata: std::ptr::null_mut(),
+            compression_type: 0,
+            gpu_direct_rdma_capable: 0,
+            usage: 0,
+            reserved: [0; 4],
+        }
+    }
+}
+
+/// `CUmemAccessDesc`: one access grant for `cuMemSetAccess`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct CUmemAccessDesc {
+    /// Location the grant applies to.
+    pub(crate) location: CUmemLocation,
+    /// `CUmemAccess_flags` bitmask.
+    pub(crate) flags: i32,
+}
+
+/// `CUDA_EXTERNAL_SEMAPHORE_HANDLE_DESC`: import description.
+///
+/// The Windows union member is the only one this crate uses; its two
+/// pointers give the union the size and alignment of the C layout. CUDA 13
+/// appends `reserved[16]`; the driver reads it and requires zeros.
+#[repr(C)]
+pub(crate) struct CUDAExternalSemaphoreHandleDesc {
+    /// `CUexternalSemaphoreHandleType`.
+    pub(crate) handle_type: i32,
+    /// NT handle value.
+    pub(crate) handle: *mut c_void,
+    /// Optional name; unused.
+    pub(crate) name: *const c_void,
+    /// Reserved; must be zero.
+    pub(crate) flags: u32,
+    /// Reserved by the ABI; must be zero.
+    pub(crate) reserved: [u32; 16],
+}
+
+impl CUDAExternalSemaphoreHandleDesc {
+    pub(crate) fn win32(handle_type: i32, handle: *mut c_void) -> Self {
+        Self {
+            handle_type,
+            handle,
+            name: std::ptr::null(),
+            flags: 0,
+            reserved: [0; 16],
+        }
+    }
+}
+
+/// `CUDA_EXTERNAL_SEMAPHORE_SIGNAL_PARAMS`: timeline value to signal.
+#[repr(C)]
+pub(crate) struct CUDAExternalSemaphoreSignalParams {
+    /// Fence value to signal (timeline semaphores).
+    pub(crate) fence_value: u64,
+    /// NvSciSync fence; unused.
+    pub(crate) nv_scisync: u64,
+    /// Keyed-mutex key; unused.
+    pub(crate) keyed_mutex_key: u64,
+    /// Reserved by the ABI.
+    pub(crate) reserved: [u32; 12],
+    /// Reserved; must be zero.
+    pub(crate) flags: u32,
+    /// Reserved by the ABI.
+    pub(crate) reserved2: [u32; 16],
+}
+
+impl CUDAExternalSemaphoreSignalParams {
+    pub(crate) fn timeline(value: u64) -> Self {
+        Self {
+            fence_value: value,
+            nv_scisync: 0,
+            keyed_mutex_key: 0,
+            reserved: [0; 12],
+            flags: 0,
+            reserved2: [0; 16],
+        }
+    }
+}
 
 /// `CUDA_SUCCESS`.
 pub(crate) const CUDA_SUCCESS: CUresult = 0;
@@ -42,6 +165,24 @@ pub(crate) const CU_MEMHOSTALLOC_PORTABLE: u32 = 0x01;
 /// `CU_MEMHOSTALLOC_DEVICEMAP`: pinned memory maps into the device address
 /// space, so `cuMemHostGetDevicePointer` yields a usable device address.
 pub(crate) const CU_MEMHOSTALLOC_DEVICEMAP: u32 = 0x02;
+
+/// `CU_MEM_ALLOCATION_TYPE_PINNED`: the exportable allocation kind.
+pub(crate) const CU_MEM_ALLOCATION_TYPE_PINNED: i32 = 0x1;
+
+/// `CU_MEM_HANDLE_TYPE_WIN32`: export as a shareable NT handle.
+pub(crate) const CU_MEM_HANDLE_TYPE_WIN32: i32 = 0x2;
+
+/// `CU_MEM_LOCATION_TYPE_DEVICE`: allocations on one device.
+pub(crate) const CU_MEM_LOCATION_TYPE_DEVICE: i32 = 0x1;
+
+/// `CU_MEM_ACCESS_FLAGS_PROT_READWRITE`.
+pub(crate) const CU_MEM_ACCESS_FLAGS_PROT_READWRITE: i32 = 0x3;
+
+/// `CU_MEM_ALLOC_GRANULARITY_MINIMUM`.
+pub(crate) const CU_MEM_ALLOC_GRANULARITY_MINIMUM: i32 = 0x0;
+
+/// `CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_WIN32`.
+pub(crate) const CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_WIN32: i32 = 10;
 
 type LaunchKernelFn = unsafe extern "system" fn(
     CUfunction,
@@ -109,6 +250,42 @@ pub(crate) struct Api {
     pub(crate) cu_event_synchronize: unsafe extern "system" fn(CUevent) -> CUresult,
     pub(crate) cu_event_elapsed_time:
         unsafe extern "system" fn(*mut f32, CUevent, CUevent) -> CUresult,
+    pub(crate) cu_mem_get_allocation_granularity:
+        unsafe extern "system" fn(*mut usize, *const CUmemAllocationProp, i32) -> CUresult,
+    pub(crate) cu_mem_create: unsafe extern "system" fn(
+        *mut CUmemGenericAllocationHandle,
+        usize,
+        *const CUmemAllocationProp,
+        u64,
+    ) -> CUresult,
+    pub(crate) cu_mem_release: unsafe extern "system" fn(CUmemGenericAllocationHandle) -> CUresult,
+    pub(crate) cu_mem_address_reserve:
+        unsafe extern "system" fn(*mut CUdeviceptr, usize, usize, CUdeviceptr, u64) -> CUresult,
+    pub(crate) cu_mem_address_free: unsafe extern "system" fn(CUdeviceptr, usize) -> CUresult,
+    pub(crate) cu_mem_map: unsafe extern "system" fn(
+        CUdeviceptr,
+        usize,
+        usize,
+        CUmemGenericAllocationHandle,
+        u64,
+    ) -> CUresult,
+    pub(crate) cu_mem_unmap: unsafe extern "system" fn(CUdeviceptr, usize) -> CUresult,
+    pub(crate) cu_mem_set_access:
+        unsafe extern "system" fn(CUdeviceptr, usize, *const CUmemAccessDesc, usize) -> CUresult,
+    pub(crate) cu_mem_export_to_shareable_handle:
+        unsafe extern "system" fn(*mut c_void, CUmemGenericAllocationHandle, i32, u64) -> CUresult,
+    pub(crate) cu_import_external_semaphore: unsafe extern "system" fn(
+        *mut CUexternalSemaphore,
+        *const CUDAExternalSemaphoreHandleDesc,
+    ) -> CUresult,
+    pub(crate) cu_signal_external_semaphores: unsafe extern "system" fn(
+        *const CUexternalSemaphore,
+        *const CUDAExternalSemaphoreSignalParams,
+        u32,
+        CUstream,
+    ) -> CUresult,
+    pub(crate) cu_destroy_external_semaphore:
+        unsafe extern "system" fn(CUexternalSemaphore) -> CUresult,
 }
 
 impl Api {
@@ -161,6 +338,21 @@ impl Api {
             cu_event_record: resolve(library, &["cuEventRecord"])?,
             cu_event_synchronize: resolve(library, &["cuEventSynchronize"])?,
             cu_event_elapsed_time: resolve(library, &["cuEventElapsedTime"])?,
+            cu_mem_get_allocation_granularity: resolve(
+                library,
+                &["cuMemGetAllocationGranularity"],
+            )?,
+            cu_mem_create: resolve(library, &["cuMemCreate"])?,
+            cu_mem_release: resolve(library, &["cuMemRelease"])?,
+            cu_mem_address_reserve: resolve(library, &["cuMemAddressReserve"])?,
+            cu_mem_address_free: resolve(library, &["cuMemAddressFree"])?,
+            cu_mem_map: resolve(library, &["cuMemMap"])?,
+            cu_mem_unmap: resolve(library, &["cuMemUnmap"])?,
+            cu_mem_set_access: resolve(library, &["cuMemSetAccess"])?,
+            cu_mem_export_to_shareable_handle: resolve(library, &["cuMemExportToShareableHandle"])?,
+            cu_import_external_semaphore: resolve(library, &["cuImportExternalSemaphore"])?,
+            cu_signal_external_semaphores: resolve(library, &["cuSignalExternalSemaphoresAsync"])?,
+            cu_destroy_external_semaphore: resolve(library, &["cuDestroyExternalSemaphore"])?,
         })
     }
 }

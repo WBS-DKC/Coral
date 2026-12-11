@@ -188,6 +188,21 @@ impl Device {
         &self.inner.info
     }
 
+    /// Driver ordinal of this device, for `gpu::raw` interop.
+    #[must_use]
+    pub fn raw_ordinal(&self) -> i32 {
+        self.inner.ordinal
+    }
+
+    /// Raw `CUcontext` handle for `gpu::raw` interop.
+    ///
+    /// The context belongs to this device: callers must not release it and
+    /// must not use it after the last clone is dropped.
+    #[must_use]
+    pub fn raw_context(&self) -> *mut std::ffi::c_void {
+        self.inner.context
+    }
+
     /// Allocates `bytes` of device memory owned by this device.
     ///
     /// # Errors

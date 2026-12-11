@@ -41,6 +41,28 @@ pub(crate) const STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET: i32 = 35;
 pub(crate) const STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: i32 = 39;
 pub(crate) const STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: i32 = 40;
 pub(crate) const STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: i32 = 42;
+pub(crate) const STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: i32 = 9;
+pub(crate) const STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: i32 = 1_000_059_000;
+pub(crate) const STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: i32 = 1_000_207_000;
+pub(crate) const STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO: i32 = 1_000_072_000;
+pub(crate) const STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR: i32 = 1_000_073_000;
+pub(crate) const STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO: i32 = 1_000_077_000;
+pub(crate) const STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR: i32 = 1_000_078_003;
+pub(crate) const STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: i32 = 1_000_127_001;
+pub(crate) const STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO: i32 = 1_000_207_002;
+pub(crate) const STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO: i32 = 1_000_207_003;
+
+/// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`.
+pub(crate) const EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32: u32 = 0x2;
+
+/// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT`.
+pub(crate) const EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32: u32 = 0x2;
+
+/// `VK_SEMAPHORE_TYPE_TIMELINE`.
+pub(crate) const SEMAPHORE_TYPE_TIMELINE: i32 = 1;
+
+/// `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT`, the wait for external producers.
+pub(crate) const PIPELINE_STAGE_ALL_COMMANDS: u32 = 0x0001_0000;
 
 // Queue, buffer, memory and pipeline constants.
 pub(crate) const QUEUE_COMPUTE_BIT: u32 = 0x0000_0002;
@@ -62,6 +84,8 @@ pub(crate) const VK_TRUE: u32 = 1;
 
 /// Vulkan 1.0.0 encoded as `VK_MAKE_API_VERSION(0, 1, 0, 0)`.
 pub(crate) const API_VERSION_1_0: u32 = 1 << 22;
+/// Vulkan 1.2.0 encoded as `VK_MAKE_API_VERSION(0, 1, 2, 0)`.
+pub(crate) const API_VERSION_1_2: u32 = (1 << 22) | (2 << 12);
 /// Vulkan 1.3.0 encoded as `VK_MAKE_API_VERSION(0, 1, 3, 0)`.
 pub(crate) const API_VERSION_1_3: u32 = (1 << 22) | (3 << 12);
 
@@ -401,12 +425,133 @@ pub(crate) struct VkSubmitInfo {
     pub(crate) p_signal_semaphores: *const u64,
 }
 
+/// `VkPhysicalDeviceFeatures`: the 55 boolean core features as raw cells.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkPhysicalDeviceFeatures {
+    pub(crate) values: [u32; 55],
+}
+
+impl Default for VkPhysicalDeviceFeatures {
+    fn default() -> Self {
+        Self { values: [0; 55] }
+    }
+}
+
+/// `VkPhysicalDeviceFeatures2`, the probe wrapper for `pNext`-chained
+/// feature structs.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkPhysicalDeviceFeatures2 {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *mut c_void,
+    pub(crate) features: VkPhysicalDeviceFeatures,
+}
+
+/// `VkPhysicalDeviceTimelineSemaphoreFeatures`.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkPhysicalDeviceTimelineSemaphoreFeatures {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) timeline_semaphore: u32,
+}
+
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct VkFenceCreateInfo {
     pub(crate) s_type: i32,
     pub(crate) p_next: *const c_void,
     pub(crate) flags: u32,
+}
+
+/// `VkExtensionProperties`: one device extension name and version.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkExtensionProperties {
+    pub(crate) name: [u8; 256],
+    pub(crate) version: u32,
+}
+
+impl Default for VkExtensionProperties {
+    fn default() -> Self {
+        Self {
+            name: [0; 256],
+            version: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkExternalMemoryBufferCreateInfo {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) handle_types: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkImportMemoryWin32HandleInfoKHR {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) handle_type: u32,
+    pub(crate) handle: *mut c_void,
+    pub(crate) name: *const u16,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkMemoryDedicatedAllocateInfo {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) image: u64,
+    pub(crate) buffer: VkBuffer,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkSemaphoreCreateInfo {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) flags: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkExportSemaphoreCreateInfo {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) handle_types: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkSemaphoreTypeCreateInfo {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) semaphore_type: i32,
+    pub(crate) initial_value: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkSemaphoreGetWin32HandleInfoKHR {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) semaphore: u64,
+    pub(crate) handle_type: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct VkTimelineSemaphoreSubmitInfo {
+    pub(crate) s_type: i32,
+    pub(crate) p_next: *const c_void,
+    pub(crate) wait_semaphore_value_count: u32,
+    pub(crate) p_wait_semaphore_values: *const u64,
+    pub(crate) signal_semaphore_value_count: u32,
+    pub(crate) p_signal_semaphore_values: *const u64,
 }
 
 // Entry-point signatures. Vulkan uses the platform's standard calling
@@ -425,6 +570,8 @@ pub(crate) type EnumeratePhysicalDevicesFn =
     unsafe extern "system" fn(VkInstance, *mut u32, *mut VkPhysicalDevice) -> VkResult;
 pub(crate) type GetPhysicalDevicePropertiesFn =
     unsafe extern "system" fn(VkPhysicalDevice, *mut VkPhysicalDeviceProperties);
+pub(crate) type GetPhysicalDeviceFeatures2Fn =
+    unsafe extern "system" fn(VkPhysicalDevice, *mut VkPhysicalDeviceFeatures2);
 pub(crate) type GetPhysicalDeviceQueueFamilyPropertiesFn =
     unsafe extern "system" fn(VkPhysicalDevice, *mut u32, *mut VkQueueFamilyProperties);
 pub(crate) type GetPhysicalDeviceMemoryPropertiesFn =
@@ -559,6 +706,24 @@ pub(crate) type ResetFencesFn =
     unsafe extern "system" fn(VkDevice, u32, *const VkFence) -> VkResult;
 pub(crate) type QueueSubmitFn =
     unsafe extern "system" fn(VkQueue, u32, *const VkSubmitInfo, VkFence) -> VkResult;
+pub(crate) type EnumerateDeviceExtensionPropertiesFn = unsafe extern "system" fn(
+    VkPhysicalDevice,
+    *const c_char,
+    *mut u32,
+    *mut VkExtensionProperties,
+) -> VkResult;
+pub(crate) type CreateSemaphoreFn = unsafe extern "system" fn(
+    VkDevice,
+    *const VkSemaphoreCreateInfo,
+    *const c_void,
+    *mut u64,
+) -> VkResult;
+pub(crate) type DestroySemaphoreFn = unsafe extern "system" fn(VkDevice, u64, *const c_void);
+pub(crate) type GetSemaphoreWin32HandleFn = unsafe extern "system" fn(
+    VkDevice,
+    *const VkSemaphoreGetWin32HandleInfoKHR,
+    *mut *mut c_void,
+) -> VkResult;
 
 /// Instance-level entry points, resolved through `vkGetInstanceProcAddr`.
 pub(crate) struct InstanceApi {
@@ -570,6 +735,9 @@ pub(crate) struct InstanceApi {
     pub(crate) get_physical_device_memory_properties: GetPhysicalDeviceMemoryPropertiesFn,
     pub(crate) create_device: CreateDeviceFn,
     pub(crate) get_device_proc_addr: GetDeviceProcAddrFn,
+    pub(crate) enumerate_device_extension_properties: EnumerateDeviceExtensionPropertiesFn,
+    /// Core in Vulkan 1.1; absent on a 1.0 loader.
+    pub(crate) get_physical_device_features2: Option<GetPhysicalDeviceFeatures2Fn>,
 }
 
 impl InstanceApi {
@@ -592,6 +760,11 @@ impl InstanceApi {
             )?,
             create_device: resolve(&get, "vkCreateDevice")?,
             get_device_proc_addr: resolve(&get, "vkGetDeviceProcAddr")?,
+            enumerate_device_extension_properties: resolve(
+                &get,
+                "vkEnumerateDeviceExtensionProperties",
+            )?,
+            get_physical_device_features2: resolve_optional(&get, "vkGetPhysicalDeviceFeatures2"),
         })
     }
 }
@@ -636,6 +809,10 @@ pub(crate) struct DeviceApi {
     pub(crate) wait_for_fences: WaitForFencesFn,
     pub(crate) reset_fences: ResetFencesFn,
     pub(crate) queue_submit: QueueSubmitFn,
+    pub(crate) create_semaphore: CreateSemaphoreFn,
+    pub(crate) destroy_semaphore: DestroySemaphoreFn,
+    /// Resolved only when `VK_KHR_external_semaphore_win32` is enabled.
+    pub(crate) get_semaphore_win32_handle: Option<GetSemaphoreWin32HandleFn>,
 }
 
 impl DeviceApi {
@@ -683,8 +860,23 @@ impl DeviceApi {
             wait_for_fences: resolve(&get, "vkWaitForFences")?,
             reset_fences: resolve(&get, "vkResetFences")?,
             queue_submit: resolve(&get, "vkQueueSubmit")?,
+            create_semaphore: resolve(&get, "vkCreateSemaphore")?,
+            destroy_semaphore: resolve(&get, "vkDestroySemaphore")?,
+            get_semaphore_win32_handle: resolve_optional(&get, "vkGetSemaphoreWin32HandleKHR"),
         })
     }
+}
+
+/// Resolves one entry point, returning `None` when the loader or driver does
+/// not expose it (for example because an optional extension is disabled).
+pub(crate) fn resolve_optional<T: Copy>(
+    get: &impl Fn(&'static str) -> Option<*mut c_void>,
+    name: &'static str,
+) -> Option<T> {
+    let pointer = get(name)?;
+    // SAFETY: same contract as `resolve`; the loader returned an address for
+    // `name` and the caller's struct field fixes the signature.
+    Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&pointer) })
 }
 
 /// Resolves one entry point through a loader closure.
