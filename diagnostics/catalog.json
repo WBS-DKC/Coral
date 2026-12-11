@@ -901,12 +901,28 @@
         "ty": "string"
       }
     },
+    "ty.device_family": {
+      "code": "E-TY-024",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "detail": "string"
+      }
+    },
     "ty.device_heap_type": {
       "code": "E-TY-013",
       "severity": "error",
       "stage": "typeck",
       "args": {
         "ty": "string"
+      }
+    },
+    "ty.device_space": {
+      "code": "E-TY-023",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "detail": "string"
       }
     },
     "ty.duplicate_generic": {

@@ -430,6 +430,7 @@ version = "0.1.0"
 dependencies = [
  "coralc_ast",
  "coralc_const",
+ "coralc_device",
  "coralc_diag",
  "coralc_hir",
  "coralc_lexer",

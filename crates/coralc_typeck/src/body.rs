@@ -26,7 +26,7 @@ use coralc_span::Span;
 use crate::env::{ItemTable, ModuleLookup};
 use crate::infer::{Inference, float_suffix_ty, int_suffix_ty, is_integer, is_numeric};
 use crate::lower::Lowerer;
-use crate::sig::{EnumLayout, Facts, StructLayout, ValueDef, VariantFieldLayout};
+use crate::sig::{DeviceAttr, EnumLayout, Facts, StructLayout, ValueDef, VariantFieldLayout};
 use crate::trait_env;
 use crate::ty::{ConstArgTy, FloatTy, GenericArgTy, GenericParams, LocalDefId, Region, Ty};
 use crate::{
@@ -85,6 +85,39 @@ struct LoopContext {
     has_value: bool,
 }
 
+/// Memory space of a device reference (design §10.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Space {
+    /// Global device memory (`&gpu::DeviceSlice<T>`).
+    Global,
+    /// Workgroup-shared memory (`&gpu::Shared<T>`).
+    Shared,
+    /// Constant memory (`&gpu::Constant<T>`).
+    Constant,
+    /// Host-owned device buffer (`gpu::Buffer<T, Space>`).
+    Buffer,
+}
+
+impl Space {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "DeviceSlice" => Some(Space::Global),
+            "Shared" => Some(Space::Shared),
+            "Constant" => Some(Space::Constant),
+            "Buffer" => Some(Space::Buffer),
+            _ => None,
+        }
+    }
+
+    fn path(path: &[String]) -> Option<Self> {
+        match path {
+            [gpu, name] if gpu == "gpu" => Self::from_name(name),
+            [name] => Self::from_name(name),
+            _ => None,
+        }
+    }
+}
+
 struct BodyChecker<'a> {
     table: &'a ItemTable,
     facts: &'a Facts,
@@ -98,6 +131,8 @@ struct BodyChecker<'a> {
     ret_ty: Ty,
     in_async: bool,
     in_init: bool,
+    /// Device attribute of the body being checked; `None` for host code.
+    device: Option<DeviceAttr>,
     loops: Vec<LoopContext>,
     recording: bool,
     expr_types: BTreeMap<HirId, Ty>,
@@ -133,6 +168,7 @@ impl<'a> BodyChecker<'a> {
             ret_ty: Ty::Unit,
             in_async: false,
             in_init: false,
+            device: None,
             loops: Vec::new(),
             recording: false,
             expr_types: BTreeMap::new(),
@@ -275,6 +311,7 @@ impl BodyChecker<'_> {
         self.generics = GenericParams::default();
         self.self_ty = None;
         self.in_async = false;
+        self.device = None;
         self.ret_ty = declared.clone().unwrap_or(Ty::Unit);
         self.loops.clear();
         self.scopes.clear();
@@ -306,6 +343,7 @@ impl BodyChecker<'_> {
         self.generics = signature.generics.clone();
         self.self_ty = self_ty;
         self.in_async = in_async;
+        self.device = self.facts.device.get(&index).copied();
         self.in_init = false;
         let declared_ret = signature.ret.clone().unwrap_or(Ty::Unit);
         self.ret_ty = self.substitute(&declared_ret);
@@ -1088,6 +1126,7 @@ impl BodyChecker<'_> {
                 let right_ty = self.infer_expr(right);
                 self.unify_or(&left_ty, &right_ty, right.span);
                 if *op == AssignOpKind::Assign {
+                    self.check_assign_space(left);
                     self.copy_source(right, &right_ty);
                 }
                 Ty::Unit
@@ -1133,6 +1172,7 @@ impl BodyChecker<'_> {
             HirExprKind::Index { base, index } => {
                 let base_ty = self.infer_expr(base);
                 self.infer_expr(index);
+                self.check_index_space(&base_ty, expr.span);
                 self.index_ty(&base_ty)
             }
             HirExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span),
@@ -1505,6 +1545,77 @@ impl BodyChecker<'_> {
                         .env
                         .obligation_holds(*trait_id, &shape, &[])
             })
+    }
+
+    fn space_of(&self, ty: &Ty) -> Option<Space> {
+        let ty = self.inference.resolve(ty);
+        match ty {
+            Ty::Ref { inner, .. } | Ty::Ptr { inner, .. } => self.space_of(&inner),
+            Ty::External { path, .. } => Space::path(&path),
+            _ => None,
+        }
+    }
+
+    fn report_device_space(&mut self, span: Span, detail: &str) {
+        self.diagnostics.push(
+            Diagnostic::error(
+                messages::TY_DEVICE_SPACE_CODE,
+                messages::TY_DEVICE_SPACE,
+                span,
+            )
+            .with_arg("detail", detail.to_owned()),
+        );
+    }
+
+    fn check_index_space(&mut self, base_ty: &Ty, span: Span) {
+        let Some(space) = self.space_of(base_ty) else {
+            return;
+        };
+        if self.device.is_some() {
+            return;
+        }
+        let detail = match space {
+            Space::Global => "host code cannot dereference a device slice",
+            Space::Shared => "host code cannot dereference workgroup-shared memory",
+            Space::Constant => "host code cannot dereference constant memory",
+            Space::Buffer => "host code cannot dereference a device buffer directly",
+        };
+        self.report_device_space(span, detail);
+    }
+
+    fn check_assign_space(&mut self, left: &HirExpr) {
+        if self.device.is_none() {
+            return;
+        }
+        let HirExprKind::Index { base, .. } = &left.kind else {
+            return;
+        };
+        let Some(ty) = self.expr_types.get(&base.id).cloned() else {
+            return;
+        };
+        if self.space_of(&ty) == Some(Space::Constant) {
+            self.report_device_space(left.span, "device code cannot write constant memory");
+        }
+    }
+
+    fn gpu_shared(&mut self, args: &[HirExpr], generics: Option<&GenericArgs>, span: Span) -> Ty {
+        if self.device.is_none() {
+            self.report_device_space(span, "`gpu::shared` may only be used in device code");
+        }
+        self.check_args(&[], args, span);
+        let element = self
+            .explicit_type_args(generics)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| self.inference.fresh_general(false));
+        Ty::Ref {
+            region: Region::Elided,
+            mutable: false,
+            inner: Box::new(Ty::External {
+                path: vec!["gpu".to_owned(), "Shared".to_owned()],
+                args: vec![GenericArgTy::Type(element)],
+            }),
+        }
     }
 
     fn infer_path(&mut self, path: &ExprPath) -> Ty {
@@ -2217,6 +2328,12 @@ impl BodyChecker<'_> {
                     return self.check_tuple_struct(def, generics.as_ref(), args, span);
                 }
                 Resolved::External => {
+                    if matches!(
+                        path_text(path).as_deref(),
+                        Some("gpu::shared" | "std::gpu::shared" | "core::gpu::shared")
+                    ) {
+                        return self.gpu_shared(args, generics.as_ref(), span);
+                    }
                     for arg in args {
                         self.infer_expr(arg);
                     }
@@ -2772,7 +2889,16 @@ impl BodyChecker<'_> {
                 let head = &names[0];
                 let external = matches!(
                     head.as_str(),
-                    "std" | "core" | "alloc" | "Vec" | "String" | "Box" | "Rc" | "Arc" | "thread"
+                    "std"
+                        | "core"
+                        | "alloc"
+                        | "Vec"
+                        | "String"
+                        | "Box"
+                        | "Rc"
+                        | "Arc"
+                        | "gpu"
+                        | "thread"
                 ) || self
                     .table
                     .scope(&self.module)

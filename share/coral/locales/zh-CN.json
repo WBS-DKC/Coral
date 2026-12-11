@@ -365,8 +365,14 @@
     "ty.device_dyn": {
       "text": "设备代码不能使用 trait 对象（`{ty}`）"
     },
+    "ty.device_family": {
+      "text": "设备家族或内联汇编违规：{detail}"
+    },
     "ty.device_heap_type": {
       "text": "设备代码不能使用堆分配类型 `{ty}`"
+    },
+    "ty.device_space": {
+      "text": "内存空间违规：{detail}"
     },
     "ty.duplicate_generic": {
       "text": "泛型参数 `{name}` 重复声明"

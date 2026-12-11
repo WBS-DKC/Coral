@@ -365,8 +365,14 @@
     "ty.device_dyn": {
       "text": "device code cannot use trait objects (`{ty}`)"
     },
+    "ty.device_family": {
+      "text": "device family or inline assembly violation: {detail}"
+    },
     "ty.device_heap_type": {
       "text": "device code cannot use the heap-allocating type `{ty}`"
+    },
+    "ty.device_space": {
+      "text": "memory space violation: {detail}"
     },
     "ty.duplicate_generic": {
       "text": "generic parameter `{name}` is declared more than once"

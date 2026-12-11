@@ -228,6 +228,10 @@ pub const TY_BORROW_CODE: &str = "E-TY-020";
 pub const TY_MONO_CODE: &str = "E-TY-010";
 /// A `proc` participates in a call-graph cycle.
 pub const TY_PROC_RECURSION_CODE: &str = "E-TY-021";
+/// Device memory-space rules are violated.
+pub const TY_DEVICE_SPACE_CODE: &str = "E-TY-023";
+/// Device family qualification or inline assembly rules are violated.
+pub const TY_DEVICE_FAMILY_CODE: &str = "E-TY-024";
 /// A type name does not resolve.
 pub const TY_UNKNOWN_TYPE: &str = "ty.unknown_type";
 /// A lifetime name is not declared.
@@ -282,6 +286,10 @@ pub const TY_DEVICE_ASYNC: &str = "ty.device_async";
 pub const TY_DEVICE_HEAP: &str = "ty.device_heap_type";
 /// A device function uses trait objects.
 pub const TY_DEVICE_DYN: &str = "ty.device_dyn";
+/// A device memory-space boundary is violated.
+pub const TY_DEVICE_SPACE: &str = "ty.device_space";
+/// A device family qualification or `asm!` placement is violated.
+pub const TY_DEVICE_FAMILY: &str = "ty.device_family";
 /// An `extern` declaration uses a non-FFI-safe type.
 pub const TY_FFI_TYPE: &str = "ty.ffi_unsafe_type";
 /// A `repr(C)` enum with payload cases is not FFI-safe.
@@ -506,6 +514,8 @@ pub const TY_MESSAGE_IDS: &[&str] = &[
     TY_DEVICE_ASYNC,
     TY_DEVICE_HEAP,
     TY_DEVICE_DYN,
+    TY_DEVICE_SPACE,
+    TY_DEVICE_FAMILY,
     TY_FFI_TYPE,
     TY_FFI_ENUM,
     TY_COPY_REQUIRED,
@@ -660,6 +670,8 @@ pub const ALL_MESSAGE_IDS: &[&str] = &[
     TY_DEVICE_ASYNC,
     TY_DEVICE_HEAP,
     TY_DEVICE_DYN,
+    TY_DEVICE_SPACE,
+    TY_DEVICE_FAMILY,
     TY_FFI_TYPE,
     TY_FFI_ENUM,
     TY_COPY_REQUIRED,

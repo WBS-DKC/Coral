@@ -6,7 +6,7 @@ Coral 是一门面向高性能计算、人工智能训练与推理、游戏引�
 
 ## 当前阶段
 
-D9：GPU 异构编译进行中（2026-12-11 启动）——切片 1 起步（`coralc_device`：逻辑设备、能力集合、内核需求与确定性匹配，源码不感知后端家族），切片计划见 [`开发路线图.md`](开发路线图.md) §7 D9 记录。D8：CPU JIT（分层编译与热重载）已完成实现并通过 `Coral_编译器_D8_review_4.md` 关闭（流程性 Reject：项目已推送至 GitHub；Tip 明确无实质修改、可进入 D9），见 [`开发路线图.md`](开发路线图.md) §7 D8 记录。D6：Cranelift AOT 与最小运行时已通过评审（`Coral_编译器_D6_review_4.md`，Accept）。D7：LLVM AOT、AOT-only 与多目标已完成实现与双主机验证，已通过 `Coral_编译器_D7_review_3.md`（Accept）；第三轮 GPU 设计深化反馈（执行模型/内存模型/空间类型/后端映射策略/底层暴露/数学库/NPU-TPU）已按规范勘误落地（草案 v1.3、编译器设计 v1.3 等）；Windows 原生 LLVM 后端已解除（2026-12-10：自建 `/MD` 版 21.1.8 于 `C:\LLVM-21-md`，`--features llvm` 全量 410 项 CI 通过，见 `LLVM工具链部署-Windows.md`）。D5：标签系统已通过评审（`Coral_编译器_D5_review_2.md`，Accept）；D4：MIR、借用检查与单态化已通过评审（`Coral_编译器_D4_review_2.md`，Accept）；D3（类型检查与 trait 求解）亦已通过评审（`Coral_编译器_D3_review_2.md`，Accept）。阶段记录与验证结果见 [`开发路线图.md`](开发路线图.md) §7。当前二十一个编译器 crate、两个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`）与一个独立运行时包（`runtime/coralrt_core`）：
+D9：GPU 异构编译进行中（2026-12-11 启动）——切片 1 起步（`coralc_device`：逻辑设备、能力集合、内核需求与确定性匹配，源码不感知后端家族；`coralc_typeck`：DeviceSafe 空间类型与边界检查、`#[kernel]`/`#[device]` 家族校验，E-TY-023/E-TY-024 为待评审勘误提案），切片计划见 [`开发路线图.md`](开发路线图.md) §7 D9 记录。D8：CPU JIT（分层编译与热重载）已完成实现并通过 `Coral_编译器_D8_review_4.md` 关闭（流程性 Reject：项目已推送至 GitHub；Tip 明确无实质修改、可进入 D9），见 [`开发路线图.md`](开发路线图.md) §7 D8 记录。D6：Cranelift AOT 与最小运行时已通过评审（`Coral_编译器_D6_review_4.md`，Accept）。D7：LLVM AOT、AOT-only 与多目标已完成实现与双主机验证，已通过 `Coral_编译器_D7_review_3.md`（Accept）；第三轮 GPU 设计深化反馈（执行模型/内存模型/空间类型/后端映射策略/底层暴露/数学库/NPU-TPU）已按规范勘误落地（草案 v1.3、编译器设计 v1.3 等）；Windows 原生 LLVM 后端已解除（2026-12-10：自建 `/MD` 版 21.1.8 于 `C:\LLVM-21-md`，`--features llvm` 全量 410 项 CI 通过，见 `LLVM工具链部署-Windows.md`）。D5：标签系统已通过评审（`Coral_编译器_D5_review_2.md`，Accept）；D4：MIR、借用检查与单态化已通过评审（`Coral_编译器_D4_review_2.md`，Accept）；D3（类型检查与 trait 求解）亦已通过评审（`Coral_编译器_D3_review_2.md`，Accept）。阶段记录与验证结果见 [`开发路线图.md`](开发路线图.md) §7。当前二十一个编译器 crate、两个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`）与一个独立运行时包（`runtime/coralrt_core`）：
 
 - `coralc_span`：`SourceMap`、`Span`、UTF-8 解码与行列映射。
 - `coralc_diag`：结构化诊断、诊断目录、语言包渲染、JSON 输出。
@@ -17,7 +17,7 @@ D9：GPU 异构编译进行中（2026-12-11 启动）——切片 1 起步（`co
 - `coralc_resolve`：模块图、命名空间、`use` 导入、可见性与 NFC 名称解析。
 - `coralc_const`：编译期常量求值（全基数整数、运算符、溢出/除零检查），数组长度检查（E-TY-011）。
 - `coralc_trait`：结构化 `TypeShape` trait 环境；impl 一致性（E-TY-005）、对象安全（E-TY-008）与义务求解（E-TY-004）。
-- `coralc_typeck`：类型表示、HIR 项表、签名降级、生命周期省略、函数体双向检查与 E-TY 诊断；初始化器（E-TY-011）、深拷贝（E-TY-015）、device（E-TY-013）与 FFI（E-TY-014）约束；`proc` 调用图递归检查（E-TY-021）；类型语料回归与诊断快照。
+- `coralc_typeck`：类型表示、HIR 项表、签名降级、生命周期省略、函数体双向检查与 E-TY 诊断；初始化器（E-TY-011）、深拷贝（E-TY-015）、device（E-TY-013）与 FFI（E-TY-014）约束；`proc` 调用图递归检查（E-TY-021）；设备空间类型与边界检查（`gpu::Shared`/`Constant`/`DeviceSlice`/`Buffer`、`#[kernel]`/`#[device]` 家族校验，E-TY-023/E-TY-024，勘误提案待评审）；类型语料回归与诊断快照。
 - `coralc_mir`：MIR 数据模型、HIR→MIR 降级（place/操作数、移动/深拷贝、结构化控制流、`match` 模式测试链与枚举判别值/下投影、`for` 区间计数循环、drop 标志与带守卫 `Drop` 清理路径、闭包降级——整体变量捕获、`move` 按值捕获与非 `move` 共享/可变引用捕获、匿名体 `{closure#N}`、`proc` 强制内联——调用点克隆/重命名、参数存储与 drop 标志重建、省略标注与泛型实参的调用点类型代入、async 状态机骨架——`Body.is_async`、`Await(state)` 挂起标记与 `await #N` dump）、结构验证与语义验证（CFG 支配树、`StorageLive` 支配、确定初始化）与确定性 dump；`opt` 归一化（清理 Nop 与跳板块）与保守效果摘要；`--emit=mir` 覆盖已验证的 MIR。
 - `coralc_borrowck`：基于 MIR 的所有权与借用检查——移动/部分移动失效、借用冲突（非词法、按引用载体活跃性判定）、返回局部引用（E-TY-009）与未被参数捕获的返回生命周期（E-TY-009）；`--check` 与 `--emit=mir` 均覆盖借用检查。
 - `coralc_mono`：单态化收集器——以“定义 + 生命周期擦除后的类型实参”为实例键去重，代入 MonoMIR 并擦除生命周期，实例深度上限报 E-TY-010（含实例链），按模块划分代码生成单元；`--check` 运行单态化，`--emit=mir` 追加 MonoMIR 与单元划分。

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 coralc_ast = { path = "../coralc_ast" }
 coralc_const = { path = "../coralc_const" }
+coralc_device = { path = "../coralc_device" }
 coralc_diag = { path = "../coralc_diag" }
 coralc_hir = { path = "../coralc_hir" }
 coralc_lexer = { path = "../coralc_lexer" }

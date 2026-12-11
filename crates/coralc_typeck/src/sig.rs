@@ -11,12 +11,13 @@ use coralc_ast::items::{
 use coralc_ast::node::Lifetime;
 use coralc_ast::path::PathIdentKind;
 use coralc_ast::types::Type;
+use coralc_device::Family;
 use coralc_diag::{Diagnostic, messages};
 use coralc_hir::hir::{
     HirCrate, HirFunction, HirId, HirImpl, HirImplItemKind, HirItem, HirItemKind, HirModuleBody,
     HirProc, HirTraitItemKind,
 };
-use coralc_lexer::token::{TokenKind, TokenTree};
+use coralc_lexer::token::{Punct, TokenKind, TokenTree};
 use coralc_span::{SourceFile, Span};
 
 use crate::body;
@@ -78,6 +79,24 @@ pub(crate) enum VariantFieldLayout {
     Named(BTreeMap<String, Ty>),
 }
 
+/// Which device-code attribute marks a callable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceKind {
+    /// `#[kernel]`: an entry point launched by the host.
+    Kernel,
+    /// `#[device]`: a helper callable from device code.
+    Device,
+}
+
+/// Parsed device-code attribute of one callable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceAttr {
+    /// Kernel or device helper.
+    pub kind: DeviceKind,
+    /// Deployment family the item is restricted to; `None` is portable.
+    pub family: Option<Family>,
+}
+
 /// Item facts collected by the signature pass and consumed by body checking.
 #[derive(Default)]
 pub(crate) struct Facts {
@@ -103,6 +122,8 @@ pub(crate) struct Facts {
     pub const_fns: BTreeSet<usize>,
     /// Type definitions carrying a `derive` attribute.
     pub clone_like: BTreeSet<LocalDefId>,
+    /// Device-code attributes keyed by signature index.
+    pub device: BTreeMap<usize, DeviceAttr>,
 }
 
 /// Checks one crate and collects signatures and diagnostics.
@@ -262,6 +283,7 @@ impl Checker<'_> {
                     ValueDef::Function(index),
                 );
                 self.check_device(function, index);
+                self.check_host_space_signature(function, index);
             }
             HirItemKind::Proc(proc) => {
                 let index = self.proc_item(proc, module);
@@ -584,9 +606,29 @@ impl Checker<'_> {
     }
 
     fn check_device(&mut self, function: &HirFunction, index: usize) {
-        if !has_attr(&function.attrs, "device") && !has_attr(&function.attrs, "kernel") {
-            return;
-        }
+        let kernel = function.attrs.iter().find(|attr| is_attr(attr, "kernel"));
+        let device = function.attrs.iter().find(|attr| is_attr(attr, "device"));
+        let (kind, attr) = match (kernel, device) {
+            (None, None) => return,
+            (Some(_), Some(_)) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        messages::TY_DEVICE_FAMILY_CODE,
+                        messages::TY_DEVICE_FAMILY,
+                        function.name.span,
+                    )
+                    .with_arg(
+                        "detail",
+                        "`#[kernel]` and `#[device]` cannot be combined".to_owned(),
+                    ),
+                );
+                return;
+            }
+            (Some(attr), None) => (DeviceKind::Kernel, attr),
+            (None, Some(attr)) => (DeviceKind::Device, attr),
+        };
+        let family = self.device_family(attr);
+        self.facts.device.insert(index, DeviceAttr { kind, family });
         if function.qualifiers.is_async {
             self.diagnostics.push(
                 Diagnostic::error(
@@ -632,6 +674,65 @@ impl Checker<'_> {
                     Diagnostic::error(messages::TY_DEVICE_CODE, messages::TY_DEVICE_DYN, ret.span)
                         .with_arg("ty", text),
                 );
+            }
+        }
+    }
+
+    fn check_host_space_signature(&mut self, function: &HirFunction, index: usize) {
+        if has_attr(&function.attrs, "device") || has_attr(&function.attrs, "kernel") {
+            return;
+        }
+        let signature = self.facts.signatures[index].clone();
+        for (param, sig) in function.params.iter().zip(&signature.params) {
+            if let Some(space) = param_ty(sig).and_then(host_forbidden_ref) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        messages::TY_DEVICE_SPACE_CODE,
+                        messages::TY_DEVICE_SPACE,
+                        param.span,
+                    )
+                    .with_arg(
+                        "detail",
+                        format!("host code cannot hold a `&gpu::{space}` reference"),
+                    ),
+                );
+            }
+        }
+    }
+
+    fn device_family(&mut self, attr: &Attribute) -> Option<Family> {
+        match &attr.kind.input {
+            None => None,
+            Some(AttributeInput::Paren(trees)) => {
+                match parse_family_tokens(trees, self.source, attr.span) {
+                    Ok(family) => Some(family),
+                    Err((detail, span)) => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                messages::TY_DEVICE_FAMILY_CODE,
+                                messages::TY_DEVICE_FAMILY,
+                                span,
+                            )
+                            .with_arg("detail", detail),
+                        );
+                        None
+                    }
+                }
+            }
+            Some(_) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        messages::TY_DEVICE_FAMILY_CODE,
+                        messages::TY_DEVICE_FAMILY,
+                        attr.span,
+                    )
+                    .with_arg(
+                        "detail",
+                        "device attributes accept only `(family = cuda|rocm|vulkan|metal)`"
+                            .to_owned(),
+                    ),
+                );
+                None
             }
         }
     }
@@ -1172,6 +1273,76 @@ fn attr_segments(attr: &Attribute) -> Option<Vec<String>> {
     Some(names)
 }
 
+fn parse_family_tokens(
+    trees: &[TokenTree],
+    source: &SourceFile,
+    fallback: Span,
+) -> Result<Family, (String, Span)> {
+    let mut tokens = trees.iter();
+    let Some(TokenTree::Token(name_token)) = tokens.next() else {
+        return Err((
+            "expected `family = cuda|rocm|vulkan|metal`".to_owned(),
+            fallback,
+        ));
+    };
+    if !matches!(name_token.kind, TokenKind::Ident) {
+        return Err((
+            "expected `family` in the device attribute".to_owned(),
+            name_token.span,
+        ));
+    }
+    let key = name_token.text(source);
+    if key != "family" {
+        return Err((
+            format!(
+                "unsupported device attribute argument `{key}`; write `family = cuda|rocm|vulkan|metal`"
+            ),
+            name_token.span,
+        ));
+    }
+    let Some(TokenTree::Token(eq_token)) = tokens.next() else {
+        return Err(("expected `=` after `family`".to_owned(), name_token.span));
+    };
+    if !matches!(eq_token.kind, TokenKind::Punct(Punct::Eq)) {
+        return Err(("expected `=` after `family`".to_owned(), eq_token.span));
+    }
+    let Some(TokenTree::Token(value_token)) = tokens.next() else {
+        return Err((
+            "expected a device family name after `=`".to_owned(),
+            eq_token.span,
+        ));
+    };
+    if !matches!(value_token.kind, TokenKind::Ident) {
+        return Err((
+            "expected a device family identifier (cuda, rocm, vulkan or metal)".to_owned(),
+            value_token.span,
+        ));
+    }
+    if tokens.next().is_some() {
+        return Err((
+            "unexpected tokens after the device family name".to_owned(),
+            value_token.span,
+        ));
+    }
+    let name = value_token.text(source);
+    match name {
+        "cuda" => Ok(Family::Cuda),
+        "rocm" => Ok(Family::Rocm),
+        "vulkan" => Ok(Family::Vulkan),
+        "metal" => Ok(Family::Metal),
+        _ => Err((
+            format!("unknown device family `{name}`; expected cuda, rocm, vulkan or metal"),
+            value_token.span,
+        )),
+    }
+}
+
+fn is_attr(attr: &Attribute, name: &str) -> bool {
+    attr_segments(attr)
+        .as_deref()
+        .is_some_and(|segments| segments.len() == 1 && segments[0] == name)
+}
+
 fn has_attr(attrs: &[Attribute], name: &str) -> bool {
     attrs
         .iter()
@@ -1189,6 +1360,22 @@ fn param_ty(signature: &ParamSignature) -> Option<&Ty> {
     match &signature.kind {
         ParamSig::Receiver { ty, .. } | ParamSig::Typed(ty) => Some(ty),
         ParamSig::Omitted => None,
+    }
+}
+
+fn host_forbidden_ref(ty: &Ty) -> Option<&'static str> {
+    let Ty::Ref { inner, .. } = ty else {
+        return None;
+    };
+    let Ty::External { path, .. } = &**inner else {
+        return None;
+    };
+    match path.as_slice() {
+        [gpu, name] if gpu == "gpu" && name == "Shared" => Some("Shared"),
+        [gpu, name] if gpu == "gpu" && name == "Constant" => Some("Constant"),
+        [name] if name == "Shared" => Some("Shared"),
+        [name] if name == "Constant" => Some("Constant"),
+        _ => None,
     }
 }
 

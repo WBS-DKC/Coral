@@ -345,6 +345,22 @@ impl<'a> Lowerer<'a> {
             (params, ret)
         });
 
+        // Device space types live in the builtin `gpu` namespace; type
+        // checking classifies them by path (design §10.3) and the spatial
+        // rules are enforced on bodies and signatures.
+        if names.len() == 2
+            && names[0] == "gpu"
+            && matches!(
+                names[1].as_str(),
+                "Shared" | "Constant" | "DeviceSlice" | "Buffer"
+            )
+        {
+            return Ty::External {
+                path: names,
+                args: args.unwrap_or_default(),
+            };
+        }
+
         if let Some((params, ret)) = parenthesized {
             if args.is_none()
                 && matches!(
@@ -537,7 +553,7 @@ impl<'a> Lowerer<'a> {
                     .unwrap_or(Ty::Error);
                 Ty::Vec(Box::new(inner))
             }
-            "Option" | "Result" => {
+            "Option" | "Result" | "DeviceSlice" => {
                 let type_args: Vec<GenericArgTy> = args
                     .map(|args| {
                         args.iter()
@@ -551,6 +567,10 @@ impl<'a> Lowerer<'a> {
                     args: type_args,
                 }
             }
+            "Device" | "Host" => Ty::External {
+                path: vec![name.to_owned()],
+                args: Vec::new(),
+            },
             _ => return None,
         };
         Some(ty)

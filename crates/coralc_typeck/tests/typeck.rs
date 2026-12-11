@@ -1079,3 +1079,121 @@ enum Plain { A, B }
     assert_eq!(output.diagnostics[0].code.as_str(), "E-TY-014");
     assert_eq!(arg(&output.diagnostics[0], "name"), Some("Msg"));
 }
+
+#[test]
+fn device_family_attributes_are_validated() {
+    let output = check_source(
+        r#"
+#[kernel(family = cuda)]
+fn saxpy(a: &gpu::DeviceSlice<f32>) {
+    a[0] = 1.0;
+}
+#[device(family = metal)]
+fn helper() {}
+#[kernel(family = tpu)]
+fn bad_family() {}
+#[kernel(family = "cuda")]
+fn bad_literal() {}
+#[kernel]
+#[device]
+fn both() {}
+"#,
+    );
+    assert_eq!(
+        messages(&output),
+        ["ty.device_family", "ty.device_family", "ty.device_family"]
+    );
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|d| d.code.as_str() == "E-TY-024")
+    );
+    assert!(
+        arg(&output.diagnostics[0], "detail")
+            .unwrap()
+            .contains("unknown device family")
+    );
+    assert!(
+        arg(&output.diagnostics[1], "detail")
+            .unwrap()
+            .contains("expected a device family identifier")
+    );
+    assert!(
+        arg(&output.diagnostics[2], "detail")
+            .unwrap()
+            .contains("cannot be combined")
+    );
+}
+
+#[test]
+fn device_space_rules_are_checked() {
+    let output = check_source(
+        r#"
+#[kernel]
+fn write_constant(c: &gpu::Constant<[f32; 4]>, a: &gpu::DeviceSlice<f32>) {
+    a[0] = 1.0;
+    c[0] = 2.0;
+}
+fn host_reads(a: &gpu::Buffer<f32, Device>) {
+    let x = a[0];
+    let _ = x;
+}
+fn host_shared() {
+    let s = gpu::shared::<[f32; 4]>();
+    let _ = s;
+}
+#[kernel]
+fn device_shared() {
+    let s = gpu::shared::<[f32; 4]>();
+    let _ = s;
+}
+"#,
+    );
+    assert_eq!(
+        messages(&output),
+        ["ty.device_space", "ty.device_space", "ty.device_space"]
+    );
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|d| d.code.as_str() == "E-TY-023")
+    );
+    assert!(
+        arg(&output.diagnostics[0], "detail")
+            .unwrap()
+            .contains("constant memory")
+    );
+    assert!(
+        arg(&output.diagnostics[1], "detail")
+            .unwrap()
+            .contains("device buffer")
+    );
+    assert!(
+        arg(&output.diagnostics[2], "detail")
+            .unwrap()
+            .contains("`gpu::shared`")
+    );
+}
+
+#[test]
+fn host_functions_cannot_hold_shared_or_constant_references() {
+    let output = check_source(
+        r#"
+fn hold_shared(s: &gpu::Shared<f32>) {}
+fn hold_constant(c: &gpu::Constant<[f32; 4]>) {}
+"#,
+    );
+    assert_eq!(messages(&output), ["ty.device_space", "ty.device_space"]);
+    assert!(
+        arg(&output.diagnostics[0], "detail")
+            .unwrap()
+            .contains("&gpu::Shared")
+    );
+    assert!(
+        arg(&output.diagnostics[1], "detail")
+            .unwrap()
+            .contains("&gpu::Constant")
+    );
+}
