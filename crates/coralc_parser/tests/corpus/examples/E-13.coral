@@ -1,0 +1,33 @@
+#[trusted]
+fn read_request() -> String with dirty;      // 宿主边界：信任声明
+
+fn encode_input(s: &str) -> String {
+    let mut out = String::new();
+    out.push_str(s);      // 无契约的接收者操作：dirty 随来源传播
+    out
+}
+
+fn sanitize(s: String with dirty) -> String without dirty {
+    let encoded = encode_input(&s);
+    trust encoded: !dirty;   // 清洗证明责任（记录 W-TAG-001，不进入 unsafe）
+    return <- encoded;
+}
+
+fn exec_sql(q: &str without dirty) { /* 执行查询（示意） */ }
+
+fn handle_request() {
+    let raw = read_request();
+    let copy = raw;           // 深拷贝 → dirty +
+    copy#dirty;               // 通过
+
+    let clean = sanitize(<- raw);
+    clean#(!dirty);           // 通过
+    exec_sql(&clean);
+
+    // exec_sql(&copy);       // E-TAG-003：copy 带 dirty，需求 !dirty 不成立
+}
+
+fn main() {
+    handle_request();
+    println!("request handled");
+}

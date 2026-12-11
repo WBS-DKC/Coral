@@ -1,0 +1,212 @@
+---
+source: crates/coralc_tags/tests/corpus.rs
+expression: "sections.join(\"\\n\\n\")"
+---
+## examples/E-01.coral
+  (no diagnostics)
+
+## examples/E-02-2.coral
+  (no diagnostics)
+
+## examples/E-02.coral
+  (no diagnostics)
+
+## examples/E-03.coral
+  (no diagnostics)
+
+## examples/E-04.coral
+  (no diagnostics)
+
+## examples/E-05.coral
+  (no diagnostics)
+
+## examples/E-06.coral
+  (no diagnostics)
+
+## examples/E-07-2.coral
+  (no diagnostics)
+
+## examples/E-07.coral
+  (no diagnostics)
+
+## examples/E-08.coral
+  (no diagnostics)
+
+## examples/E-09.coral
+  (no diagnostics)
+
+## examples/E-10.coral
+  (no diagnostics)
+
+## examples/E-11.coral
+  (no diagnostics)
+
+## examples/E-12.coral
+  (no diagnostics)
+
+## examples/E-13.coral
+  2:4 info tag.trusted_function name="read_request"
+  12:5 info tag.trust_recorded name="encoded" tag="!dirty"
+
+## examples/E-14.coral
+  10:4 info tag.trusted_function name="scramble"
+
+## examples/E-15.coral
+  (no diagnostics)
+
+## examples/E-16-2.coral
+  (no diagnostics)
+
+## examples/E-16-3.coral
+  (no diagnostics)
+
+## examples/E-16-4.coral
+  (no diagnostics)
+
+## examples/E-16.coral
+  (no diagnostics)
+
+## examples/E-17.coral
+  (no diagnostics)
+
+## examples/E-18.coral
+  (no diagnostics)
+
+## examples/E-19.coral
+  (no diagnostics)
+
+## examples/E-20.coral
+  (no diagnostics)
+
+## examples/E-21.coral
+  (no diagnostics)
+
+## examples/E-22.coral
+  (rejected before the tag stage)
+
+## examples/E-23.coral
+  (no diagnostics)
+
+## examples/E-24.coral
+  (no diagnostics)
+
+## examples/E-25.coral
+  (no diagnostics)
+
+## examples/E-26.coral
+  (no diagnostics)
+
+## examples/E-29.coral
+  (no diagnostics)
+
+## examples/E-30.coral
+  (no diagnostics)
+
+## examples/E-31.coral
+  (no diagnostics)
+
+## examples/E-32.coral
+  (no diagnostics)
+
+## examples/E-33.coral
+  (no diagnostics)
+
+## examples/E-34-2.coral
+  (no diagnostics)
+
+## examples/E-34.coral
+  (no diagnostics)
+
+## examples/E-35.coral
+  (no diagnostics)
+
+## examples/E-36.coral
+  (no diagnostics)
+
+## negative/N-01.coral
+  (rejected before the tag stage)
+
+## negative/N-02.coral
+  (no diagnostics)
+
+## negative/N-03.coral
+  (no diagnostics)
+
+## negative/N-04.coral
+  5:13 error tag.requirement_unknown argument="v" callable="binary_search" tag="sorted"
+    provenance: {"atoms":{"ascending":"?","descending":"?","dirty":"-"},"causes":[{"atom":"ascending","kind":"invalidated","span":[61,73]},{"atom":"descending","kind":"invalidated","span":[47,55]}],"facts":[],"place":"v","stage":"tags"}
+    label 4:5 tag.origin.invalidated atom="ascending"
+    label 3:5 tag.origin.invalidated atom="descending"
+    note tag.state atoms="ascending=?, descending=?, dirty=-"
+    note tag.help.rebuild
+
+## negative/N-05.coral
+  3:13 error tag.requirement_false argument="v" callable="binary_search" tag="sorted"
+    provenance: {"atoms":{"ascending":"-","descending":"-","dirty":"-"},"causes":[],"facts":[],"place":"v","stage":"tags"}
+    note tag.state atoms="ascending=-, descending=-, dirty=-"
+    note tag.help.repair
+
+## negative/N-06.coral
+  6:5 error tag.check_unknown tag="sorted"
+    provenance: {"atoms":{"ascending":"?","descending":"?","dirty":"-"},"causes":[{"atom":"ascending","kind":"invalidated","span":[75,87]},{"atom":"descending","kind":"invalidated","span":[47,55]}],"facts":[],"place":"v","stage":"tags"}
+    label 5:5 tag.origin.invalidated atom="ascending"
+    label 3:5 tag.origin.invalidated atom="descending"
+    note tag.state atoms="ascending=?, descending=?, dirty=-"
+    note tag.help.rebuild
+
+## negative/N-07.coral
+  3:14 error tag.check_unknown tag="aligned"
+    provenance: {"atoms":{"aligned":"?","ascending":"+","descending":"+","dirty":"-"},"causes":[{"atom":"aligned","kind":"invalidated","span":[61,71]}],"facts":[],"place":"buf","stage":"tags"}
+    label 3:37 tag.origin.invalidated atom="aligned"
+    note tag.state atoms="aligned=?, ascending=+, descending=+, dirty=-"
+    note tag.help.rebuild
+  5:5 error tag.check_unknown tag="aligned"
+    provenance: {"atoms":{"aligned":"?","ascending":"+","descending":"+","dirty":"-"},"causes":[{"atom":"aligned","kind":"invalidated","span":[61,71]}],"facts":[],"place":"dup","stage":"tags"}
+    label 3:37 tag.origin.invalidated atom="aligned"
+    note tag.state atoms="aligned=?, ascending=+, descending=+, dirty=-"
+    note tag.help.rebuild
+
+## negative/N-08.coral
+  1:5 error tag.missing_modifier modifier="infectious" name="sanitized"
+
+## negative/N-09.coral
+  1:5 error tag.mixed_classes name="mixed"
+
+## negative/N-10.coral
+  2:5 error tag.knowledge_conflict name="v" tag="ascending"
+    provenance: {"atoms":{"ascending":"-","descending":"?","dirty":"+"},"causes":[],"facts":["!ascending"],"place":"v","stage":"tags"}
+    note tag.help.conflict
+  2:5 info tag.trust_recorded name="v" tag="ascending"
+
+## negative/N-11.coral
+  3:5 error tag.assert_not_const
+
+## negative/N-12.coral
+  (rejected before the tag stage)
+
+## negative/N-13.coral
+  (rejected before the tag stage)
+
+## negative/N-14.coral
+  (rejected before the tag stage)
+
+## negative/N-15.coral
+  (rejected before the tag stage)
+
+## negative/N-16.coral
+  (rejected before the tag stage)
+
+## negative/N-17.coral
+  (rejected before the tag stage)
+
+## negative/N-18.coral
+  (rejected before the tag stage)
+
+## negative/N-19.coral
+  (rejected before the tag stage)
+
+## negative/N-20.coral
+  (rejected before the tag stage)
+
+## negative/N-21.coral
+  (rejected before the tag stage)

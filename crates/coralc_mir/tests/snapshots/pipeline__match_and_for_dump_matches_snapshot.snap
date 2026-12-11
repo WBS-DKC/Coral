@@ -1,0 +1,86 @@
+---
+source: crates/coralc_mir/tests/pipeline.rs
+expression: "coralc_mir::dump(&bodies, &def_names)"
+---
+fn size -> i32
+  locals:
+    _0: i32 mut return
+    _1: Token t param
+    _2: i32 n param
+    _3: i32 base local
+    _4: i32 mut temp
+    _5: u32 mut temp
+    _6: u32 mut temp
+    _7: ? count local
+    _8: () mut temp
+    _9: i32 total mut local
+    _10: i32 mut temp
+    _11: i32 mut temp
+    _12: bool mut temp
+    _13: i32 i local
+    _14: bool mut temp
+    _15: i32 mut temp
+    _16: bool mut temp
+  bb0:
+    storage_live(_1)
+    storage_live(_3)
+    goto bb3
+  bb1:
+    _3 = use copy _4
+    storage_live(_9)
+    _9 = use const 0i32
+    _10 = use const 0
+    _11 = use copy _2
+    goto bb9
+  bb2:
+    call intrinsic core::panic(const "non-exhaustive match") -> _8 bb8
+  bb3:
+    _5 = discriminant _1
+    switchInt copy _5 -> [0: bb5 otherwise: bb4]
+  bb4:
+    _6 = discriminant _1
+    switchInt copy _6 -> [1: bb7 otherwise: bb2]
+  bb5:
+    _4 = use const 1
+    goto bb1
+  bb6:
+    storage_live(_7)
+    _7 = use move _1 as #1.0
+    set_drop_flag 0 = false
+    _4 = use const 2
+    goto bb1
+  bb7:
+    goto bb6
+  bb8:
+    unreachable
+  bb9:
+    _12 = binary Lt(copy _10, copy _11)
+    switchInt copy _12 -> [0: bb12 otherwise: bb10]
+  bb10:
+    storage_live(_13)
+    _13 = use copy _10
+    _14 = binary Eq(copy _13, copy _3)
+    switchInt copy _14 -> [0: bb14 otherwise: bb13]
+  bb11:
+    _10 = binary Add(copy _10, const 1)
+    goto bb9
+  bb12:
+    _0 = use copy _9
+    _16 = drop_flag #0
+    switchInt copy _16 -> [0: bb18 otherwise: bb17]
+  bb13:
+    goto bb11
+  bb14:
+    goto bb15
+  bb15:
+    _15 = binary Add(copy _9, copy _13)
+    _9 = use copy _15
+    goto bb11
+  bb16:
+    goto bb15
+  bb17:
+    drop _1 -> bb18
+  bb18:
+    set_drop_flag 0 = false
+    storage_dead(_1)
+    return

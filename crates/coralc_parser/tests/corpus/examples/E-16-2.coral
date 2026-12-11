@@ -1,0 +1,14 @@
+// src/backend.coral
+#[when(gpu_cuda)]
+pub mod cuda;
+#[when(!gpu_cuda)]
+pub mod fallback;
+
+#[when(gpu_cuda)]
+use self::cuda as backend;
+#[when(!gpu_cuda)]
+use self::fallback as backend;
+
+pub fn backend_name() -> &'static str {
+    backend::backend_name()
+}

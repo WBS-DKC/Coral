@@ -1,0 +1,64 @@
+pub struct Entity {
+    position: [f32; 3],
+    velocity: [f32; 3],
+}
+
+pub struct World {
+    entities: Vec<Entity>,
+    should_quit: bool,
+}
+
+impl World {
+    fn is_consistent(&self) -> bool {
+        self.entities.iter().all(|e| e.position.iter().all(|p| p.is_finite()))
+    }
+}
+
+#[jit]
+#[hot_reload]
+pub mod gameplay {
+    use super::World;
+
+    pub struct Session { pub score: u64 }
+
+    pub fn on_tick(world: &mut World, session: &mut Session, dt: f32) {
+        session.score += (dt * 1000.0) as u64;
+        let _ = world;
+    }
+}
+
+#[aot]
+fn physics_step(world: &mut World, dt: f32) {
+    for e in &mut world.entities {
+        for k in 0..3 {
+            e.position[k] += e.velocity[k] * dt;
+        }
+    }
+}
+
+fn input_system(world: &mut World) {
+    /* 读取宿主事件并更新 world（示意） */
+    let _ = world;
+}
+
+fn run(world: &mut World, session: &mut gameplay::Session, max_frames: u32) {
+    let mut frame = 0u32;
+    do {
+        let dt = 1.0f32 / 60.0;
+        input_system(world);
+        physics_step(world, dt);                 // #[aot]：稳定帧预算
+        gameplay::on_tick(world, session, dt);   // #[jit] #[hot_reload]：可热更新
+        #[when(!profile_release)]
+        assert!(world.is_consistent());
+
+        frame += 1;
+        let quit = world.should_quit || frame >= max_frames;
+    } while !quit;                                // quit 在循环体作用域内可见
+}
+
+fn main() {
+    let mut world = World { entities: Vec::new(), should_quit: false };
+    let mut session = gameplay::Session { score: 0 };
+    run(&mut world, &mut session, 600);
+    println!("score = {}", session.score);
+}

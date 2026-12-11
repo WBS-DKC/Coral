@@ -1,0 +1,4 @@
+// src/backend/cuda.coral
+#![tags(gpu, gpu_cuda)]
+
+pub fn backend_name() -> &'static str { "cuda" }

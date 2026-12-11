@@ -1,0 +1,18 @@
+[package]
+name = "coralc_const"
+description = "Compile-time constant evaluation for Coral."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+coralc_ast = { path = "../coralc_ast" }
+coralc_lexer = { path = "../coralc_lexer" }
+
+[dev-dependencies]
+coralc_parser = { path = "../coralc_parser" }
+coralc_span = { path = "../coralc_span" }
+
+[lints]
+workspace = true

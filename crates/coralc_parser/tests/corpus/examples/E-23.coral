@@ -1,0 +1,21 @@
+use std::tensor::Tensor;
+
+#[aot]
+fn checksum(xs: &[u8]) -> u32 {
+    xs.iter().fold(0u32, |acc, x| acc ^ (*x as u32))
+}
+
+#[jit]
+#[hot_reload]
+pub mod audio {
+    pub struct Voice { pub gain: f32 }      // 版本化句柄类型（接口宜只暴露句柄）
+
+    pub fn mix(voices: &[Voice]) -> f32 {
+        voices.iter().fold(0.0, |acc, v| acc + v.gain)
+    }
+}
+
+#[auto]
+fn infer(x: &Tensor<f32>) -> Tensor<f32> {
+    x * 2.0        // 由配置/剖析决定 AOT 或 JIT；语义不变
+}

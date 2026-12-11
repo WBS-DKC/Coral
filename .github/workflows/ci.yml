@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  RUSTFLAGS: "-D warnings"
+  RUSTDOCFLAGS: "-D warnings"
+
+jobs:
+  quality:
+    name: quality (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.97.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+          components: clippy, rust-src, rustfmt
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      # 与本地一致：直接调用规范脚本，避免工作流与 `scripts/ci.sh`/`ci.ps1`
+      # 双份维护产生漂移（脚本内部已处理 LLVM 探测、`coralrt_core` 独立包
+      # 阶段与 doc-test 条件跳过）。GitHub 托管运行器默认无 LLVM 21，两个
+      # 平台均走桩后端阶段，与 `LLVM工具链部署-Windows.md`/`环境支持矩阵.md`
+      # 记录的口径一致。
+      - name: CI (ubuntu-latest)
+        if: matrix.os == 'ubuntu-latest'
+        run: bash scripts/ci.sh
+
+      - name: CI (windows-latest)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: ./scripts/ci.ps1

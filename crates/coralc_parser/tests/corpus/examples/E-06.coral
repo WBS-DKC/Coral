@@ -1,0 +1,14 @@
+fn squares(n: usize) -> Vec<usize> {
+    (0..n).map(|x| x * x).collect()
+}
+
+fn adder(n: i32) -> impl Fn(i32) -> i32 {
+    move |x| x + n
+}
+
+fn main() {
+    let sq = squares(8);
+    let add10 = adder(10);
+    let v: Vec<i32> = sq.iter().map(|x| add10(*x as i32)).collect();
+    println!("{} {}", v[0], v[7]);
+}

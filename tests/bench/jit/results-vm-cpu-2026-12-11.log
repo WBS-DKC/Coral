@@ -1,0 +1,15 @@
+
+| 程序 | 策略 | 用户 CPU 中位 (s) | 系统 CPU 中位 (s) | 墙钟中位 (ms) | 峰值 RSS (MiB) | 采样数 |
+| --- | --- | --- | --- | --- | --- | --- |
+| hot_calls_full | JIT-0 | 0.41 | 0.00 | 437 | 11 | 5 |
+| hot_calls_full | JIT-1 | 0.40 | 0.02 | 447 | 11 | 5 |
+| hot_calls_full | auto（阈值 1） | 0.42 | 0.00 | 581 | 12 | 5 |
+| hot_calls_full | auto（默认阈值 1000） | 0.38 | 0.04 | 511 | 12 | 5 |
+| hot_calls_full | auto（阈值 4000000000，不提升） | 3.92 | 0.13 | 4276 | 12 | 5 |
+| loop_sum_full | JIT-0 | 0.62 | 0.01 | 671 | 11 | 5 |
+| loop_sum_full | JIT-1 | 0.62 | 0.03 | 671 | 12 | 5 |
+| loop_sum_full | auto（默认阈值 1000） | 0.63 | 0.02 | 776 | 12 | 5 |
+| float_mix_full | JIT-0 | 0.22 | 0.02 | 278 | 12 | 5 |
+| float_mix_full | JIT-1 | 0.22 | 0.02 | 275 | 12 | 5 |
+| float_mix_full | auto（默认阈值 1000） | 0.21 | 0.02 | 288 | 12 | 5 |
+CPUBENCH_EXIT=0

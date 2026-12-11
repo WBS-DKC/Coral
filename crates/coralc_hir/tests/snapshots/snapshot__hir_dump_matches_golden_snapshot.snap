@@ -1,0 +1,972 @@
+---
+source: crates/coralc_hir/tests/snapshot.rs
+expression: dump(&lowered.krate)
+---
+HirCrate {
+    items: [
+        HirNode {
+            id: HirId(
+                0,
+            ),
+            span: Span {
+                file: FileId(
+                    0,
+                ),
+                start: 0,
+                end: 13,
+            },
+            kind: InnerAttribute(
+                Node {
+                    id: NodeId(
+                        2,
+                    ),
+                    span: Span {
+                        file: FileId(
+                            0,
+                        ),
+                        start: 0,
+                        end: 13,
+                    },
+                    kind: AttributeKind {
+                        inner: true,
+                        path: Node {
+                            id: NodeId(
+                                1,
+                            ),
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 3,
+                                end: 7,
+                            },
+                            kind: SimplePathKind {
+                                leading_colon: false,
+                                segments: [
+                                    Node {
+                                        id: NodeId(
+                                            0,
+                                        ),
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 3,
+                                            end: 7,
+                                        },
+                                        kind: Ident(
+                                            "tags",
+                                        ),
+                                    },
+                                ],
+                            },
+                        },
+                        input: Some(
+                            Paren(
+                                [
+                                    Token(
+                                        Token {
+                                            kind: Ident,
+                                            span: Span {
+                                                file: FileId(
+                                                    0,
+                                                ),
+                                                start: 8,
+                                                end: 11,
+                                            },
+                                        },
+                                    ),
+                                ],
+                            ),
+                        ),
+                    },
+                },
+            ),
+        },
+        HirNode {
+            id: HirId(
+                21,
+            ),
+            span: Span {
+                file: FileId(
+                    0,
+                ),
+                start: 14,
+                end: 122,
+            },
+            kind: Function(
+                HirFunction {
+                    attrs: [
+                        Node {
+                            id: NodeId(
+                                6,
+                            ),
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 14,
+                                end: 26,
+                            },
+                            kind: AttributeKind {
+                                inner: false,
+                                path: Node {
+                                    id: NodeId(
+                                        5,
+                                    ),
+                                    span: Span {
+                                        file: FileId(
+                                            0,
+                                        ),
+                                        start: 16,
+                                        end: 20,
+                                    },
+                                    kind: SimplePathKind {
+                                        leading_colon: false,
+                                        segments: [
+                                            Node {
+                                                id: NodeId(
+                                                    4,
+                                                ),
+                                                span: Span {
+                                                    file: FileId(
+                                                        0,
+                                                    ),
+                                                    start: 16,
+                                                    end: 20,
+                                                },
+                                                kind: Ident(
+                                                    "when",
+                                                ),
+                                            },
+                                        ],
+                                    },
+                                },
+                                input: Some(
+                                    Paren(
+                                        [
+                                            Token(
+                                                Token {
+                                                    kind: Ident,
+                                                    span: Span {
+                                                        file: FileId(
+                                                            0,
+                                                        ),
+                                                        start: 21,
+                                                        end: 24,
+                                                    },
+                                                },
+                                            ),
+                                        ],
+                                    ),
+                                ),
+                            },
+                        },
+                    ],
+                    visibility: None,
+                    qualifiers: FnQualifiers {
+                        is_async: false,
+                        is_const: false,
+                        extern_abi: None,
+                    },
+                    name: Node {
+                        id: NodeId(
+                            7,
+                        ),
+                        span: Span {
+                            file: FileId(
+                                0,
+                            ),
+                            start: 30,
+                            end: 34,
+                        },
+                        kind: IdentKind {
+                            name: "kept",
+                        },
+                    },
+                    generics: None,
+                    params: [
+                        Node {
+                            id: NodeId(
+                                15,
+                            ),
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 35,
+                                end: 41,
+                            },
+                            kind: Typed {
+                                pattern: Node {
+                                    id: NodeId(
+                                        10,
+                                    ),
+                                    span: Span {
+                                        file: FileId(
+                                            0,
+                                        ),
+                                        start: 35,
+                                        end: 36,
+                                    },
+                                    kind: Ident {
+                                        mutable: false,
+                                        name: Node {
+                                            id: NodeId(
+                                                9,
+                                            ),
+                                            span: Span {
+                                                file: FileId(
+                                                    0,
+                                                ),
+                                                start: 35,
+                                                end: 36,
+                                            },
+                                            kind: IdentKind {
+                                                name: "v",
+                                            },
+                                        },
+                                        subpattern: None,
+                                    },
+                                },
+                                ty: Some(
+                                    Node {
+                                        id: NodeId(
+                                            14,
+                                        ),
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 38,
+                                            end: 41,
+                                        },
+                                        kind: TypeKind {
+                                            base: Path(
+                                                Node {
+                                                    id: NodeId(
+                                                        13,
+                                                    ),
+                                                    span: Span {
+                                                        file: FileId(
+                                                            0,
+                                                        ),
+                                                        start: 38,
+                                                        end: 41,
+                                                    },
+                                                    kind: Plain {
+                                                        leading_colon: false,
+                                                        segments: [
+                                                            Node {
+                                                                id: NodeId(
+                                                                    12,
+                                                                ),
+                                                                span: Span {
+                                                                    file: FileId(
+                                                                        0,
+                                                                    ),
+                                                                    start: 38,
+                                                                    end: 41,
+                                                                },
+                                                                kind: TypeSegmentKind {
+                                                                    ident: Node {
+                                                                        id: NodeId(
+                                                                            11,
+                                                                        ),
+                                                                        span: Span {
+                                                                            file: FileId(
+                                                                                0,
+                                                                            ),
+                                                                            start: 38,
+                                                                            end: 41,
+                                                                        },
+                                                                        kind: Ident(
+                                                                            "i32",
+                                                                        ),
+                                                                    },
+                                                                    args: None,
+                                                                    parenthesized: None,
+                                                                },
+                                                            },
+                                                        ],
+                                                    },
+                                                },
+                                            ),
+                                            tag_clause: None,
+                                        },
+                                    },
+                                ),
+                            },
+                        },
+                    ],
+                    ret: Some(
+                        Node {
+                            id: NodeId(
+                                19,
+                            ),
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 46,
+                                end: 49,
+                            },
+                            kind: TypeKind {
+                                base: Path(
+                                    Node {
+                                        id: NodeId(
+                                            18,
+                                        ),
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 46,
+                                            end: 49,
+                                        },
+                                        kind: Plain {
+                                            leading_colon: false,
+                                            segments: [
+                                                Node {
+                                                    id: NodeId(
+                                                        17,
+                                                    ),
+                                                    span: Span {
+                                                        file: FileId(
+                                                            0,
+                                                        ),
+                                                        start: 46,
+                                                        end: 49,
+                                                    },
+                                                    kind: TypeSegmentKind {
+                                                        ident: Node {
+                                                            id: NodeId(
+                                                                16,
+                                                            ),
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    0,
+                                                                ),
+                                                                start: 46,
+                                                                end: 49,
+                                                            },
+                                                            kind: Ident(
+                                                                "i32",
+                                                            ),
+                                                        },
+                                                        args: None,
+                                                        parenthesized: None,
+                                                    },
+                                                },
+                                            ],
+                                        },
+                                    },
+                                ),
+                                tag_clause: None,
+                            },
+                        },
+                    ),
+                    contract: None,
+                    where_clause: None,
+                    body: Some(
+                        HirNode {
+                            id: HirId(
+                                20,
+                            ),
+                            span: Span {
+                                file: FileId(
+                                    0,
+                                ),
+                                start: 50,
+                                end: 122,
+                            },
+                            kind: HirBlockKind {
+                                statements: [
+                                    HirNode {
+                                        id: HirId(
+                                            14,
+                                        ),
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 56,
+                                            end: 83,
+                                        },
+                                        kind: Expr {
+                                            attrs: [],
+                                            expr: HirNode {
+                                                id: HirId(
+                                                    13,
+                                                ),
+                                                span: Span {
+                                                    file: FileId(
+                                                        0,
+                                                    ),
+                                                    start: 56,
+                                                    end: 83,
+                                                },
+                                                kind: Loop {
+                                                    label: None,
+                                                    body: HirNode {
+                                                        id: HirId(
+                                                            12,
+                                                        ),
+                                                        span: Span {
+                                                            file: FileId(
+                                                                0,
+                                                            ),
+                                                            start: 56,
+                                                            end: 83,
+                                                        },
+                                                        kind: HirBlockKind {
+                                                            statements: [
+                                                                HirNode {
+                                                                    id: HirId(
+                                                                        3,
+                                                                    ),
+                                                                    span: Span {
+                                                                        file: FileId(
+                                                                            0,
+                                                                        ),
+                                                                        start: 61,
+                                                                        end: 68,
+                                                                    },
+                                                                    kind: Expr {
+                                                                        attrs: [],
+                                                                        expr: HirNode {
+                                                                            id: HirId(
+                                                                                2,
+                                                                            ),
+                                                                            span: Span {
+                                                                                file: FileId(
+                                                                                    0,
+                                                                                ),
+                                                                                start: 61,
+                                                                                end: 67,
+                                                                            },
+                                                                            kind: Call {
+                                                                                callee: HirNode {
+                                                                                    id: HirId(
+                                                                                        1,
+                                                                                    ),
+                                                                                    span: Span {
+                                                                                        file: FileId(
+                                                                                            0,
+                                                                                        ),
+                                                                                        start: 61,
+                                                                                        end: 65,
+                                                                                    },
+                                                                                    kind: Path(
+                                                                                        Node {
+                                                                                            id: NodeId(
+                                                                                                22,
+                                                                                            ),
+                                                                                            span: Span {
+                                                                                                file: FileId(
+                                                                                                    0,
+                                                                                                ),
+                                                                                                start: 61,
+                                                                                                end: 65,
+                                                                                            },
+                                                                                            kind: Plain {
+                                                                                                leading_colon: false,
+                                                                                                segments: [
+                                                                                                    Node {
+                                                                                                        id: NodeId(
+                                                                                                            21,
+                                                                                                        ),
+                                                                                                        span: Span {
+                                                                                                            file: FileId(
+                                                                                                                0,
+                                                                                                            ),
+                                                                                                            start: 61,
+                                                                                                            end: 65,
+                                                                                                        },
+                                                                                                        kind: ExprSegmentKind {
+                                                                                                            ident: Node {
+                                                                                                                id: NodeId(
+                                                                                                                    20,
+                                                                                                                ),
+                                                                                                                span: Span {
+                                                                                                                    file: FileId(
+                                                                                                                        0,
+                                                                                                                    ),
+                                                                                                                    start: 61,
+                                                                                                                    end: 65,
+                                                                                                                },
+                                                                                                                kind: Ident(
+                                                                                                                    "step",
+                                                                                                                ),
+                                                                                                            },
+                                                                                                            generics: None,
+                                                                                                        },
+                                                                                                    },
+                                                                                                ],
+                                                                                            },
+                                                                                        },
+                                                                                    ),
+                                                                                },
+                                                                                args: [],
+                                                                            },
+                                                                        },
+                                                                        semi: true,
+                                                                    },
+                                                                },
+                                                                HirNode {
+                                                                    id: HirId(
+                                                                        11,
+                                                                    ),
+                                                                    span: Span {
+                                                                        file: FileId(
+                                                                            0,
+                                                                        ),
+                                                                        start: 56,
+                                                                        end: 83,
+                                                                    },
+                                                                    kind: Expr {
+                                                                        attrs: [],
+                                                                        expr: HirNode {
+                                                                            id: HirId(
+                                                                                10,
+                                                                            ),
+                                                                            span: Span {
+                                                                                file: FileId(
+                                                                                    0,
+                                                                                ),
+                                                                                start: 56,
+                                                                                end: 83,
+                                                                            },
+                                                                            kind: If {
+                                                                                condition: HirNode {
+                                                                                    id: HirId(
+                                                                                        6,
+                                                                                    ),
+                                                                                    span: Span {
+                                                                                        file: FileId(
+                                                                                            0,
+                                                                                        ),
+                                                                                        start: 77,
+                                                                                        end: 82,
+                                                                                    },
+                                                                                    kind: Unary {
+                                                                                        op: Not,
+                                                                                        operand: HirNode {
+                                                                                            id: HirId(
+                                                                                                5,
+                                                                                            ),
+                                                                                            span: Span {
+                                                                                                file: FileId(
+                                                                                                    0,
+                                                                                                ),
+                                                                                                start: 77,
+                                                                                                end: 82,
+                                                                                            },
+                                                                                            kind: Path(
+                                                                                                Node {
+                                                                                                    id: NodeId(
+                                                                                                        29,
+                                                                                                    ),
+                                                                                                    span: Span {
+                                                                                                        file: FileId(
+                                                                                                            0,
+                                                                                                        ),
+                                                                                                        start: 77,
+                                                                                                        end: 82,
+                                                                                                    },
+                                                                                                    kind: Plain {
+                                                                                                        leading_colon: false,
+                                                                                                        segments: [
+                                                                                                            Node {
+                                                                                                                id: NodeId(
+                                                                                                                    28,
+                                                                                                                ),
+                                                                                                                span: Span {
+                                                                                                                    file: FileId(
+                                                                                                                        0,
+                                                                                                                    ),
+                                                                                                                    start: 77,
+                                                                                                                    end: 82,
+                                                                                                                },
+                                                                                                                kind: ExprSegmentKind {
+                                                                                                                    ident: Node {
+                                                                                                                        id: NodeId(
+                                                                                                                            27,
+                                                                                                                        ),
+                                                                                                                        span: Span {
+                                                                                                                            file: FileId(
+                                                                                                                                0,
+                                                                                                                            ),
+                                                                                                                            start: 77,
+                                                                                                                            end: 82,
+                                                                                                                        },
+                                                                                                                        kind: Ident(
+                                                                                                                            "ready",
+                                                                                                                        ),
+                                                                                                                    },
+                                                                                                                    generics: None,
+                                                                                                                },
+                                                                                                            },
+                                                                                                        ],
+                                                                                                    },
+                                                                                                },
+                                                                                            ),
+                                                                                        },
+                                                                                    },
+                                                                                },
+                                                                                then_branch: HirNode {
+                                                                                    id: HirId(
+                                                                                        9,
+                                                                                    ),
+                                                                                    span: Span {
+                                                                                        file: FileId(
+                                                                                            0,
+                                                                                        ),
+                                                                                        start: 56,
+                                                                                        end: 83,
+                                                                                    },
+                                                                                    kind: HirBlockKind {
+                                                                                        statements: [
+                                                                                            HirNode {
+                                                                                                id: HirId(
+                                                                                                    8,
+                                                                                                ),
+                                                                                                span: Span {
+                                                                                                    file: FileId(
+                                                                                                        0,
+                                                                                                    ),
+                                                                                                    start: 56,
+                                                                                                    end: 83,
+                                                                                                },
+                                                                                                kind: Expr {
+                                                                                                    attrs: [],
+                                                                                                    expr: HirNode {
+                                                                                                        id: HirId(
+                                                                                                            7,
+                                                                                                        ),
+                                                                                                        span: Span {
+                                                                                                            file: FileId(
+                                                                                                                0,
+                                                                                                            ),
+                                                                                                            start: 56,
+                                                                                                            end: 83,
+                                                                                                        },
+                                                                                                        kind: Break {
+                                                                                                            label: None,
+                                                                                                            value: None,
+                                                                                                        },
+                                                                                                    },
+                                                                                                    semi: true,
+                                                                                                },
+                                                                                            },
+                                                                                        ],
+                                                                                        tail: None,
+                                                                                    },
+                                                                                },
+                                                                                else_branch: None,
+                                                                            },
+                                                                        },
+                                                                        semi: true,
+                                                                    },
+                                                                },
+                                                            ],
+                                                            tail: None,
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                            semi: true,
+                                        },
+                                    },
+                                    HirNode {
+                                        id: HirId(
+                                            16,
+                                        ),
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 88,
+                                            end: 99,
+                                        },
+                                        kind: Let {
+                                            pattern: Node {
+                                                id: NodeId(
+                                                    34,
+                                                ),
+                                                span: Span {
+                                                    file: FileId(
+                                                        0,
+                                                    ),
+                                                    start: 92,
+                                                    end: 93,
+                                                },
+                                                kind: Ident {
+                                                    mutable: false,
+                                                    name: Node {
+                                                        id: NodeId(
+                                                            33,
+                                                        ),
+                                                        span: Span {
+                                                            file: FileId(
+                                                                0,
+                                                            ),
+                                                            start: 92,
+                                                            end: 93,
+                                                        },
+                                                        kind: IdentKind {
+                                                            name: "a",
+                                                        },
+                                                    },
+                                                    subpattern: None,
+                                                },
+                                            },
+                                            ty: None,
+                                            init: HirLetInitializer {
+                                                op: Move,
+                                                value: HirNode {
+                                                    id: HirId(
+                                                        15,
+                                                    ),
+                                                    span: Span {
+                                                        file: FileId(
+                                                            0,
+                                                        ),
+                                                        start: 97,
+                                                        end: 98,
+                                                    },
+                                                    kind: Path(
+                                                        Node {
+                                                            id: NodeId(
+                                                                37,
+                                                            ),
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    0,
+                                                                ),
+                                                                start: 97,
+                                                                end: 98,
+                                                            },
+                                                            kind: Plain {
+                                                                leading_colon: false,
+                                                                segments: [
+                                                                    Node {
+                                                                        id: NodeId(
+                                                                            36,
+                                                                        ),
+                                                                        span: Span {
+                                                                            file: FileId(
+                                                                                0,
+                                                                            ),
+                                                                            start: 97,
+                                                                            end: 98,
+                                                                        },
+                                                                        kind: ExprSegmentKind {
+                                                                            ident: Node {
+                                                                                id: NodeId(
+                                                                                    35,
+                                                                                ),
+                                                                                span: Span {
+                                                                                    file: FileId(
+                                                                                        0,
+                                                                                    ),
+                                                                                    start: 97,
+                                                                                    end: 98,
+                                                                                },
+                                                                                kind: Ident(
+                                                                                    "v",
+                                                                                ),
+                                                                            },
+                                                                            generics: None,
+                                                                        },
+                                                                    },
+                                                                ],
+                                                            },
+                                                        },
+                                                    ),
+                                                },
+                                            },
+                                        },
+                                    },
+                                    HirNode {
+                                        id: HirId(
+                                            18,
+                                        ),
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 104,
+                                            end: 114,
+                                        },
+                                        kind: Let {
+                                            pattern: Node {
+                                                id: NodeId(
+                                                    42,
+                                                ),
+                                                span: Span {
+                                                    file: FileId(
+                                                        0,
+                                                    ),
+                                                    start: 108,
+                                                    end: 109,
+                                                },
+                                                kind: Ident {
+                                                    mutable: false,
+                                                    name: Node {
+                                                        id: NodeId(
+                                                            41,
+                                                        ),
+                                                        span: Span {
+                                                            file: FileId(
+                                                                0,
+                                                            ),
+                                                            start: 108,
+                                                            end: 109,
+                                                        },
+                                                        kind: IdentKind {
+                                                            name: "b",
+                                                        },
+                                                    },
+                                                    subpattern: None,
+                                                },
+                                            },
+                                            ty: None,
+                                            init: HirLetInitializer {
+                                                op: Copy,
+                                                value: HirNode {
+                                                    id: HirId(
+                                                        17,
+                                                    ),
+                                                    span: Span {
+                                                        file: FileId(
+                                                            0,
+                                                        ),
+                                                        start: 112,
+                                                        end: 113,
+                                                    },
+                                                    kind: Path(
+                                                        Node {
+                                                            id: NodeId(
+                                                                45,
+                                                            ),
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    0,
+                                                                ),
+                                                                start: 112,
+                                                                end: 113,
+                                                            },
+                                                            kind: Plain {
+                                                                leading_colon: false,
+                                                                segments: [
+                                                                    Node {
+                                                                        id: NodeId(
+                                                                            44,
+                                                                        ),
+                                                                        span: Span {
+                                                                            file: FileId(
+                                                                                0,
+                                                                            ),
+                                                                            start: 112,
+                                                                            end: 113,
+                                                                        },
+                                                                        kind: ExprSegmentKind {
+                                                                            ident: Node {
+                                                                                id: NodeId(
+                                                                                    43,
+                                                                                ),
+                                                                                span: Span {
+                                                                                    file: FileId(
+                                                                                        0,
+                                                                                    ),
+                                                                                    start: 112,
+                                                                                    end: 113,
+                                                                                },
+                                                                                kind: Ident(
+                                                                                    "a",
+                                                                                ),
+                                                                            },
+                                                                            generics: None,
+                                                                        },
+                                                                    },
+                                                                ],
+                                                            },
+                                                        },
+                                                    ),
+                                                },
+                                            },
+                                        },
+                                    },
+                                ],
+                                tail: Some(
+                                    HirNode {
+                                        id: HirId(
+                                            19,
+                                        ),
+                                        span: Span {
+                                            file: FileId(
+                                                0,
+                                            ),
+                                            start: 119,
+                                            end: 120,
+                                        },
+                                        kind: Path(
+                                            Node {
+                                                id: NodeId(
+                                                    50,
+                                                ),
+                                                span: Span {
+                                                    file: FileId(
+                                                        0,
+                                                    ),
+                                                    start: 119,
+                                                    end: 120,
+                                                },
+                                                kind: Plain {
+                                                    leading_colon: false,
+                                                    segments: [
+                                                        Node {
+                                                            id: NodeId(
+                                                                49,
+                                                            ),
+                                                            span: Span {
+                                                                file: FileId(
+                                                                    0,
+                                                                ),
+                                                                start: 119,
+                                                                end: 120,
+                                                            },
+                                                            kind: ExprSegmentKind {
+                                                                ident: Node {
+                                                                    id: NodeId(
+                                                                        48,
+                                                                    ),
+                                                                    span: Span {
+                                                                        file: FileId(
+                                                                            0,
+                                                                        ),
+                                                                        start: 119,
+                                                                        end: 120,
+                                                                    },
+                                                                    kind: Ident(
+                                                                        "b",
+                                                                    ),
+                                                                },
+                                                                generics: None,
+                                                            },
+                                                        },
+                                                    ],
+                                                },
+                                            },
+                                        ),
+                                    },
+                                ),
+                            },
+                        },
+                    ),
+                },
+            ),
+        },
+    ],
+}

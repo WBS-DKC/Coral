@@ -1,0 +1,15 @@
+---
+source: crates/coralc_borrowck/tests/pipeline.rs
+expression: "sections.join(\"\\n\\n\")"
+---
+## use-after-move
+5:5 E-TY-020 ty.use_after_move name=a | 4:14 ty.use_after_move_origin name=a
+
+## borrow-conflict
+5:5 E-TY-020 ty.borrow_conflict access=mutable borrow loan=shared name=v | 4:13 ty.borrow_conflict_loan loan=shared
+
+## returned-local
+4:5 E-TY-009 ty.return_local_ref name=y
+
+## signature
+2:4 E-TY-009 ty.ref_return_region lifetime=a

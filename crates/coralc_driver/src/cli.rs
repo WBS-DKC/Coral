@@ -1,0 +1,194 @@
+//! Command-line surface of `coralc`.
+
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
+
+/// Output selected by `--emit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Emit {
+    /// Dump the token stream (debug format, not stable).
+    Tokens,
+    /// Dump the abstract syntax tree (debug format, not stable).
+    Ast,
+    /// Dump the lowered HIR (debug format, not stable).
+    Hir,
+    /// Dump the verified MIR (debug format, not stable).
+    Mir,
+    /// Dump the compile-time tag report (debug format, not stable).
+    TagState,
+    /// Write an object file for the selected target.
+    Obj,
+    /// Write an object file and link it into a host executable.
+    Exe,
+    /// Compile with the Cranelift JIT and run the program in this process.
+    Run,
+    /// Emit the Workflow plan as JSON.
+    Workflow,
+}
+
+/// Diagnostic output format selected by `--error-format`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ErrorFormat {
+    /// Human-readable diagnostics on stderr.
+    #[default]
+    Human,
+    /// Language-neutral NDJSON diagnostics on stdout.
+    Json,
+}
+
+/// Code generator selected by `--backend`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum BackendChoice {
+    /// Cranelift AOT backend (the default).
+    #[default]
+    Cranelift,
+    /// LLVM AOT backend; needs a `coralc` built with the `llvm` feature.
+    Llvm,
+}
+
+/// JIT tier selected by `--jit-tier` for `--emit=run`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum JitTierChoice {
+    /// JIT-0: minimal optimization, fastest load; the semantic baseline.
+    #[default]
+    #[value(name = "0")]
+    Jit0,
+    /// JIT-1: optimized compilation of the same MonoMIR.
+    #[value(name = "1")]
+    Jit1,
+    /// Tiered: run instrumented JIT-0 and promote hot functions to JIT-1.
+    #[value(name = "auto")]
+    Auto,
+}
+
+/// Parsed command line.
+#[derive(Clone, Debug, Parser)]
+#[command(
+    name = "coralc",
+    version,
+    about = "Coral compiler",
+    disable_help_subcommand = true
+)]
+pub(crate) struct Cli {
+    /// Source file to process.
+    #[arg(value_name = "FILE")]
+    pub(crate) input: PathBuf,
+    /// Emit a debug or planning artifact.
+    #[arg(long, value_enum)]
+    pub(crate) emit: Option<Emit>,
+    /// Run front-end checks without emitting code.
+    #[arg(long)]
+    pub(crate) check: bool,
+    /// Diagnostic output format.
+    #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
+    pub(crate) error_format: ErrorFormat,
+    /// Render diagnostics with this locale (for example `zh-CN`).
+    #[arg(long, value_name = "LOCALE")]
+    pub(crate) locale: Option<String>,
+    /// Record a target triple for planning.
+    #[arg(long, value_name = "TRIPLE")]
+    pub(crate) target: Option<String>,
+    /// Code generator used by `--emit=obj` and `--emit=exe`.
+    #[arg(long, value_enum, default_value_t = BackendChoice::Cranelift)]
+    pub(crate) backend: BackendChoice,
+    /// JIT optimization tier used by `--emit=run`.
+    #[arg(long, value_enum, default_value_t = JitTierChoice::Jit0)]
+    pub(crate) jit_tier: JitTierChoice,
+    /// Promote tier-0 functions to tier-1 after this many calls
+    /// (`--jit-tier=auto`).
+    #[arg(long, value_name = "COUNT")]
+    pub(crate) jit_hot_threshold: Option<u64>,
+    /// Hot-reload the running program when the source file changes
+    /// (`--emit=run`; needs a fixed tier).
+    #[arg(long)]
+    pub(crate) watch: bool,
+    /// Reject `#[jit]`/`#[hot_reload]` items and keep the product JIT-free.
+    #[arg(long)]
+    pub(crate) aot_only: bool,
+    /// Persist fixed-tier JIT images under this directory and reuse them on
+    /// later runs with identical inputs.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) jit_cache_dir: Option<PathBuf>,
+    /// Link an additional precompiled object into the executable, e.g. one
+    /// emitted by another Coral backend (repeatable).
+    #[arg(long = "link-object", value_name = "PATH")]
+    pub(crate) link_objects: Vec<PathBuf>,
+    /// Write the emitted object to this path instead of the default.
+    #[arg(short, long, value_name = "PATH")]
+    pub(crate) output: Option<PathBuf>,
+}
+
+/// Rejects flag combinations that cannot share stdout or contradict each
+/// other.
+pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
+    if cli.emit.is_some() && cli.check {
+        return Err("`--check` cannot be combined with `--emit`".to_owned());
+    }
+    if cli.output.is_some() && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe)) {
+        return Err("`--output` requires `--emit=obj` or `--emit=exe`".to_owned());
+    }
+    let writes_stdout = matches!(
+        cli.emit,
+        Some(
+            Emit::Tokens
+                | Emit::Ast
+                | Emit::Hir
+                | Emit::Mir
+                | Emit::TagState
+                | Emit::Workflow
+                | Emit::Run
+        )
+    );
+    if writes_stdout && cli.error_format == ErrorFormat::Json {
+        return Err(
+            "`--emit` cannot be combined with `--error-format=json`; both write stdout".to_owned(),
+        );
+    }
+    if cli.emit == Some(Emit::Run) && cli.backend != BackendChoice::Cranelift {
+        return Err(
+            "`--emit=run` executes through the Cranelift JIT; the selected backend has no JIT path"
+                .to_owned(),
+        );
+    }
+    if cli.emit == Some(Emit::Run) && cli.aot_only {
+        return Err("`--aot-only` cannot be combined with `--emit=run`".to_owned());
+    }
+    if cli.jit_hot_threshold.is_some() && cli.emit != Some(Emit::Run) {
+        return Err("`--jit-hot-threshold` requires `--emit=run`".to_owned());
+    }
+    if cli.jit_hot_threshold.is_some() && cli.jit_tier != JitTierChoice::Auto {
+        return Err("`--jit-hot-threshold` requires `--jit-tier=auto`".to_owned());
+    }
+    if cli.watch && cli.emit != Some(Emit::Run) {
+        return Err("`--watch` requires `--emit=run`".to_owned());
+    }
+    if cli.watch && cli.jit_tier == JitTierChoice::Auto {
+        return Err(
+            "`--watch` cannot be combined with `--jit-tier=auto`; whole-program promotion would overwrite reloaded code"
+                .to_owned(),
+        );
+    }
+    if cli.jit_cache_dir.is_some() && cli.emit != Some(Emit::Run) {
+        return Err("`--jit-cache-dir` requires `--emit=run`".to_owned());
+    }
+    if cli.jit_cache_dir.is_some() && cli.watch {
+        return Err(
+            "`--jit-cache-dir` cannot be combined with `--watch`; reloaded versions bypass the cache"
+                .to_owned(),
+        );
+    }
+    if cli.jit_cache_dir.is_some() && cli.jit_tier == JitTierChoice::Auto {
+        return Err(
+            "`--jit-cache-dir` cannot be combined with `--jit-tier=auto`; instrumented tier-0 images are session-specific"
+                .to_owned(),
+        );
+    }
+    if cli.backend != BackendChoice::Cranelift && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe)) {
+        return Err("`--backend` requires `--emit=obj` or `--emit=exe`".to_owned());
+    }
+    if !cli.link_objects.is_empty() && cli.emit != Some(Emit::Exe) {
+        return Err("`--link-object` requires `--emit=exe`".to_owned());
+    }
+    Ok(())
+}

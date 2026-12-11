@@ -1,0 +1,7 @@
+fn main() {
+    let mut v = vec![1, 2, 3];
+    v.sort();
+    v#sorted;
+    v.swap(0, 2);
+    v#sorted;
+}

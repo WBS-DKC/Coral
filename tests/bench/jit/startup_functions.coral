@@ -1,0 +1,86 @@
+// Startup probe with sixteen program functions: amplifies the compile-cost
+// difference between JIT-0 and JIT-1 tiers.
+fn f0(x: i64) -> i64 {
+    x + 1
+}
+
+fn f1(x: i64) -> i64 {
+    x + 2
+}
+
+fn f2(x: i64) -> i64 {
+    x + 3
+}
+
+fn f3(x: i64) -> i64 {
+    x + 4
+}
+
+fn f4(x: i64) -> i64 {
+    x + 5
+}
+
+fn f5(x: i64) -> i64 {
+    x + 6
+}
+
+fn f6(x: i64) -> i64 {
+    x + 7
+}
+
+fn f7(x: i64) -> i64 {
+    x + 8
+}
+
+fn f8(x: i64) -> i64 {
+    x + 9
+}
+
+fn f9(x: i64) -> i64 {
+    x + 10
+}
+
+fn f10(x: i64) -> i64 {
+    x + 11
+}
+
+fn f11(x: i64) -> i64 {
+    x + 12
+}
+
+fn f12(x: i64) -> i64 {
+    x + 13
+}
+
+fn f13(x: i64) -> i64 {
+    x + 14
+}
+
+fn f14(x: i64) -> i64 {
+    x + 15
+}
+
+fn f15(x: i64) -> i64 {
+    x + 16
+}
+
+fn main() -> i32 {
+    let mut value: i64 = 0;
+    value = f0(value);
+    value = f1(value);
+    value = f2(value);
+    value = f3(value);
+    value = f4(value);
+    value = f5(value);
+    value = f6(value);
+    value = f7(value);
+    value = f8(value);
+    value = f9(value);
+    value = f10(value);
+    value = f11(value);
+    value = f12(value);
+    value = f13(value);
+    value = f14(value);
+    value = f15(value);
+    (value % 90) as i32
+}

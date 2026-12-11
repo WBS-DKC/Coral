@@ -1,0 +1,15 @@
+use std::math::Complex;
+
+fn unit_imag() -> Complex<f64> {
+    2j                    // 实部 0；上下文确定组件为 f64
+}
+
+fn main() {
+    let z = 1.5 - 2.5j;   // Complex<f64>：复数字面量
+    let u = unit_imag();
+    let w = z * z;        // 同格式乘法 → -4.0 - 7.5j
+    let s = z + u;        // 同格式加法 → 1.5 - 0.5j
+    let p = 2.0f64 ** 3.0; // 8.0；** 右结合
+    println!("{}", p);
+    let _ = (w, s);
+}

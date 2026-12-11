@@ -1,0 +1,14 @@
+use std::tensor::Tensor;
+
+fn softmax<const N: usize>(x: &Tensor<f32, [N]>) -> Tensor<f32, [N]> {
+    let m = x.max();
+    let e = (x - m).exp();
+    e / e.sum()
+}
+
+fn attention<const B: usize>(
+    q: &Tensor<f32, [B, 64, 128]>,
+    k: &Tensor<f32, [B, 128, 64]>,
+) -> Tensor<f32, [B, 64, 64]> {
+    q @ k                       // 批量 matmul：批维对齐，K 匹配
+}

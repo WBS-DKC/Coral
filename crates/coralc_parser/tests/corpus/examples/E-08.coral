@@ -1,0 +1,23 @@
+use core::float::{Float, f8e4m3, f4e2m1, BlockFloat};
+
+type MxBlock = BlockFloat<f4e2m1, 32>;   // 每 32 个元素共享一个 E8M0 缩放因子
+
+fn quantize(w: &[f32]) -> Vec<Float<f8e4m3>> {
+    w.iter().map(|x| *x as Float<f8e4m3>).collect()
+}
+
+#[require_native]
+fn add_fp8(a: Float<f8e4m3>, b: Float<f8e4m3>) -> Float<f8e4m3> {
+    a + b
+}
+
+#[when(target_has_fp8)]
+fn fp8_assert() {
+    assert core::float::is_native::<f8e4m3>();
+}
+
+fn main() {
+    let w = [0.5f32, 1.0, -1.5];
+    let q = quantize(&w);
+    println!("{}", q.len());
+}

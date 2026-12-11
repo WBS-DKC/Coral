@@ -1,0 +1,4 @@
+#[device]
+fn bad_alloc(n: usize) -> Vec<f32> {
+    vec![0.0; n]
+}

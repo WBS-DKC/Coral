@@ -1,0 +1,34 @@
+[package]
+name = "coralc_codegen_cranelift"
+description = "Cranelift AOT backend for Coral."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+coralc_ast = { path = "../coralc_ast" }
+coralc_codegen = { path = "../coralc_codegen" }
+coralc_mir = { path = "../coralc_mir" }
+coralc_mono = { path = "../coralc_mono" }
+coralc_typeck = { path = "../coralc_typeck" }
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-jit.workspace = true
+cranelift-module.workspace = true
+cranelift-native.workspace = true
+cranelift-object.workspace = true
+target-lexicon.workspace = true
+
+[dev-dependencies]
+coralc_diag = { path = "../coralc_diag" }
+coralc_hir = { path = "../coralc_hir" }
+coralc_lexer = { path = "../coralc_lexer" }
+coralc_parser = { path = "../coralc_parser" }
+coralc_span = { path = "../coralc_span" }
+coralrt_jit = { workspace = true }
+insta.workspace = true
+object.workspace = true
+
+[lints]
+workspace = true

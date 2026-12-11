@@ -1,0 +1,20 @@
+tag aligned;   // 用户自定义保证原子：稳定（写入不失效）、非传染（深拷贝不保留）
+
+fn copy_sorted(v: Vec<i32> with sorted) {
+    let w = v;             // 深拷贝：ascending/descending 为 fragile infectious → 保留
+    w#sorted;              // 通过
+    let moved <- v;        // 移动：全部状态转移
+    moved#sorted;          // 通过
+}
+
+fn copy_aligned(buf: Vec<u8> with aligned) {
+    let dup = buf;         // 深拷贝：aligned 非传染 → dup.aligned = ?
+    // dup#aligned;        // E-TAG-008：标签不确定
+    let moved <- buf;      // 移动：全部状态转移
+    moved#aligned;         // 通过
+}
+
+fn main() {
+    copy_sorted(vec![1, 2, 3]);   // 常量元素 → sorted +
+    println!("tag copy ok");
+}

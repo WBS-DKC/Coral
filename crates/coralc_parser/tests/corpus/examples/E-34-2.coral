@@ -1,0 +1,8 @@
+fn run() -> Result<(), String> {
+    Err(String::from("device lost"))
+}
+
+fn main() -> Result<(), String> {
+    run()?;          // 错误时向 stderr 打印 Debug 表示并退出码 1
+    Ok(())
+}

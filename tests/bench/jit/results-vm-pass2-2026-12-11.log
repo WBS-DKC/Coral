@@ -1,0 +1,58 @@
+==> building coralc (release)
+    Finished `release` profile [optimized] target(s) in 0.15s
+
+**环境**：Linux 7.0.0-48-generic x86_64，8 vCPU；GNU time /usr/bin/time；
+startup runs = 21（含 1 次预热丢弃），run runs = 9（含 1 次预热丢弃）。
+
+### 表 A 冷启动（每次全新进程，无 JIT 缓存）
+
+| 程序 | 策略 | 中位 (ms) | 最小 (ms) | 最大 (ms) | 峰值 RSS (MiB) |
+| --- | --- | --- | --- | --- | --- |
+| startup_trivial | 前端 --check（无代码生成） | 47 | 33 | 86 | 8 |
+| startup_trivial | JIT-0 | 47 | 34 | 66 | 11 |
+| startup_trivial | JIT-1 | 49 | 35 | 102 | 11 |
+| startup_trivial | auto（默认阈值 1000） | 48 | 37 | 63 | 11 |
+| startup_functions | 前端 --check（无代码生成） | 46 | 33 | 70 | 9 |
+| startup_functions | JIT-0 | 52 | 41 | 103 | 12 |
+| startup_functions | JIT-1 | 49 | 43 | 74 | 12 |
+| startup_functions | auto（默认阈值 1000） | 53 | 39 | 65 | 12 |
+
+### 表 B 预热 JIT 缓存后的启动（固定层级；第二次及以后的进程）
+
+| 程序 | 策略 | 中位 (ms) | 最小 (ms) | 最大 (ms) | 峰值 RSS (MiB) |
+| --- | --- | --- | --- | --- | --- |
+| startup_functions | JIT-0 缓存命中 | 47 | 40 | 106 | 9 |
+| startup_functions | JIT-1 缓存命中 | 49 | 33 | 59 | 9 |
+
+### 表 C 运行时间（完整负载；峰值 RSS 为编译+运行全过程）
+
+| 程序 | 策略 | 中位 (ms) | 最小 (ms) | 最大 (ms) | 峰值 RSS (MiB) |
+| --- | --- | --- | --- | --- | --- |
+| loop_sum_full | JIT-0 | 705 | 657 | 844 | 11 |
+| loop_sum_full | JIT-1 | 660 | 635 | 736 | 12 |
+| loop_sum_full | auto（默认阈值 1000） | 725 | 658 | 985 | 12 |
+| float_mix_full | JIT-0 | 291 | 276 | 331 | 12 |
+| float_mix_full | JIT-1 | 288 | 275 | 339 | 12 |
+| float_mix_full | auto（默认阈值 1000） | 314 | 277 | 338 | 12 |
+| hot_calls_full | JIT-0 | 488 | 446 | 654 | 11 |
+| hot_calls_full | JIT-1 | 458 | 455 | 469 | 12 |
+| hot_calls_full | auto（阈值 1） | 515 | 465 | 601 | 12 |
+| hot_calls_full | auto（阈值 1000） | 513 | 482 | 845 | 12 |
+| hot_calls_full | auto（阈值 10000000） | 1677 | 1600 | 2112 | 12 |
+| hot_calls_full | auto（阈值 4000000000，不提升） | 4024 | 3740 | 4695 | 12 |
+
+### 表 D 启动/编译基线（同形状、可忽略负载；用于从表 C 减去）
+
+| 程序 | 策略 | 中位 (ms) | 最小 (ms) | 最大 (ms) | 峰值 RSS (MiB) |
+| --- | --- | --- | --- | --- | --- |
+| loop_sum_small | JIT-0 | 41 | 40 | 50 | 11 |
+| loop_sum_small | JIT-1 | 42 | 38 | 53 | 12 |
+| float_mix_small | JIT-0 | 44 | 31 | 62 | 11 |
+| float_mix_small | JIT-1 | 43 | 37 | 71 | 12 |
+| hot_calls_small | JIT-0 | 42 | 35 | 48 | 11 |
+| hot_calls_small | JIT-1 | 51 | 40 | 73 | 12 |
+| loop_sum_small | auto（默认阈值 1000） | 53 | 42 | 139 | 11 |
+| float_mix_small | auto（默认阈值 1000） | 49 | 36 | 75 | 12 |
+| hot_calls_small | auto（阈值 4000000000） | 47 | 37 | 53 | 11 |
+| hot_calls_small | auto（阈值 1） | 46 | 38 | 60 | 12 |
+BENCH_EXIT=0

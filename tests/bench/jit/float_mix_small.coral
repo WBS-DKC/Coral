@@ -1,0 +1,15 @@
+// Startup/compile baseline of `float_mix_full` (same shape, negligible work).
+fn mix(limit: u64) -> f64 {
+    let mut acc: f64 = 0.0;
+    for index in 0..limit {
+        let value = (index as f64) * 0.5;
+        acc = acc + value / (value + 1.0);
+    }
+    acc
+}
+
+fn main() -> i32 {
+    let total = mix(1000);
+    println!("float_mix done");
+    ((total as i64) % 90) as i32
+}

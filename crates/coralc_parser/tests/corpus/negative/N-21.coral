@@ -1,0 +1,2 @@
+#[repr(C)]
+enum Msg { Ping, Data(u32) }

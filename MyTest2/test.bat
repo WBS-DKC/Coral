@@ -1,0 +1,1 @@
+coralc.exe --check test.coral

@@ -1,0 +1,6 @@
+tag aligned;
+fn main() {
+    let buf: Vec<u8> with aligned = Vec::new();
+    let dup = buf;
+    dup#aligned;
+}

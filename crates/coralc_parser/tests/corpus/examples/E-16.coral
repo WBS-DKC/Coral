@@ -1,0 +1,6 @@
+const TILE: usize = 16;
+
+fn check_tile() {
+    assert TILE % 2 == 0;     // 编译期可求值 → 通过
+    // assert TILE % 3 == 0;  // E-TAG-014：编译期断言不成立
+}

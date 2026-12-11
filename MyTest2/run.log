@@ -1,0 +1,5 @@
+test.coral:5:2: W-TAG-001: `trust` recorded: `t` for `checked` is a programmer claim the compiler cannot verify
+  --> test.coral:5:2
+  |
+5 | 	trust t: checked;
+  |  ^^^^^^^^^^^^^^^^^

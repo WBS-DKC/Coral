@@ -1,0 +1,29 @@
+fn add(left: i32, right: i32) -> i32 {
+    left + right
+}
+
+fn is_positive(value: i32) -> bool {
+    value > 0
+}
+
+fn scaled(value: f64) -> f64 {
+    value * 2.0
+}
+
+fn shifted(value: u32, by: u32) -> u32 {
+    value << by
+}
+
+fn main() {
+    let sum = add(2, 3);
+    let flag = is_positive(sum);
+    let ratio = scaled(1.5);
+    let mask = shifted(1u32, 4u32);
+    if flag && sum > 4 {
+        let extra = add(sum, mask as i32);
+        let small = ratio < extra as f64;
+        if small {
+            let _ = is_positive(extra);
+        }
+    }
+}

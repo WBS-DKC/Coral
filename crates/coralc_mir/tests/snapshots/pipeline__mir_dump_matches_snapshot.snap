@@ -1,0 +1,205 @@
+---
+source: crates/coralc_mir/tests/pipeline.rs
+expression: "coralc_mir::dump(&bodies, &def_names)"
+---
+fn forward -> i32
+  locals:
+    _0: i32 mut return
+    _1: Point p param
+    _2: i32 mut temp
+    _3: bool mut temp
+  bb0:
+    storage_live(_1)
+    _2 = binary Add(copy _1.x, copy _1.y)
+    _0 = use copy _2
+    _3 = drop_flag #0
+    switchInt copy _3 -> [0: bb2 otherwise: bb1]
+  bb1:
+    drop _1 -> bb2
+  bb2:
+    set_drop_flag 0 = false
+    storage_dead(_1)
+    return
+
+fn clamp01 -> f32
+  locals:
+    _0: f32 mut return
+    _1: f32 x param
+    _2: f32 mut temp
+    _3: bool mut temp
+    _4: f32 mut temp
+    _5: bool mut temp
+  bb0:
+    _3 = binary Lt(copy _1, const 0.0)
+    switchInt copy _3 -> [0: bb2 otherwise: bb1]
+  bb1:
+    _2 = use const 0.0
+    goto bb3
+  bb2:
+    _5 = binary Gt(copy _1, const 1.0)
+    switchInt copy _5 -> [0: bb5 otherwise: bb4]
+  bb3:
+    _0 = use copy _2
+    return
+  bb4:
+    _4 = use const 1.0
+    goto bb6
+  bb5:
+    _4 = use copy _1
+    goto bb6
+  bb6:
+    _2 = use copy _4
+    goto bb3
+
+fn adjust -> i32
+  locals:
+    _0: i32 mut return
+    _1: bool flag param
+    _2: i32 total mut local
+    _3: i32 i mut local
+    _4: bool mut temp
+    _5: i32 mut temp
+    _6: i32 mut temp
+    _7: i32 mut temp
+  bb0:
+    storage_live(_2)
+    _2 = use const 0i32
+    storage_live(_3)
+    _3 = use const 0i32
+    goto bb1
+  bb1:
+    _4 = binary Lt(copy _3, const 4)
+    switchInt copy _4 -> [0: bb3 otherwise: bb2]
+  bb2:
+    _5 = binary Add(copy _2, copy _3)
+    _2 = use copy _5
+    _6 = binary Add(copy _3, const 1)
+    _3 = use copy _6
+    goto bb1
+  bb3:
+    switchInt copy _1 -> [0: bb5 otherwise: bb4]
+  bb4:
+    _7 = binary Pow(copy _2, const 2)
+    _2 = use copy _7
+    goto bb6
+  bb5:
+    goto bb6
+  bb6:
+    _0 = use copy _2
+    return
+
+fn main -> ()
+  locals:
+    _0: () mut return
+    _1: Point p local
+    _2: Point mut temp
+    _3: Point q local
+    _4: i32 sum local
+    _5: i32 mut temp
+    _6: Frame f1 local
+    _7: () mut temp
+    _8: Frame mut temp
+    _9: Frame f2 local
+    _10: Frame mut temp
+    _11: Frame f3 local
+    _12: Vec<u8> px local
+    _13: u8 first local
+    _14: [i32; _] arr local
+    _15: [i32; _] mut temp
+    _16: i32 second local
+    _17: [u8; _] zeros local
+    _18: [u8; _] mut temp
+    _19: i64 wide local
+    _20: i64 mut temp
+    _21: bool mut temp
+    _22: bool mut temp
+    _23: bool mut temp
+    _24: bool mut temp
+    _25: bool mut temp
+    _26: bool mut temp
+  bb0:
+    storage_live(_1)
+    _2 = aggregate struct Point [const 1, const 2]
+    _1 = use move _2
+    set_drop_flag 0 = true
+    storage_live(_3)
+    _3 = use copy _1
+    set_drop_flag 1 = true
+    storage_live(_4)
+    call fn forward(copy _3) -> _5 bb1
+  bb1:
+    _4 = use copy _5
+    storage_live(_6)
+    nop
+    _8 = aggregate struct Frame [copy _7, const 0]
+    _6 = use move _8
+    set_drop_flag 2 = true
+    storage_live(_9)
+    call intrinsic Clone::clone(copy _6) -> _10 bb2
+  bb2:
+    _9 = use move _10
+    set_drop_flag 3 = true
+    storage_live(_11)
+    _11 = move _9
+    set_drop_flag 3 = false
+    set_drop_flag 4 = true
+    storage_live(_12)
+    _12 = move _11.pixels
+    set_drop_flag 4 = false
+    set_drop_flag 5 = true
+    storage_live(_13)
+    _13 = use copy _12[const 0]
+    storage_live(_14)
+    _15 = aggregate array [const 1i32, const 2, const 3]
+    _14 = use copy _15
+    storage_live(_16)
+    _16 = use copy _14[const 1]
+    storage_live(_17)
+    _18 = repeat const 0u8 x 4
+    _17 = use copy _18
+    storage_live(_19)
+    _20 = cast copy _4 as i64
+    _19 = use copy _20
+    _21 = drop_flag #5
+    switchInt copy _21 -> [0: bb4 otherwise: bb3]
+  bb3:
+    drop _12 -> bb4
+  bb4:
+    set_drop_flag 5 = false
+    storage_dead(_12)
+    _22 = drop_flag #4
+    switchInt copy _22 -> [0: bb6 otherwise: bb5]
+  bb5:
+    drop _11 -> bb6
+  bb6:
+    set_drop_flag 4 = false
+    storage_dead(_11)
+    _23 = drop_flag #3
+    switchInt copy _23 -> [0: bb8 otherwise: bb7]
+  bb7:
+    drop _9 -> bb8
+  bb8:
+    set_drop_flag 3 = false
+    storage_dead(_9)
+    _24 = drop_flag #2
+    switchInt copy _24 -> [0: bb10 otherwise: bb9]
+  bb9:
+    drop _6 -> bb10
+  bb10:
+    set_drop_flag 2 = false
+    storage_dead(_6)
+    _25 = drop_flag #1
+    switchInt copy _25 -> [0: bb12 otherwise: bb11]
+  bb11:
+    drop _3 -> bb12
+  bb12:
+    set_drop_flag 1 = false
+    storage_dead(_3)
+    _26 = drop_flag #0
+    switchInt copy _26 -> [0: bb14 otherwise: bb13]
+  bb13:
+    drop _1 -> bb14
+  bb14:
+    set_drop_flag 0 = false
+    storage_dead(_1)
+    return

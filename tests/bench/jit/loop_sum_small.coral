@@ -1,0 +1,15 @@
+// Startup/compile baseline of `loop_sum_full`: identical program shape with a
+// negligible workload, so full minus small isolates the run time.
+fn sum_squares(limit: u64) -> u64 {
+    let mut acc: u64 = 0;
+    for index in 0..limit {
+        acc = acc + (index * index) % 3;
+    }
+    acc
+}
+
+fn main() -> i32 {
+    let total = sum_squares(1000);
+    println!("loop_sum done");
+    (total % 200) as i32
+}

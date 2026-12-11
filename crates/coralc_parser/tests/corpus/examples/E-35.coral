@@ -1,0 +1,14 @@
+macro sum_squares {
+    ($($x:expr),*) => {
+        let mut total = 0i64;
+        $( total += ($x) * ($x); )*
+        total
+    };
+}
+
+fn main() {
+    let total = 100i64;                 // 调用点同名局部变量
+    let result = sum_squares!(1, 2, 3); // 1 + 4 + 9
+    let empty = sum_squares!();         // 零次重复 → 0
+    println!("{} {} {}", result, total, empty);
+}

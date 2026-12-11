@@ -1,0 +1,17 @@
+fn parallel_sum(xs: &[f64]) -> f64 {
+    let (left, right) = xs.split_at(xs.len() / 2);
+    let (a, b) = std::thread::scope(|s| {
+        let h1 = s.spawn(|| sum_slice(left));
+        let h2 = s.spawn(|| sum_slice(right));
+        (h1.join().unwrap(), h2.join().unwrap())
+    });
+    a + b
+}
+
+fn sum_slice(xs: &[f64]) -> f64 {
+    xs.iter().fold(0.0, |acc, x| acc + *x)
+}
+
+fn main() {
+    println!("{}", parallel_sum(&[1.0f64, 2.0, 3.0, 4.0]));
+}

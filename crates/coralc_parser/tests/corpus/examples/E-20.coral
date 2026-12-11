@@ -1,0 +1,18 @@
+use std::gpu;
+
+async fn vec_add_async(n: usize) -> Result<Vec<f32>, gpu::Error> {
+    let stream = gpu::default_stream();
+    let a = gpu::upload(&vec![1.0f32; n])?;
+    let b = gpu::upload(&vec![2.0f32; n])?;
+    let mut out = gpu::alloc::<f32>(n)?;
+
+    let job = launch vec_add[grid: (n / 256 + 1, 1, 1), block: (256, 1, 1)](&stream, &a, &b, &mut out);
+    job.await?;              // 挂起点；借用延伸至 await 完成
+    out.to_host()
+}
+
+fn pinned_upload(len: usize) -> Result<(), gpu::Error> {
+    let staging = gpu::pinned_alloc::<u8>(len)?;   // 页锁定主机内存
+    let _device = gpu::upload(&staging)?;          // 直接作为传输源
+    Ok(())
+}

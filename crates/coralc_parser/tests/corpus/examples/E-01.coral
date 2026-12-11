@@ -1,0 +1,15 @@
+#[derive(Clone)]
+struct Frame {
+    pixels: Vec<u8>,
+    timestamp: u64,
+}
+
+fn main() {
+    let f1 = Frame { pixels: vec![0u8; 4], timestamp: 0 }; // 临时值接管
+    let f2 = f1;              // 深拷贝（Clone）：整帧复制，f1 仍可用
+    let f3 <- f2;             // 移动：零拷贝转交，f2 此后失效
+    // println!("{}", f2.timestamp);   // 借用检查错误：f2 已被移动
+
+    let px <- f3.pixels;      // 部分移动：f3.pixels 被移出
+    println!("{} {}", f1.timestamp, px.len());
+}

@@ -1,0 +1,453 @@
+{
+  "schema": "coral-diagnostics-1",
+  "locale": "en-US",
+  "messages": {
+    "cfg.invalid_expression": {
+      "text": "invalid configuration tag expression"
+    },
+    "cfg.invalid_file_tags": {
+      "text": "invalid `#![tags(...)]`: expected a comma-separated list of tag names"
+    },
+    "cfg.invalid_when": {
+      "text": "`#[when]` requires a parenthesized configuration tag expression"
+    },
+    "aot.jit_attribute_forbidden": {
+      "text": "`#[{attribute}]` is not allowed in an AOT-only build (item `{item}`); remove the attribute or drop `--aot-only`"
+    },
+    "target.cross_link_unsupported": {
+      "text": "cannot link an executable for `{target}` on this host (`{host}`); emit the object with `--emit=obj` and link it on the target, or set `CORAL_LINKER` to a cross linker"
+    },
+    "io.read_failed": {
+      "text": "cannot read `{path}`: {error}"
+    },
+    "lex.byte_escape_out_of_range": {
+      "text": "byte escape `{escape}` is out of range for u8"
+    },
+    "lex.c_string_unsupported": {
+      "text": "C strings are not supported"
+    },
+    "lex.empty_char_literal": {
+      "text": "empty character literal"
+    },
+    "lex.float_requires_fraction": {
+      "text": "floating-point literal requires digits on both sides of `.`"
+    },
+    "lex.imaginary_requires_decimal": {
+      "text": "imaginary literals require decimal digits"
+    },
+    "lex.invalid_char_literal": {
+      "text": "character literal must contain exactly one character"
+    },
+    "lex.invalid_digit_for_base": {
+      "text": "digit `{digit}` is not valid for base {radix}"
+    },
+    "lex.invalid_escape": {
+      "text": "invalid escape sequence `{escape}`"
+    },
+    "lex.invalid_exponent": {
+      "text": "invalid exponent in floating-point literal"
+    },
+    "lex.invalid_hex_escape": {
+      "text": "invalid hexadecimal escape sequence `{escape}`"
+    },
+    "lex.invalid_lifetime_name": {
+      "text": "invalid lifetime or loop label name `{name}`"
+    },
+    "lex.invalid_macro_fragment": {
+      "text": "invalid macro fragment specifier `${kind}`"
+    },
+    "lex.invalid_unicode_escape": {
+      "text": "invalid Unicode escape sequence `{escape}`"
+    },
+    "lex.invalid_utf8": {
+      "text": "source file is not valid UTF-8 (first invalid byte at offset {offset})"
+    },
+    "lex.mismatched_delimiter": {
+      "text": "mismatched delimiter: expected `{expected}`, found `{found}`"
+    },
+    "lex.missing_digits_after_radix": {
+      "text": "missing digits after radix prefix `{prefix}`"
+    },
+    "lex.non_ascii_byte_literal": {
+      "text": "byte literal must be an ASCII character"
+    },
+    "lex.non_ascii_byte_string": {
+      "text": "byte string contains non-ASCII character `{character}`"
+    },
+    "lex.non_ascii_hex_escape": {
+      "text": "hexadecimal escape must contain only ASCII characters"
+    },
+    "lex.raw_byte_string_unsupported": {
+      "text": "raw byte strings are not supported"
+    },
+    "lex.raw_identifier_unsupported": {
+      "text": "raw identifiers (`r#`) are not supported"
+    },
+    "lex.raw_string_hash_unsupported": {
+      "text": "raw string hash prefixes are not supported"
+    },
+    "lex.shebang_not_supported": {
+      "text": "shebang lines are not supported"
+    },
+    "lex.unclosed_delimiter": {
+      "text": "unclosed delimiter `{delimiter}`"
+    },
+    "lex.unexpected_character": {
+      "text": "unexpected character `{character}`"
+    },
+    "lex.unexpected_closing_delimiter": {
+      "text": "unexpected closing delimiter `{delimiter}`"
+    },
+    "lex.unterminated_block_comment": {
+      "text": "unterminated block comment"
+    },
+    "lex.unterminated_byte_string": {
+      "text": "unterminated byte string literal"
+    },
+    "lex.unterminated_char": {
+      "text": "unterminated character literal"
+    },
+    "lex.unterminated_raw_string": {
+      "text": "unterminated raw string literal"
+    },
+    "lex.unterminated_string": {
+      "text": "unterminated string literal"
+    },
+    "macro.builtin_shadow": {
+      "text": "built-in macro `{name}` cannot be redefined"
+    },
+    "macro.depth_limit": {
+      "text": "macro expansion nesting exceeds the limit of {limit}"
+    },
+    "macro.duplicate": {
+      "text": "duplicate macro definition `{name}` in this scope"
+    },
+    "macro.expansion_limit": {
+      "text": "macro expansion count exceeds the limit of {limit}"
+    },
+    "macro.invalid_expansion": {
+      "text": "macro expansion does not parse as a valid {kind}"
+    },
+    "macro.invalid_matcher": {
+      "text": "invalid macro matcher: {detail}"
+    },
+    "macro.invalid_repetition": {
+      "text": "invalid macro repetition: {detail}"
+    },
+    "macro.no_matching_rule": {
+      "text": "no rule of macro `{name}` matches this invocation"
+    },
+    "macro.privileged_syntax": {
+      "text": "macro expansion may not generate privileged syntax `{feature}`"
+    },
+    "macro.unbound_metavariable": {
+      "text": "macro expansion references metavariable `${name}`, which the matcher does not bind"
+    },
+    "macro.unknown": {
+      "text": "cannot find macro `{name}`"
+    },
+    "parse.assignment_move_prefix": {
+      "text": "`= <-` is not allowed; use `= value` for a deep copy or `<- value` for a move assignment"
+    },
+    "parse.chained_comparison": {
+      "text": "comparison operators cannot be chained; add parentheses or split the comparison"
+    },
+    "parse.chained_range": {
+      "text": "range operators cannot be chained; add parentheses"
+    },
+    "parse.expected_delimiter": {
+      "text": "expected a delimited token tree using parentheses, brackets, or braces"
+    },
+    "parse.expected_expression": {
+      "text": "expected an expression, found `{found}`"
+    },
+    "parse.expected_expression_eof": {
+      "text": "expected an expression, found end of file"
+    },
+    "parse.expected_identifier": {
+      "text": "expected an identifier, found `{found}`"
+    },
+    "parse.expected_identifier_eof": {
+      "text": "expected an identifier, found end of file"
+    },
+    "parse.expected_item": {
+      "text": "expected an item, found `{found}`"
+    },
+    "parse.expected_item_eof": {
+      "text": "expected an item, found end of file"
+    },
+    "parse.expected_pattern": {
+      "text": "expected a pattern, found `{found}`"
+    },
+    "parse.expected_pattern_eof": {
+      "text": "expected a pattern, found end of file"
+    },
+    "parse.expected_tag": {
+      "text": "expected a tag expression, found `{found}`"
+    },
+    "parse.expected_tag_eof": {
+      "text": "expected a tag expression, found end of file"
+    },
+    "parse.expected_token": {
+      "text": "expected {expected}, found `{found}`"
+    },
+    "parse.expected_token_eof": {
+      "text": "expected {expected}, found end of file"
+    },
+    "parse.expected_type": {
+      "text": "expected a type, found `{found}`"
+    },
+    "parse.expected_type_eof": {
+      "text": "expected a type, found end of file"
+    },
+    "parse.inner_attribute_misplaced": {
+      "text": "inner attributes are only allowed at the start of a file, module, or block"
+    },
+    "parse.invalid_visibility_restriction": {
+      "text": "visibility restriction must be `crate`, `super`, or `self`"
+    },
+    "parse.range_missing_start": {
+      "text": "an inclusive range requires a lower bound"
+    },
+    "parse.recursion_limit": {
+      "text": "syntax nesting exceeds the limit of {limit}"
+    },
+    "parse.struct_update_unsupported": {
+      "text": "struct update syntax `..base` is not supported"
+    },
+    "resolve.duplicate": {
+      "text": "duplicate definition of `{name}` in the {namespace} namespace"
+    },
+    "resolve.orphan_module": {
+      "text": "module unit `{path}` has no matching external module declaration"
+    },
+    "resolve.private_import": {
+      "text": "`{name}` is private and cannot be imported here"
+    },
+    "resolve.unknown_import": {
+      "text": "unresolved import `{path}`"
+    },
+    "tag.assert_failed": {
+      "text": "compile-time assertion does not hold"
+    },
+    "tag.assert_not_const": {
+      "text": "compile-time assertion is not a constant expression"
+    },
+    "tag.break_unproven": {
+      "text": "cannot prove the `break` clause `{tag}` for parameter `{parameter}`"
+    },
+    "tag.builtin_redefinition": {
+      "text": "cannot redefine built-in tag `{name}`"
+    },
+    "tag.check_false": {
+      "text": "tag check `{tag}` is false"
+    },
+    "tag.check_unknown": {
+      "text": "tag check `{tag}` is uncertain"
+    },
+    "tag.cycle": {
+      "text": "tag `{name}` takes part in a cyclic definition"
+    },
+    "tag.duplicate_definition": {
+      "text": "tag `{name}` is already defined"
+    },
+    "tag.element_level": {
+      "text": "tags on container elements (`{name}`) are not tracked; check the whole container instead"
+    },
+    "tag.ensures_unproven": {
+      "text": "cannot prove the `ensures` clause `{tag}` for parameter `{parameter}`"
+    },
+    "tag.expression_limit": {
+      "text": "expansion of tag `{name}` exceeds the implementation limit of {limit} atoms"
+    },
+    "tag.guarantee_unproven": {
+      "text": "cannot prove return guarantee `{tag}`"
+    },
+    "tag.help.branch_merge": {
+      "text": "the tag differs across control-flow branches; add a contract or a `trust` claim to fix it"
+    },
+    "tag.help.conflict": {
+      "text": "remove the conflicting `trust` claim, or rebuild the tag before trusting it"
+    },
+    "tag.help.rebuild": {
+      "text": "the tag was invalidated by an operation above; rebuild it (for example with `sort`) or add an `ensures` contract"
+    },
+    "tag.help.repair": {
+      "text": "rebuild the tag (for example with `sort`), add an `ensures` contract, or record a `trust` claim"
+    },
+    "tag.help.unknown_call": {
+      "text": "the call does not declare tag effects; add an `ensures` contract to the callee or record a `trust` claim"
+    },
+    "tag.invalid_place": {
+      "text": "cannot check a tag on `{name}`: the place is no longer valid"
+    },
+    "tag.invalid_target": {
+      "text": "contract target `{name}` is not a parameter of the declaration"
+    },
+    "tag.knowledge_conflict": {
+      "text": "tag knowledge for `{name}` conflicts with `{tag}`"
+    },
+    "tag.missing_modifier": {
+      "text": "tag `{name}` must declare `{modifier}` to match its atoms"
+    },
+    "tag.mixed_classes": {
+      "text": "tag `{name}` mixes guarantee atoms and taint atoms"
+    },
+    "tag.modifier_conflict": {
+      "text": "tag `{name}` has conflicting modifiers: a taint atom cannot be `fragile`"
+    },
+    "tag.origin.branch_merge": {
+      "text": "`{atom}` is unknown: the value's tags differ across branches"
+    },
+    "tag.origin.entry": {
+      "text": "`{atom}` is unknown: the value enters without a guarantee"
+    },
+    "tag.origin.invalidated": {
+      "text": "`{atom}` is unknown: an operation invalidated it here"
+    },
+    "tag.origin.unknown_call": {
+      "text": "`{atom}` is unknown: the call to `{callee}` declares no tag effects"
+    },
+    "tag.preserves_unproven": {
+      "text": "cannot prove the `preserves` clause `{tag}` for parameter `{parameter}`"
+    },
+    "tag.requirement_false": {
+      "text": "argument `{argument}` of `{callable}` does not satisfy requirement `{tag}`"
+    },
+    "tag.requirement_unknown": {
+      "text": "cannot prove requirement `{tag}` for argument `{argument}` of `{callable}`"
+    },
+    "tag.state": {
+      "text": "current tag state: {atoms}"
+    },
+    "tag.trust_recorded": {
+      "text": "`trust` recorded: `{name}` for `{tag}` is a programmer claim the compiler cannot verify"
+    },
+    "tag.trusted_function": {
+      "text": "`#[trusted]` recorded: the tag contract of `{name}` is trusted without proof"
+    },
+    "tag.undefined": {
+      "text": "tag `{name}` is not declared"
+    },
+    "tag.unexpected_modifier": {
+      "text": "tag `{name}` declares `{modifier}` but not all of its atoms have it"
+    },
+    "ty.await_outside_async": {
+      "text": "`.await` is only allowed inside an `async fn`"
+    },
+    "ty.borrow_conflict": {
+      "text": "cannot access `{name}` here ({access}) because an active {loan} borrow covers it"
+    },
+    "ty.borrow_conflict_loan": {
+      "text": "the {loan} borrow is created here"
+    },
+    "ty.complex_suffix_conflict": {
+      "text": "complex literal component suffixes disagree: `{left}` and `{right}`"
+    },
+    "ty.const_division_by_zero": {
+      "text": "constant expression divides by zero"
+    },
+    "ty.const_negative_length": {
+      "text": "array length must be non-negative"
+    },
+    "ty.const_not_constant": {
+      "text": "array length must be a constant integer expression"
+    },
+    "ty.const_overflow": {
+      "text": "constant expression overflows the integer range"
+    },
+    "ty.copy_required": {
+      "text": "the type `{ty}` does not implement `Copy` or `Clone`; deep copy requires one of them — use `<-` to move or implement `Clone`"
+    },
+    "ty.device_async": {
+      "text": "`{name}` is marked as device code and cannot be `async`"
+    },
+    "ty.device_dyn": {
+      "text": "device code cannot use trait objects (`{ty}`)"
+    },
+    "ty.device_heap_type": {
+      "text": "device code cannot use the heap-allocating type `{ty}`"
+    },
+    "ty.duplicate_generic": {
+      "text": "generic parameter `{name}` is declared more than once"
+    },
+    "ty.ffi_unsafe_enum": {
+      "text": "`repr(C)` enum `{name}` with payload cases is not FFI-safe"
+    },
+    "ty.ffi_unsafe_type": {
+      "text": "`{ty}` is not FFI-safe"
+    },
+    "ty.impl_overlap": {
+      "text": "conflicting implementations of trait `{trait}`"
+    },
+    "ty.infer_in_signature": {
+      "text": "`_` cannot appear in an item signature; write the type explicitly"
+    },
+    "ty.initializer_not_constant": {
+      "text": "`{name}` cannot be used in a `const` or `static` initializer: only `const fn` calls and `const` values are allowed"
+    },
+    "ty.lifetime_elision": {
+      "text": "cannot infer the lifetime of an elided output reference; add an explicit lifetime"
+    },
+    "ty.missing_annotation": {
+      "text": "`fn` {position} is missing a type annotation"
+    },
+    "ty.missing_field": {
+      "text": "missing field `{name}` in struct literal"
+    },
+    "ty.mono_recursion": {
+      "text": "monomorphization of `{name}` does not terminate within the instance depth limit {limit}; chain: {chain}"
+    },
+    "ty.not_callable": {
+      "text": "a value of type `{found}` is not callable"
+    },
+    "ty.object_safe_by_value": {
+      "text": "`{trait}` is not object safe: method `{method}` takes `Self` by value"
+    },
+    "ty.object_safe_generic": {
+      "text": "`{trait}` is not object safe: method `{method}` declares its own generic parameters"
+    },
+    "ty.proc_inference": {
+      "text": "cannot infer the type of parameter {position} at this `proc` call site; add an annotation"
+    },
+    "ty.proc_recursion": {
+      "text": "`proc` `{name}` participates in a call-graph cycle; the `proc` call graph must be acyclic"
+    },
+    "ty.proc_return_inference": {
+      "text": "cannot infer the return type at this `proc` call site; add a return type annotation"
+    },
+    "ty.ref_return_region": {
+      "text": "the returned reference lifetime `'{lifetime}` is not captured by any parameter; it could dangle after the call"
+    },
+    "ty.return_local_ref": {
+      "text": "returning a reference to local `{name}` would create a dangling reference"
+    },
+    "ty.trait_obligation": {
+      "text": "the trait bound `{ty}: {trait}` is not satisfied"
+    },
+    "ty.type_mismatch": {
+      "text": "type mismatch: expected {expected}, found {found}"
+    },
+    "ty.type_uncertain": {
+      "text": "cannot infer this type; add an annotation"
+    },
+    "ty.unknown_field": {
+      "text": "no field `{name}` on this type"
+    },
+    "ty.unknown_lifetime": {
+      "text": "cannot resolve lifetime `'{name}`"
+    },
+    "ty.unknown_type": {
+      "text": "cannot resolve type `{name}`"
+    },
+    "ty.unknown_value": {
+      "text": "cannot resolve value `{name}`"
+    },
+    "ty.use_after_move": {
+      "text": "use of moved value `{name}`"
+    },
+    "ty.use_after_move_origin": {
+      "text": "the value is moved here"
+    }
+  }
+}

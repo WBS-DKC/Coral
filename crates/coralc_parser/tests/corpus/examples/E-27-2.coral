@@ -1,0 +1,3 @@
+fn bad_shape(a: &Tensor<f32, [64, 128]>, b: &Tensor<f32, [64, 128]>) -> Tensor<f32, [64, 64]> {
+    a @ b                       // E-TY-002：K 维 128 ≠ 64
+}

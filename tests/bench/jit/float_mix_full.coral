@@ -1,0 +1,16 @@
+// Floating-point runtime probe: division-heavy loop inside one single-entry
+// function, which tier promotion cannot re-direct mid-execution.
+fn mix(limit: u64) -> f64 {
+    let mut acc: f64 = 0.0;
+    for index in 0..limit {
+        let value = (index as f64) * 0.5;
+        acc = acc + value / (value + 1.0);
+    }
+    acc
+}
+
+fn main() -> i32 {
+    let total = mix(20000000);
+    println!("float_mix done");
+    ((total as i64) % 90) as i32
+}

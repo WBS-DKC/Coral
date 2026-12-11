@@ -1,0 +1,4 @@
+fn main() {
+    let v = vec![3, 1, 2];
+    let i = binary_search(&v, &2);
+}

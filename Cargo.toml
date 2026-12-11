@@ -1,0 +1,76 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/coralc_span",
+    "crates/coralc_diag",
+    "crates/coralc_workflow",
+    "crates/coralc_lexer",
+    "crates/coralc_ast",
+    "crates/coralc_parser",
+    "crates/coralc_hir",
+    "crates/coralc_resolve",
+    "crates/coralc_trait",
+    "crates/coralc_const",
+    "crates/coralc_typeck",
+    "crates/coralc_mir",
+    "crates/coralc_borrowck",
+    "crates/coralc_mono",
+    "crates/coralc_tags",
+    "crates/coralc_codegen",
+    "crates/coralc_codegen_cranelift",
+    "crates/coralc_codegen_llvm",
+    "crates/coralc_metadata",
+    "crates/coralc_driver",
+    "runtime/coralrt_jit",
+    "runtime/coralrt_profile",
+]
+# The freestanding runtime is a standalone package: `no_std` static libraries
+# must be built with `panic = "abort"`, which the compiler workspace cannot
+# express for one member only.
+exclude = ["runtime/coralrt_core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "=1.0.98"
+clap = { version = "=4.5.38", features = ["derive"] }
+coralrt_jit = { path = "runtime/coralrt_jit" }
+coralrt_profile = { path = "runtime/coralrt_profile" }
+cranelift-codegen = { version = "=0.121.0", features = ["arm64"] }
+cranelift-frontend = "=0.121.0"
+cranelift-jit = "=0.121.0"
+cranelift-module = "=0.121.0"
+cranelift-native = "=0.121.0"
+cranelift-object = "=0.121.0"
+insta = "=1.43.1"
+libc = "=0.2.191"
+llvm-sys = "=211.0.0"
+object = "=0.37.2"
+serde = { version = "=1.0.219", features = ["derive"] }
+serde_json = "=1.0.140"
+target-lexicon = "=0.13.2"
+tempfile = "=3.20.0"
+thiserror = "=2.0.12"
+tracing = "=0.1.41"
+tracing-subscriber = "=0.3.19"
+unicode-ident = "=1.0.18"
+unicode-normalization = "=0.1.26"
+windows-sys = { version = "=0.59.0", features = ["Win32_System_Memory", "Win32_System_SystemInformation", "Win32_Foundation"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unreachable_pub = "warn"
+missing_docs = "warn"
+elided_lifetimes_in_paths = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+

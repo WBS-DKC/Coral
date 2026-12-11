@@ -1,0 +1,31 @@
+const SCALE: i32 = 2 * 3;                  // 编译期求值
+static ORIGIN: [i32; 2] = [1, 2];          // 静态初始化，无运行时构造
+
+fn note(label: &str, v: i32) -> i32 {
+    println!("{}", label);
+    v
+}
+
+fn idx() -> usize {
+    println!("place");
+    0
+}
+
+fn main() {
+    let mut arr = [0i32; 2];
+    arr[idx()] = { println!("rhs-first"); 7 };   // 先右值，再左值位置
+
+    let total = note("a", 1) + note("b", 2) * note("c", 3); // 从左到右：a b c
+    println!("{}", total);
+
+    let wrapped: u8 = (300i32) as u8;            // 模 256 → 44
+    let neg: u8 = (-1i32) as u8;                 // 模 256 → 255
+    let nan: f64 = 0.0f64 / 0.0f64;
+    let zero: i32 = nan as i32;                  // NaN → 0
+    let sat: i32 = 1.0e20f64 as i32;             // 越界饱和 → i32::MAX
+    let rounded: f32 = 16_777_217u32 as f32;     // 最近偶数 → 16_777_216
+    let ch = '🪸';
+    println!("{} {} {} {} {} {}", wrapped, neg, zero, sat,
+             rounded == 16_777_216.0f32, ch as u32);
+    println!("{} {}", ORIGIN[0] + SCALE, ORIGIN[1]);
+}

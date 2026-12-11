@@ -1,0 +1,14 @@
+use std::rc::Rc;
+
+struct Mesh {
+    vertices: Vec<[f32; 3]>,
+}
+
+fn main() {
+    let mesh = Rc::new(Mesh { vertices: Vec::new() });
+    let a = Rc::clone(&mesh);
+    let b = Rc::clone(&mesh);
+    // mesh、a、b 为三个强引用；最后一个离开作用域时释放 Mesh
+    println!("{}", mesh.vertices.len());
+    let _ = (mesh, a, b);
+}

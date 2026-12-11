@@ -1,0 +1,3 @@
+fn inspect(v: &[i32] without ascending) {
+    trust v: ascending;
+}

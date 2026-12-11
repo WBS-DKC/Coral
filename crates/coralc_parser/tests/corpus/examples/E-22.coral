@@ -1,0 +1,17 @@
+#[device]
+fn bad_alloc(n: usize) -> Vec<f32> {       // E-TY-013：设备内禁止堆类型
+    vec![0.0; n]
+}
+
+#[device]
+proc bad_rec(x: u32) -> u32 {              // 编译错误：设备代码禁止递归
+    if x == 0 { 0 } else { bad_rec(x - 1) }
+}
+
+#[device]
+fn bad_dyn(f: &dyn Fn(f32) -> f32) -> f32 {  // E-TY-013：禁止 dyn 分派
+    f(0.0)
+}
+
+#[kernel]
+async fn bad_async() { }                   // E-TY-013：设备代码不得为 async

@@ -1,0 +1,39 @@
+use std::fs;
+
+#[derive(Debug)]
+enum ConfigError {
+    Io(fs::IoError),
+    Missing,
+}
+
+impl From<fs::IoError> for ConfigError {
+    fn from(e: fs::IoError) -> Self {
+        ConfigError::Io(e)
+    }
+}
+
+struct Config {
+    source: String,
+}
+
+fn load_config(path: &str) -> Result<Config, ConfigError> {
+    let text = fs::read_to_string(path)?;     // IoError → ConfigError
+    if text.is_empty() {
+        return Err(ConfigError::Missing);
+    }
+    Ok(Config { source: text })
+}
+
+fn parse_pair(a: &str, b: &str) -> Option<(i32, i32)> {
+    try {
+        let x: i32 = a.parse().ok()?;
+        let y: i32 = b.parse().ok()?;
+        Some((x, y))
+    }
+}
+
+fn main() {
+    assert_eq!(parse_pair("7", "11"), Some((7, 11)));
+    assert_eq!(parse_pair("x", "11"), None);
+    println!("parse ok");
+}

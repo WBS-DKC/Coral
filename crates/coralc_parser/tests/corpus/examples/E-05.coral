@@ -1,0 +1,28 @@
+proc lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+proc clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+proc square(x) {                  // 参数与返回类型均省略
+    x * x
+}
+
+proc mix(a, b, t) {               // 参数与返回类型均省略
+    a + (b - a) * t
+}
+
+fn blend(lo: f32, hi: f32, t: f32) -> f32 {
+    lerp(clamp01(lo), clamp01(hi), clamp01(t))
+}
+
+fn main() {
+    println!("{}", blend(0.5, 2.0, 0.25));      // 0.625
+    let i = square(7);                          // 调用点实例化：i32 → i32
+    let f = mix(0.0f32, 10.0f32, 0.25);         // 调用点实例化：f32 → f32
+    let g = square(2.5f64);                     // 另一实例：f64 → f64
+    println!("{} {}", i, f);                    // 49 2.5
+    println!("{}", g);                          // 6.25
+}

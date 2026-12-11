@@ -1,0 +1,26 @@
+use std::gpu;
+
+#[device]
+proc relu(x: f32) -> f32 {
+    if x > 0.0 { x } else { 0.0 }
+}
+
+#[kernel]
+fn relu_apply(input: &gpu::DeviceSlice<f32>, out: &mut gpu::DeviceSlice<f32>) {
+    let i = thread::global_id(0);
+    if i < out.len() {
+        out[i] = relu(input[i]);
+    }
+}
+
+fn main() -> Result<(), gpu::Error> {
+    let host = vec![-1.0f32, 0.0, 2.0, 3.0];
+    let input = gpu::upload(&host)?;
+    let mut out = gpu::alloc::<f32>(host.len())?;
+    let stream = gpu::default_stream();
+    launch relu_apply[grid: (1, 1, 1), block: (256, 1, 1)](&stream, &input, &mut out);
+    stream.sync()?;
+    let result = out.to_host()?;
+    println!("{} {} {}", result[0], result[2], result[3]);
+    Ok(())
+}

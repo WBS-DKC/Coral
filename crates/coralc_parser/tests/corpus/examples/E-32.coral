@@ -1,0 +1,13 @@
+#[panic(abort)]
+pub mod engine {
+    pub fn tick(ready: bool) {
+        if !ready {
+            panic!("engine not ready");
+        }
+    }
+}
+
+fn main() {
+    engine::tick(true);
+    println!("engine ok");
+}

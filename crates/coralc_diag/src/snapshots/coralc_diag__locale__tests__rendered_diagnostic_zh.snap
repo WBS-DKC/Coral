@@ -1,0 +1,12 @@
+---
+source: crates/coralc_diag/src/locale.rs
+expression: rendered_zh
+---
+RenderedDiagnostic {
+    severity: Error,
+    code: "E-PAR-001",
+    message: "源文件不是有效的 UTF-8（首个无效字节位于偏移 2）",
+    labels: [],
+    notes: [],
+    suggestions: [],
+}

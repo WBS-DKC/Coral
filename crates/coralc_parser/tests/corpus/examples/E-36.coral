@@ -1,0 +1,21 @@
+struct Noisy(u32);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn make(n: u32) -> Noisy {
+    Noisy(n)
+}
+
+fn main() {
+    let a = &Noisy(1);        // 借用初始化器：延长到 main 作用域
+    println!("a={}", a.0);
+    {
+        let _b = &Noisy(2);   // 延长到内层块，块结束析构
+    }
+    println!("{}", make(3).0); // 普通临时值：语句结束析构
+    println!("end");
+}

@@ -1,0 +1,14 @@
+fn fragile_demo(cond: bool) {
+    let mut v = vec![1, 2, 3, 4];
+    v#ascending;              // 常量构造推断：ascending +
+    if cond {
+        v.swap(0, 3);         // 该分支：ascending/descending = ?
+    }
+    // v#sorted;              // E-TAG-008：合流为 ?，标签不确定
+}
+
+fn main() {
+    fragile_demo(true);
+    fragile_demo(false);
+    println!("fragile ok");
+}

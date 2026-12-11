@@ -1,0 +1,36 @@
+# Standalone package: `coralrt_core` is `#![no_std]` and must be built with
+# `panic = "abort"`, which the compiler workspace cannot express per member.
+# It is therefore excluded from the root workspace and built with
+# `cargo build --manifest-path runtime/coralrt_core/Cargo.toml`.
+[workspace]
+
+[package]
+name = "coralrt_core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.0"
+publish = false
+description = "Minimal Coral runtime: startup, standard streams and the panic boundary."
+
+[lib]
+crate-type = ["staticlib"]
+
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unreachable_pub = "warn"
+missing_docs = "warn"
+elided_lifetimes_in_paths = "warn"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.dev]
+panic = "abort"
+debug = 1
+
+[profile.release]
+panic = "abort"

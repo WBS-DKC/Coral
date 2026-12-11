@@ -1,0 +1,4 @@
+#[require_native]
+fn add_fp8(a: f8e4m3, b: f8e4m3) -> f8e4m3 {
+    a + b
+}

@@ -1,0 +1,1127 @@
+{
+  "schema": "coral-diagnostics-1",
+  "catalog_version": 1,
+  "messages": {
+    "cfg.invalid_expression": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "cfg",
+      "args": {}
+    },
+    "cfg.invalid_file_tags": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "cfg",
+      "args": {}
+    },
+    "cfg.invalid_when": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "cfg",
+      "args": {}
+    },
+    "aot.jit_attribute_forbidden": {
+      "code": "E-AOT-001",
+      "severity": "error",
+      "stage": "driver",
+      "args": {
+        "attribute": "string",
+        "item": "string"
+      }
+    },
+    "target.cross_link_unsupported": {
+      "code": "E-TGT-001",
+      "severity": "error",
+      "stage": "driver",
+      "args": {
+        "target": "string",
+        "host": "string"
+      }
+    },
+    "io.read_failed": {
+      "code": "E-IO-001",
+      "severity": "error",
+      "stage": "driver",
+      "args": {
+        "path": "string",
+        "error": "string"
+      }
+    },
+    "lex.byte_escape_out_of_range": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "escape": "string"
+      }
+    },
+    "lex.c_string_unsupported": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.empty_char_literal": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.float_requires_fraction": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.imaginary_requires_decimal": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.invalid_char_literal": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.invalid_digit_for_base": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "digit": "string",
+        "radix": "string"
+      }
+    },
+    "lex.invalid_escape": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "escape": "string"
+      }
+    },
+    "lex.invalid_exponent": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.invalid_hex_escape": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "escape": "string"
+      }
+    },
+    "lex.invalid_lifetime_name": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "name": "string"
+      }
+    },
+    "lex.invalid_macro_fragment": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "kind": "string"
+      }
+    },
+    "lex.invalid_unicode_escape": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "escape": "string"
+      }
+    },
+    "lex.invalid_utf8": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "offset": "number"
+      }
+    },
+    "lex.mismatched_delimiter": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "expected": "string",
+        "found": "string"
+      }
+    },
+    "lex.missing_digits_after_radix": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "prefix": "string"
+      }
+    },
+    "lex.non_ascii_byte_literal": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.non_ascii_byte_string": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "character": "string"
+      }
+    },
+    "lex.non_ascii_hex_escape": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.raw_byte_string_unsupported": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.raw_identifier_unsupported": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.raw_string_hash_unsupported": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.shebang_not_supported": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.unclosed_delimiter": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "delimiter": "string"
+      }
+    },
+    "lex.unexpected_character": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "character": "string"
+      }
+    },
+    "lex.unexpected_closing_delimiter": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "delimiter": "string"
+      }
+    },
+    "lex.unterminated_block_comment": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.unterminated_byte_string": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.unterminated_char": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.unterminated_raw_string": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "lex.unterminated_string": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {}
+    },
+    "macro.builtin_shadow": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "name": "string"
+      }
+    },
+    "macro.depth_limit": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "limit": "number"
+      }
+    },
+    "macro.duplicate": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "name": "string"
+      }
+    },
+    "macro.expansion_limit": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "limit": "number"
+      }
+    },
+    "macro.invalid_expansion": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "kind": "string"
+      }
+    },
+    "macro.invalid_matcher": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "detail": "string"
+      }
+    },
+    "macro.invalid_repetition": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "detail": "string"
+      }
+    },
+    "macro.no_matching_rule": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "name": "string"
+      }
+    },
+    "macro.privileged_syntax": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "feature": "string"
+      }
+    },
+    "macro.unbound_metavariable": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "name": "string"
+      }
+    },
+    "macro.unknown": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "macro",
+      "args": {
+        "name": "string"
+      }
+    },
+    "parse.assignment_move_prefix": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.chained_comparison": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.chained_range": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.expected_delimiter": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.expected_expression": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "found": "string"
+      }
+    },
+    "parse.expected_expression_eof": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.expected_identifier": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "found": "string"
+      }
+    },
+    "parse.expected_identifier_eof": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.expected_item": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "found": "string"
+      }
+    },
+    "parse.expected_item_eof": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.expected_pattern": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "found": "string"
+      }
+    },
+    "parse.expected_pattern_eof": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.expected_tag": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "found": "string"
+      }
+    },
+    "parse.expected_tag_eof": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.expected_token": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "expected": "string",
+        "found": "string"
+      }
+    },
+    "parse.expected_token_eof": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "expected": "string"
+      }
+    },
+    "parse.expected_type": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "found": "string"
+      }
+    },
+    "parse.expected_type_eof": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.inner_attribute_misplaced": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.invalid_visibility_restriction": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.range_missing_start": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "parse.recursion_limit": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {
+        "limit": "number"
+      }
+    },
+    "parse.struct_update_unsupported": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "parser",
+      "args": {}
+    },
+    "resolve.duplicate": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "resolve",
+      "args": {
+        "name": "string",
+        "namespace": "string"
+      }
+    },
+    "resolve.orphan_module": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "resolve",
+      "args": {
+        "path": "string"
+      }
+    },
+    "resolve.private_import": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "resolve",
+      "args": {
+        "name": "string"
+      }
+    },
+    "resolve.unknown_import": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "resolve",
+      "args": {
+        "path": "string"
+      }
+    },
+    "tag.assert_failed": {
+      "code": "E-TAG-014",
+      "severity": "error",
+      "stage": "tags",
+      "args": {}
+    },
+    "tag.assert_not_const": {
+      "code": "E-TAG-014",
+      "severity": "error",
+      "stage": "tags",
+      "args": {}
+    },
+    "tag.break_unproven": {
+      "code": "E-TAG-005",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "parameter": "string",
+        "tag": "string"
+      }
+    },
+    "tag.builtin_redefinition": {
+      "code": "E-TAG-001",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.check_false": {
+      "code": "E-TAG-007",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "tag": "string"
+      }
+    },
+    "tag.check_unknown": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "tag": "string"
+      }
+    },
+    "tag.cycle": {
+      "code": "E-TAG-002",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.duplicate_definition": {
+      "code": "E-TAG-001",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.element_level": {
+      "code": "E-TAG-011",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.ensures_unproven": {
+      "code": "E-TAG-006",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "parameter": "string",
+        "tag": "string"
+      }
+    },
+    "tag.expression_limit": {
+      "code": "E-TAG-012",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "limit": "number",
+        "name": "string"
+      }
+    },
+    "tag.guarantee_unproven": {
+      "code": "E-TAG-005",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "tag": "string"
+      }
+    },
+    "tag.help.branch_merge": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {}
+    },
+    "tag.help.conflict": {
+      "code": "E-TAG-013",
+      "severity": "error",
+      "stage": "tags",
+      "args": {}
+    },
+    "tag.help.rebuild": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {}
+    },
+    "tag.help.repair": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {}
+    },
+    "tag.help.unknown_call": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {}
+    },
+    "tag.invalid_place": {
+      "code": "E-TAG-009",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.invalid_target": {
+      "code": "E-TAG-010",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.knowledge_conflict": {
+      "code": "E-TAG-013",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string",
+        "tag": "string"
+      }
+    },
+    "tag.missing_modifier": {
+      "code": "E-TAG-012",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "modifier": "string",
+        "name": "string"
+      }
+    },
+    "tag.mixed_classes": {
+      "code": "E-TAG-012",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.modifier_conflict": {
+      "code": "E-TAG-012",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.origin.branch_merge": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "atom": "string"
+      }
+    },
+    "tag.origin.entry": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "atom": "string"
+      }
+    },
+    "tag.origin.invalidated": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "atom": "string"
+      }
+    },
+    "tag.origin.unknown_call": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "atom": "string",
+        "callee": "string"
+      }
+    },
+    "tag.preserves_unproven": {
+      "code": "E-TAG-006",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "parameter": "string",
+        "tag": "string"
+      }
+    },
+    "tag.requirement_false": {
+      "code": "E-TAG-003",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "argument": "string",
+        "callable": "string",
+        "tag": "string"
+      }
+    },
+    "tag.requirement_unknown": {
+      "code": "E-TAG-004",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "argument": "string",
+        "callable": "string",
+        "tag": "string"
+      }
+    },
+    "tag.state": {
+      "code": "E-TAG-008",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "atoms": "string"
+      }
+    },
+    "tag.trust_recorded": {
+      "code": "W-TAG-001",
+      "severity": "info",
+      "stage": "tags",
+      "args": {
+        "name": "string",
+        "tag": "string"
+      }
+    },
+    "tag.trusted_function": {
+      "code": "W-TAG-002",
+      "severity": "info",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.undefined": {
+      "code": "E-TAG-001",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "name": "string"
+      }
+    },
+    "tag.unexpected_modifier": {
+      "code": "E-TAG-012",
+      "severity": "error",
+      "stage": "tags",
+      "args": {
+        "modifier": "string",
+        "name": "string"
+      }
+    },
+    "ty.await_outside_async": {
+      "code": "E-TY-019",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.borrow_conflict": {
+      "code": "E-TY-020",
+      "severity": "error",
+      "stage": "borrowck",
+      "args": {
+        "name": "string",
+        "access": "string",
+        "loan": "string"
+      }
+    },
+    "ty.borrow_conflict_loan": {
+      "code": "E-TY-020",
+      "severity": "error",
+      "stage": "borrowck",
+      "args": {
+        "loan": "string"
+      }
+    },
+    "ty.complex_suffix_conflict": {
+      "code": "E-TY-016",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "left": "string",
+        "right": "string"
+      }
+    },
+    "ty.const_division_by_zero": {
+      "code": "E-TY-011",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.const_negative_length": {
+      "code": "E-TY-011",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.const_not_constant": {
+      "code": "E-TY-011",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.const_overflow": {
+      "code": "E-TY-011",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.copy_required": {
+      "code": "E-TY-015",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "ty": "string"
+      }
+    },
+    "ty.device_async": {
+      "code": "E-TY-013",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.device_dyn": {
+      "code": "E-TY-013",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "ty": "string"
+      }
+    },
+    "ty.device_heap_type": {
+      "code": "E-TY-013",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "ty": "string"
+      }
+    },
+    "ty.duplicate_generic": {
+      "code": "E-TY-001",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.ffi_unsafe_enum": {
+      "code": "E-TY-014",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.ffi_unsafe_type": {
+      "code": "E-TY-014",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "ty": "string"
+      }
+    },
+    "ty.impl_overlap": {
+      "code": "E-TY-005",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "trait": "string"
+      }
+    },
+    "ty.infer_in_signature": {
+      "code": "E-TY-003",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.initializer_not_constant": {
+      "code": "E-TY-011",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.lifetime_elision": {
+      "code": "E-TY-018",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.missing_annotation": {
+      "code": "E-TY-003",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "position": "string"
+      }
+    },
+    "ty.missing_field": {
+      "code": "E-TY-002",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.mono_recursion": {
+      "code": "E-TY-010",
+      "severity": "error",
+      "stage": "mono",
+      "args": {
+        "name": "string",
+        "limit": "number",
+        "chain": "string"
+      }
+    },
+    "ty.not_callable": {
+      "code": "E-TY-002",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "found": "string"
+      }
+    },
+    "ty.object_safe_by_value": {
+      "code": "E-TY-008",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "trait": "string",
+        "method": "string"
+      }
+    },
+    "ty.object_safe_generic": {
+      "code": "E-TY-008",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "trait": "string",
+        "method": "string"
+      }
+    },
+    "ty.proc_inference": {
+      "code": "E-TY-012",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "position": "string"
+      }
+    },
+    "ty.proc_return_inference": {
+      "code": "E-TY-012",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.proc_recursion": {
+      "code": "E-TY-021",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.ref_return_region": {
+      "code": "E-TY-009",
+      "severity": "error",
+      "stage": "borrowck",
+      "args": {
+        "lifetime": "string"
+      }
+    },
+    "ty.return_local_ref": {
+      "code": "E-TY-009",
+      "severity": "error",
+      "stage": "borrowck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.trait_obligation": {
+      "code": "E-TY-004",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "trait": "string",
+        "ty": "string"
+      }
+    },
+    "ty.type_mismatch": {
+      "code": "E-TY-002",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "expected": "string",
+        "found": "string"
+      }
+    },
+    "ty.type_uncertain": {
+      "code": "E-TY-001",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
+    },
+    "ty.unknown_field": {
+      "code": "E-TY-002",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.unknown_lifetime": {
+      "code": "E-TY-001",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.unknown_type": {
+      "code": "E-TY-001",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.unknown_value": {
+      "code": "E-TY-001",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.use_after_move": {
+      "code": "E-TY-020",
+      "severity": "error",
+      "stage": "borrowck",
+      "args": {
+        "name": "string"
+      }
+    },
+    "ty.use_after_move_origin": {
+      "code": "E-TY-020",
+      "severity": "error",
+      "stage": "borrowck",
+      "args": {
+        "name": "string"
+      }
+    }
+  }
+}

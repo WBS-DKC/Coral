@@ -1,0 +1,28 @@
+fn my_sort(v: &mut Vec<i32>) ensures v: ascending {
+    v.sort();                    // 白名单契约满足 ensures
+}
+
+fn peek(v: &mut Vec<i32>) -> Option<i32> preserves v: ascending {
+    v.last().copied()            // 只读访问：不使 fragile 标签失效
+}
+
+#[trusted]
+fn scramble(v: &mut Vec<i32>) break v: sorted;    // 实现方责任：调用后 sorted 确定不成立
+
+fn after_scramble(v: &mut Vec<i32>) {
+    scramble(v);
+    v#(!sorted);                 // 通过：break 建立 sorted −
+}
+
+fn main() {
+    let mut v = vec![3, 1, 2];
+    my_sort(&mut v);
+    assert_eq!(v, vec![1, 2, 3]);
+
+    let mut w = vec![1, 3, 5];
+    assert_eq!(peek(&mut w), Some(5));
+
+    let mut u = vec![5, 1, 9];
+    after_scramble(&mut u);
+    println!("contracts ok");
+}

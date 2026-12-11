@@ -1,0 +1,4 @@
+// tag sanitized = !dirty;                       // E-TAG-012：污点类复合标签未声明 infectious
+// tag mixed fragile infectious = ascending | dirty;  // E-TAG-012：保证原子与污点原子混用
+tag pinned fragile;                              // 合法：脆弱、非传染的保证原子
+tag aligned;                                     // 合法：稳定、非传染的保证原子

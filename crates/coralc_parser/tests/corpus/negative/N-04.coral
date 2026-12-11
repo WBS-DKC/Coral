@@ -1,0 +1,6 @@
+fn main() {
+    let mut v = vec![3, 1, 2];
+    v.sort();
+    v.swap(0, 2);
+    let i = binary_search(&v, &2);
+}

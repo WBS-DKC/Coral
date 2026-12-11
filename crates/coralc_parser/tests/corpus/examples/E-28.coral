@@ -1,0 +1,9 @@
+use std::tensor::Tensor;
+
+#[jit]
+fn layernorm<const N: usize>(x: &Tensor<f32, [N]>) -> Tensor<f32, [N]> {
+    let mean = x.sum() / (N as f32);
+    let centered = x - mean;
+    let var = (centered * centered).sum() / (N as f32);
+    centered / (var + 1e-5).sqrt()
+}

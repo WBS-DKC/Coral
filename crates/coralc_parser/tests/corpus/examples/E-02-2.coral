@@ -1,0 +1,5 @@
+fn conflict(v: &mut Vec<i32>) -> &i32 {
+    let r = &v[0];
+    v.push(1);        // E-TY-020：共享借用 r 存活期间不能可变借用 v
+    r
+}

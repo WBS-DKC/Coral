@@ -1,0 +1,453 @@
+{
+  "schema": "coral-diagnostics-1",
+  "locale": "zh-CN",
+  "messages": {
+    "cfg.invalid_expression": {
+      "text": "配置标签表达式无效"
+    },
+    "cfg.invalid_file_tags": {
+      "text": "`#![tags(...)]` 无效：期望逗号分隔的标签名列表"
+    },
+    "cfg.invalid_when": {
+      "text": "`#[when]` 需要括号包裹的配置标签表达式"
+    },
+    "aot.jit_attribute_forbidden": {
+      "text": "AOT-only 构建不允许 `#[{attribute}]`（项 `{item}`）；请移除该属性或去掉 `--aot-only`"
+    },
+    "target.cross_link_unsupported": {
+      "text": "无法在当前主机（`{host}`）为 `{target}` 链接可执行文件；请用 `--emit=obj` 产出目标文件并在目标机上链接，或通过 `CORAL_LINKER` 指定交叉链接器"
+    },
+    "io.read_failed": {
+      "text": "无法读取 `{path}`：{error}"
+    },
+    "lex.byte_escape_out_of_range": {
+      "text": "字节转义 `{escape}` 超出 u8 范围"
+    },
+    "lex.c_string_unsupported": {
+      "text": "不支持 C 字符串"
+    },
+    "lex.empty_char_literal": {
+      "text": "字符字面量为空"
+    },
+    "lex.float_requires_fraction": {
+      "text": "浮点字面量要求小数点两侧都有数字"
+    },
+    "lex.imaginary_requires_decimal": {
+      "text": "虚数字面量必须使用十进制数字"
+    },
+    "lex.invalid_char_literal": {
+      "text": "字符字面量必须恰好包含一个字符"
+    },
+    "lex.invalid_digit_for_base": {
+      "text": "数字 `{digit}` 对基数 {radix} 无效"
+    },
+    "lex.invalid_escape": {
+      "text": "无效的转义序列 `{escape}`"
+    },
+    "lex.invalid_exponent": {
+      "text": "浮点字面量中的指数无效"
+    },
+    "lex.invalid_hex_escape": {
+      "text": "无效的十六进制转义序列 `{escape}`"
+    },
+    "lex.invalid_lifetime_name": {
+      "text": "无效的生命周期或循环标签名 `{name}`"
+    },
+    "lex.invalid_macro_fragment": {
+      "text": "无效的宏片段说明符 `${kind}`"
+    },
+    "lex.invalid_unicode_escape": {
+      "text": "无效的 Unicode 转义序列 `{escape}`"
+    },
+    "lex.invalid_utf8": {
+      "text": "源文件不是有效的 UTF-8（首个无效字节位于偏移 {offset}）"
+    },
+    "lex.mismatched_delimiter": {
+      "text": "分隔符不匹配：期望 `{expected}`，实际为 `{found}`"
+    },
+    "lex.missing_digits_after_radix": {
+      "text": "进制前缀 `{prefix}` 后缺少数字"
+    },
+    "lex.non_ascii_byte_literal": {
+      "text": "字节字面量必须是 ASCII 字符"
+    },
+    "lex.non_ascii_byte_string": {
+      "text": "字节字符串包含非 ASCII 字符 `{character}`"
+    },
+    "lex.non_ascii_hex_escape": {
+      "text": "十六进制转义只能包含 ASCII 字符"
+    },
+    "lex.raw_byte_string_unsupported": {
+      "text": "不支持原始字节字符串"
+    },
+    "lex.raw_identifier_unsupported": {
+      "text": "不支持原始标识符（`r#`）"
+    },
+    "lex.raw_string_hash_unsupported": {
+      "text": "不支持原始字符串的井号前缀"
+    },
+    "lex.shebang_not_supported": {
+      "text": "不支持 shebang 行"
+    },
+    "lex.unclosed_delimiter": {
+      "text": "分隔符 `{delimiter}` 未闭合"
+    },
+    "lex.unexpected_character": {
+      "text": "意外的字符 `{character}`"
+    },
+    "lex.unexpected_closing_delimiter": {
+      "text": "意外的闭合分隔符 `{delimiter}`"
+    },
+    "lex.unterminated_block_comment": {
+      "text": "块注释未闭合"
+    },
+    "lex.unterminated_byte_string": {
+      "text": "字节字符串字面量未闭合"
+    },
+    "lex.unterminated_char": {
+      "text": "字符字面量未闭合"
+    },
+    "lex.unterminated_raw_string": {
+      "text": "原始字符串字面量未闭合"
+    },
+    "lex.unterminated_string": {
+      "text": "字符串字面量未闭合"
+    },
+    "macro.builtin_shadow": {
+      "text": "内置宏 `{name}` 不可被重定义"
+    },
+    "macro.depth_limit": {
+      "text": "宏展开嵌套深度超过上限 {limit}"
+    },
+    "macro.duplicate": {
+      "text": "同一作用域内重复定义宏 `{name}`"
+    },
+    "macro.expansion_limit": {
+      "text": "宏展开次数超过上限 {limit}"
+    },
+    "macro.invalid_expansion": {
+      "text": "宏展开结果不是合法的 {kind}"
+    },
+    "macro.invalid_matcher": {
+      "text": "宏匹配器无效：{detail}"
+    },
+    "macro.invalid_repetition": {
+      "text": "宏重复无效：{detail}"
+    },
+    "macro.no_matching_rule": {
+      "text": "宏 `{name}` 没有可匹配本次调用的规则"
+    },
+    "macro.privileged_syntax": {
+      "text": "宏展开不得生成特权语法 `{feature}`"
+    },
+    "macro.unbound_metavariable": {
+      "text": "宏展开引用了匹配器未绑定的元变量 `${name}`"
+    },
+    "macro.unknown": {
+      "text": "找不到宏 `{name}`"
+    },
+    "parse.assignment_move_prefix": {
+      "text": "不允许 `= <-`；深拷贝请写 `= value`，所有权转移请写 `<- value`"
+    },
+    "parse.chained_comparison": {
+      "text": "比较运算不可链写；请加括号或拆分比较"
+    },
+    "parse.chained_range": {
+      "text": "区间运算不可链写；请加括号"
+    },
+    "parse.expected_delimiter": {
+      "text": "期望带定界符的 token tree（圆括号、方括号或花括号）"
+    },
+    "parse.expected_expression": {
+      "text": "期望表达式，实际为 `{found}`"
+    },
+    "parse.expected_expression_eof": {
+      "text": "期望表达式，但文件已结束"
+    },
+    "parse.expected_identifier": {
+      "text": "期望标识符，实际为 `{found}`"
+    },
+    "parse.expected_identifier_eof": {
+      "text": "期望标识符，但文件已结束"
+    },
+    "parse.expected_item": {
+      "text": "期望项，实际为 `{found}`"
+    },
+    "parse.expected_item_eof": {
+      "text": "期望项，但文件已结束"
+    },
+    "parse.expected_pattern": {
+      "text": "期望模式，实际为 `{found}`"
+    },
+    "parse.expected_pattern_eof": {
+      "text": "期望模式，但文件已结束"
+    },
+    "parse.expected_tag": {
+      "text": "期望标签表达式，实际为 `{found}`"
+    },
+    "parse.expected_tag_eof": {
+      "text": "期望标签表达式，但文件已结束"
+    },
+    "parse.expected_token": {
+      "text": "期望 {expected}，实际为 `{found}`"
+    },
+    "parse.expected_token_eof": {
+      "text": "期望 {expected}，但文件已结束"
+    },
+    "parse.expected_type": {
+      "text": "期望类型，实际为 `{found}`"
+    },
+    "parse.expected_type_eof": {
+      "text": "期望类型，但文件已结束"
+    },
+    "parse.inner_attribute_misplaced": {
+      "text": "内层属性只能出现在文件、模块或块的开头"
+    },
+    "parse.invalid_visibility_restriction": {
+      "text": "可见性限制必须是 `crate`、`super` 或 `self`"
+    },
+    "parse.range_missing_start": {
+      "text": "闭区间必须写出下界"
+    },
+    "parse.recursion_limit": {
+      "text": "语法嵌套深度超过上限 {limit}"
+    },
+    "parse.struct_update_unsupported": {
+      "text": "不支持结构体更新语法 `..base`"
+    },
+    "resolve.duplicate": {
+      "text": "{namespace} 命名空间中的 `{name}` 重复定义"
+    },
+    "resolve.orphan_module": {
+      "text": "模块单元 `{path}` 没有匹配的外部模块声明"
+    },
+    "resolve.private_import": {
+      "text": "`{name}` 为私有项，无法在此处导入"
+    },
+    "resolve.unknown_import": {
+      "text": "无法解析导入 `{path}`"
+    },
+    "tag.assert_failed": {
+      "text": "编译期断言不成立"
+    },
+    "tag.assert_not_const": {
+      "text": "编译期断言不是常量表达式"
+    },
+    "tag.break_unproven": {
+      "text": "无法证明参数 `{parameter}` 上的 `break` 子句 `{tag}`"
+    },
+    "tag.builtin_redefinition": {
+      "text": "不能重定义内置标签 `{name}`"
+    },
+    "tag.check_false": {
+      "text": "标签检查 `{tag}` 不成立"
+    },
+    "tag.check_unknown": {
+      "text": "标签检查 `{tag}` 不确定"
+    },
+    "tag.cycle": {
+      "text": "标签 `{name}` 参与循环定义"
+    },
+    "tag.duplicate_definition": {
+      "text": "标签 `{name}` 已被定义"
+    },
+    "tag.element_level": {
+      "text": "不支持容器元素 `{name}` 上的标签检查；请检查整个容器"
+    },
+    "tag.ensures_unproven": {
+      "text": "无法证明参数 `{parameter}` 上的 `ensures` 子句 `{tag}`"
+    },
+    "tag.expression_limit": {
+      "text": "标签 `{name}` 的展开超过 {limit} 个原子的实现上限"
+    },
+    "tag.guarantee_unproven": {
+      "text": "无法证明返回保证 `{tag}`"
+    },
+    "tag.help.branch_merge": {
+      "text": "标签在不同控制流分支上不一致；补充契约或 `trust` 声明来固定它"
+    },
+    "tag.help.conflict": {
+      "text": "移除冲突的 `trust` 声明，或先重建标签再声明信任"
+    },
+    "tag.help.rebuild": {
+      "text": "标签已被上方的操作失效；重建标签（例如再次 `sort`）或补充 `ensures` 契约"
+    },
+    "tag.help.repair": {
+      "text": "重建标签（例如 `sort`）、补充 `ensures` 契约，或记录 `trust` 声明"
+    },
+    "tag.help.unknown_call": {
+      "text": "该调用未声明标签效果；为被调函数补充 `ensures` 契约或记录 `trust` 声明"
+    },
+    "tag.invalid_place": {
+      "text": "无法检查 `{name}` 上的标签：该位置已失效"
+    },
+    "tag.invalid_target": {
+      "text": "契约目标 `{name}` 不是声明的参数"
+    },
+    "tag.knowledge_conflict": {
+      "text": "`{name}` 的标签知识与 `{tag}` 矛盾"
+    },
+    "tag.missing_modifier": {
+      "text": "标签 `{name}` 必须声明 `{modifier}` 才能与其原子一致"
+    },
+    "tag.mixed_classes": {
+      "text": "标签 `{name}` 混用了保证原子与污点原子"
+    },
+    "tag.modifier_conflict": {
+      "text": "标签 `{name}` 的修饰符冲突：污点原子不能声明 `fragile`"
+    },
+    "tag.origin.branch_merge": {
+      "text": "`{atom}` 不确定：该值在不同分支上的标签不一致"
+    },
+    "tag.origin.entry": {
+      "text": "`{atom}` 不确定：该值进入函数时没有保证"
+    },
+    "tag.origin.invalidated": {
+      "text": "`{atom}` 不确定：上方的操作使其失效"
+    },
+    "tag.origin.unknown_call": {
+      "text": "`{atom}` 不确定：对 `{callee}` 的调用未声明标签效果"
+    },
+    "tag.preserves_unproven": {
+      "text": "无法证明参数 `{parameter}` 上的 `preserves` 子句 `{tag}`"
+    },
+    "tag.requirement_false": {
+      "text": "调用 `{callable}` 的参数 `{argument}` 不满足需求 `{tag}`"
+    },
+    "tag.requirement_unknown": {
+      "text": "无法确定调用 `{callable}` 的参数 `{argument}` 是否满足需求 `{tag}`"
+    },
+    "tag.state": {
+      "text": "当前标签状态：{atoms}"
+    },
+    "tag.trust_recorded": {
+      "text": "`trust` 记录：`{name}` 上的 `{tag}` 由程序员担保，编译器无法验证"
+    },
+    "tag.trusted_function": {
+      "text": "`#[trusted]` 记录：`{name}` 的标签契约未经证明即被信任"
+    },
+    "tag.undefined": {
+      "text": "未声明标签 `{name}`"
+    },
+    "tag.unexpected_modifier": {
+      "text": "标签 `{name}` 声明了 `{modifier}`，但其原子并非全部带有该修饰符"
+    },
+    "ty.await_outside_async": {
+      "text": "`.await` 只能在 `async fn` 中使用"
+    },
+    "ty.borrow_conflict": {
+      "text": "此处无法访问 `{name}`（{access}），因为它被一个仍然活跃的 {loan} 借用覆盖"
+    },
+    "ty.borrow_conflict_loan": {
+      "text": "该 {loan} 借用由此创建"
+    },
+    "ty.complex_suffix_conflict": {
+      "text": "复数字面量的组件后缀不一致：`{left}` 与 `{right}`"
+    },
+    "ty.const_division_by_zero": {
+      "text": "常量表达式除以零"
+    },
+    "ty.const_negative_length": {
+      "text": "数组长度不能为负数"
+    },
+    "ty.const_not_constant": {
+      "text": "数组长度必须是常量整数表达式"
+    },
+    "ty.const_overflow": {
+      "text": "常量表达式超出整数范围"
+    },
+    "ty.copy_required": {
+      "text": "类型 `{ty}` 未实现 `Copy` 或 `Clone`；深拷贝需要其中之一——请改用 `<-` 移动或实现 `Clone`"
+    },
+    "ty.device_async": {
+      "text": "`{name}` 标记为设备代码，不能是 `async`"
+    },
+    "ty.device_dyn": {
+      "text": "设备代码不能使用 trait 对象（`{ty}`）"
+    },
+    "ty.device_heap_type": {
+      "text": "设备代码不能使用堆分配类型 `{ty}`"
+    },
+    "ty.duplicate_generic": {
+      "text": "泛型参数 `{name}` 重复声明"
+    },
+    "ty.ffi_unsafe_enum": {
+      "text": "带数据的 `repr(C)` 枚举 `{name}` 不是 FFI 安全的"
+    },
+    "ty.ffi_unsafe_type": {
+      "text": "`{ty}` 不是 FFI 安全的"
+    },
+    "ty.impl_overlap": {
+      "text": "trait `{trait}` 的实现冲突"
+    },
+    "ty.infer_in_signature": {
+      "text": "`_` 不能出现在项签名中，请显式书写类型"
+    },
+    "ty.initializer_not_constant": {
+      "text": "`{name}` 不能用于 `const`/`static` 初始化器：只允许调用 `const fn` 或读取 `const`"
+    },
+    "ty.lifetime_elision": {
+      "text": "无法推断省略的返回引用的生命周期，请显式标注生命周期"
+    },
+    "ty.missing_annotation": {
+      "text": "`fn` 的{position}缺少类型标注"
+    },
+    "ty.missing_field": {
+      "text": "结构体字面量缺少字段 `{name}`"
+    },
+    "ty.mono_recursion": {
+      "text": "`{name}` 的单态化在实例深度上限 {limit} 内不终止；实例链：{chain}"
+    },
+    "ty.not_callable": {
+      "text": "类型 `{found}` 的值不可调用"
+    },
+    "ty.object_safe_by_value": {
+      "text": "`{trait}` 不是对象安全的：方法 `{method}` 按值接收 `Self`"
+    },
+    "ty.object_safe_generic": {
+      "text": "`{trait}` 不是对象安全的：方法 `{method}` 声明了自己的泛型参数"
+    },
+    "ty.proc_inference": {
+      "text": "无法在该 `proc` 调用点推断第 {position} 个参数的类型；请添加标注"
+    },
+    "ty.proc_recursion": {
+      "text": "`proc` `{name}` 参与了调用环；`proc` 调用图必须无环"
+    },
+    "ty.proc_return_inference": {
+      "text": "无法在该 `proc` 调用点推断返回类型；请添加返回类型标注"
+    },
+    "ty.ref_return_region": {
+      "text": "返回引用的生命周期 `'{lifetime}` 未被任何参数捕获，调用后可能悬垂"
+    },
+    "ty.return_local_ref": {
+      "text": "返回指向局部变量 `{name}` 的引用会产生悬垂引用"
+    },
+    "ty.trait_obligation": {
+      "text": "未满足 trait 约束 `{ty}: {trait}`"
+    },
+    "ty.type_mismatch": {
+      "text": "类型不匹配：期望 {expected}，得到 {found}"
+    },
+    "ty.type_uncertain": {
+      "text": "无法推断该类型，请添加标注"
+    },
+    "ty.unknown_field": {
+      "text": "该类型没有字段 `{name}`"
+    },
+    "ty.unknown_lifetime": {
+      "text": "无法解析生命周期 `'{name}`"
+    },
+    "ty.unknown_type": {
+      "text": "无法解析类型 `{name}`"
+    },
+    "ty.unknown_value": {
+      "text": "无法解析值 `{name}`"
+    },
+    "ty.use_after_move": {
+      "text": "使用了已被移动的值 `{name}`"
+    },
+    "ty.use_after_move_origin": {
+      "text": "该值在此处被移动"
+    }
+  }
+}

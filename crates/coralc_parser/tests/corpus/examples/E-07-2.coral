@@ -1,0 +1,2 @@
+// let bad = 2u8j;        // E-TY-004：Complex<u8> 不满足 std::math 约束（首版仅 f32/f64）
+// let clash = 1.0f32 + 2.0f64j;  // E-TY-016：组件后缀不一致

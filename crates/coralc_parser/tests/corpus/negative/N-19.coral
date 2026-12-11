@@ -1,0 +1,2 @@
+#[device]
+async fn bad_async() {}

@@ -1,0 +1,13 @@
+fn identity<T>(value: T) -> T {
+    value
+}
+
+fn main() {
+    let whole = identity(7i32);
+    let fraction = identity(2.5f64);
+    let flag = identity(true);
+    if flag {
+        let _ = identity(whole);
+        let _ = identity(fraction);
+    }
+}

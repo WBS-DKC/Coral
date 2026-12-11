@@ -1,0 +1,42 @@
+[package]
+name = "coralc_codegen_llvm"
+description = "LLVM AOT backend for Coral."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Enables the real LLVM lowering and the `llvm-sys` dependency, which needs an
+# LLVM 21.1 installation at build time (`LLVM_SYS_211_PREFIX`). Without the
+# feature the crate compiles a stub that reports the missing feature, so
+# `cargo check --workspace` succeeds on hosts that have no LLVM toolchain.
+llvm = ["dep:llvm-sys"]
+
+[dependencies]
+coralc_ast = { path = "../coralc_ast" }
+coralc_codegen = { path = "../coralc_codegen" }
+coralc_mir = { path = "../coralc_mir" }
+coralc_mono = { path = "../coralc_mono" }
+coralc_typeck = { path = "../coralc_typeck" }
+llvm-sys = { workspace = true, optional = true }
+
+[dev-dependencies]
+coralc_diag = { path = "../coralc_diag" }
+coralc_hir = { path = "../coralc_hir" }
+coralc_lexer = { path = "../coralc_lexer" }
+coralc_parser = { path = "../coralc_parser" }
+coralc_span = { path = "../coralc_span" }
+insta.workspace = true
+object.workspace = true
+tempfile.workspace = true
+
+# The integration tests lower real programs through `llvm-sys`, so they only
+# build when the LLVM toolchain is part of the build.
+[[test]]
+name = "codegen"
+required-features = ["llvm"]
+
+[lints]
+workspace = true

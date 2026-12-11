@@ -1,0 +1,5 @@
+use std::simd::Simd;
+
+fn splat_scale(x: Simd<f32, 8>, k: f32) -> Simd<f32, 8> {
+    x * Simd::<f32, 8>::splat(k)
+}

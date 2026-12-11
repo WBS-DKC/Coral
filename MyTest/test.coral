@@ -1,0 +1,6 @@
+proc add1(x) {
+	x + 1
+}
+fn main() {
+	let a = add1(1);
+}

@@ -1,0 +1,4 @@
+// src/backend/fallback.coral
+#![tags(gpu)]
+
+pub fn backend_name() -> &'static str { "fallback" }

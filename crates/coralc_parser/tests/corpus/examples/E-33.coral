@@ -1,0 +1,26 @@
+#[repr(C)]
+pub struct Mat4 {
+    pub m: [f32; 16],
+}
+
+extern "C" {
+    fn engine_apply(model: *const Mat4, dt: f32);
+}
+
+pub fn apply(model: &Mat4, dt: f32) {
+    unsafe {
+        engine_apply(model as *const Mat4, dt);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn coral_tick(dt: f32) {
+    let _ = dt;
+}
+
+fn main() {
+    let m = Mat4 { m: [0.0f32; 16] };
+    apply(&m, 0.016);
+    coral_tick(0.016);
+    println!("ffi ok");
+}

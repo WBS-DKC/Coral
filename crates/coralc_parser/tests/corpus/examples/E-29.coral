@@ -1,0 +1,14 @@
+fn saxpy(a: f32, x: &[f32], y: &mut [f32]) {
+    #[vectorize]
+    #[par]
+    for i in 0..x.len() {
+        y[i] = a * x[i] + y[i];
+    }
+}
+
+fn main() {
+    let x = [1.0f32, 2.0, 3.0];
+    let mut y = [10.0f32, 20.0, 30.0];
+    saxpy(2.0, &x, &mut y);
+    println!("{} {} {}", y[0], y[1], y[2]);
+}

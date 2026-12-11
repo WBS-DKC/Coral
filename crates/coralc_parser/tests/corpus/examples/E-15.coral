@@ -1,0 +1,17 @@
+fn make_sorted() -> Vec<i32> with sorted {
+    let mut v = vec![3, 1, 2];
+    v.sort();
+    return <- v;              // 返回点：ascending + ⇒ sorted
+}
+
+fn use_make_sorted() {
+    let v = make_sorted();
+    v#sorted;                 // H = {ascending | descending}
+    let i = binary_search(&v, &2);
+    assert_eq!(i, Some(1));
+}
+
+fn main() {
+    use_make_sorted();
+    println!("disjunction ok");
+}

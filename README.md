@@ -1,0 +1,125 @@
+# Coral 编译器
+
+Coral 是一门面向高性能计算、人工智能训练与推理、游戏引擎与游戏开发的系统级编程语言。本仓库是 Coral 的初代编译器工程。
+
+规范与路线图位于 [`工程规范.md`](工程规范.md) 与 [`开发路线图.md`](开发路线图.md)；语言草案位于仓库上级目录的 `Coral_*.md`，本仓库不复制其内容。Windows 主机的 LLVM 部署见 [`LLVM工具链部署-Windows.md`](LLVM工具链部署-Windows.md)；构建/目标环境优先级汇总见 [`环境支持矩阵.md`](环境支持矩阵.md)（v0.4.1，已与用户讨论确认）。
+
+## 当前阶段
+
+D8：CPU JIT（分层编译与热重载）进行中——切片 1（W^X 可执行内存、`--emit=run`、JIT-0/JIT-1）、切片 2（注入式剖析与 tier 提升）、切片 3（`--watch` 热重载）与切片 4（JIT 缓存持久化 `--jit-cache-dir`，编译器设计 §12.7）已落地并通过本地全量 CI；E-23–E-26/E-28 示例已按标量子集改写纳入端到端（三层级与 AOT 差分一致），D8 编码工作完成、等待评审，见 [`开发路线图.md`](开发路线图.md) §7 D8 记录。D6：Cranelift AOT 与最小运行时已通过评审（`Coral_编译器_D6_review_4.md`，Accept）。D7：LLVM AOT、AOT-only 与多目标已完成实现与双主机验证，`Coral_编译器_D7_review_1.md`（Reject，IDE 疑似误报）已清理，`Coral_编译器_D7_review_2.md`（文档同步、Windows LLVM 部署指南、环境支持矩阵三项）已修复，等待 `Coral_编译器_D7_review_3.md`；第三轮 GPU 设计深化反馈（执行模型/内存模型/空间类型/后端映射策略/底层暴露/数学库/NPU-TPU）已按规范勘误落地（草案 v1.3、编译器设计 v1.3 等）；Windows 原生 LLVM 后端已解除（2026-12-10：自建 `/MD` 版 21.1.8 于 `C:\LLVM-21-md`，`--features llvm` 全量 410 项 CI 通过，见 `LLVM工具链部署-Windows.md`）。D5：标签系统已通过评审（`Coral_编译器_D5_review_2.md`，Accept）；D4：MIR、借用检查与单态化已通过评审（`Coral_编译器_D4_review_2.md`，Accept）；D3（类型检查与 trait 求解）亦已通过评审（`Coral_编译器_D3_review_2.md`，Accept）。阶段记录与验证结果见 [`开发路线图.md`](开发路线图.md) §7。当前二十个编译器 crate、两个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`）与一个独立运行时包（`runtime/coralrt_core`）：
+
+- `coralc_span`：`SourceMap`、`Span`、UTF-8 解码与行列映射。
+- `coralc_diag`：结构化诊断、诊断目录、语言包渲染、JSON 输出。
+- `coralc_lexer`：词法分析、字面量、宏 token 树。
+- `coralc_ast`：项/类型/模式/语句/表达式 AST；稳定构造顺序的 `NodeId`；`dump`。
+- `coralc_parser`：递归下降 + Pratt 解析、错误恢复、AST 测试语料。
+- `coralc_hir`：条件编译裁剪、声明宏展开、AST→HIR 降级与确定性 dump。
+- `coralc_resolve`：模块图、命名空间、`use` 导入、可见性与 NFC 名称解析。
+- `coralc_const`：编译期常量求值（全基数整数、运算符、溢出/除零检查），数组长度检查（E-TY-011）。
+- `coralc_trait`：结构化 `TypeShape` trait 环境；impl 一致性（E-TY-005）、对象安全（E-TY-008）与义务求解（E-TY-004）。
+- `coralc_typeck`：类型表示、HIR 项表、签名降级、生命周期省略、函数体双向检查与 E-TY 诊断；初始化器（E-TY-011）、深拷贝（E-TY-015）、device（E-TY-013）与 FFI（E-TY-014）约束；`proc` 调用图递归检查（E-TY-021）；类型语料回归与诊断快照。
+- `coralc_mir`：MIR 数据模型、HIR→MIR 降级（place/操作数、移动/深拷贝、结构化控制流、`match` 模式测试链与枚举判别值/下投影、`for` 区间计数循环、drop 标志与带守卫 `Drop` 清理路径、闭包降级——整体变量捕获、`move` 按值捕获与非 `move` 共享/可变引用捕获、匿名体 `{closure#N}`、`proc` 强制内联——调用点克隆/重命名、参数存储与 drop 标志重建、省略标注与泛型实参的调用点类型代入、async 状态机骨架——`Body.is_async`、`Await(state)` 挂起标记与 `await #N` dump）、结构验证与语义验证（CFG 支配树、`StorageLive` 支配、确定初始化）与确定性 dump；`opt` 归一化（清理 Nop 与跳板块）与保守效果摘要；`--emit=mir` 覆盖已验证的 MIR。
+- `coralc_borrowck`：基于 MIR 的所有权与借用检查——移动/部分移动失效、借用冲突（非词法、按引用载体活跃性判定）、返回局部引用（E-TY-009）与未被参数捕获的返回生命周期（E-TY-009）；`--check` 与 `--emit=mir` 均覆盖借用检查。
+- `coralc_mono`：单态化收集器——以“定义 + 生命周期擦除后的类型实参”为实例键去重，代入 MonoMIR 并擦除生命周期，实例深度上限报 E-TY-010（含实例链），按模块划分代码生成单元；`--check` 运行单态化，`--emit=mir` 追加 MonoMIR 与单元划分。
+- `coralc_tags`：编译期标签系统——标签声明/并交差/冲突与文件标签、三值（保障原子 +/−/?、污染原子、H 事实）数据流不动点、构造器推断与深拷贝/移动语义、`fragile`/`infectious`、`assert` 确定性检查、跨过程契约（`ensures`/`preserves`/`break`）、白名单库函数效果、E-TAG-001–014 与 W-TAG 诊断（含状态来源 provenance JSON）；`--check` 覆盖标签检查，`--emit=tag-state` 输出逐块状态报告。
+- `coralc_metadata`：`.coralmeta` 骨架、规范签名渲染、SHA-256 校验与往返验证。
+- `coralc_codegen`：后端无关的代码生成接口——`Backend` trait、目标表（三元组/数据模型/指针宽度）、对象格式、标量与记录布局、调用约定（设计 §13.1/§13.2）。
+- `coralc_codegen_cranelift`：Cranelift AOT 后端——MonoMIR 实例降级、确定性对象输出、`coral_main` 入口包装、`print!`/`println!` 字面量经 `coral_write` 写标准输出（标签检查与 `trust` 不生成机器码）、`extern "C"` 标量调用回退为导入符号。
+- `coralc_codegen_llvm`：LLVM AOT 后端（feature `llvm` 门控，默认编译为桩）——`llvm-sys` 211 静态链接 LLVM 21.1.x、三目标（Windows x86-64 / Linux x86-64 / macOS AArch64）、`default<O2>` 优化管线、标量函数体降级与 Cranelift 同覆盖面、调试信息 basis；Windows 主机因 CRT 混用已知限制不启用该 feature，见 [`LLVM工具链部署-Windows.md`](LLVM工具链部署-Windows.md)。
+- `coralrt_core`（`runtime/`，独立包）：最小 `no_std` 运行时——CRT 入口、`coral_main` 调用、标准流写入、panic 边界（退出码 101）与进程退出；已支持/尚未支持的功能清单见路线图 §7 D6 记录。
+- `coralrt_jit`（`runtime/`，workspace 内）：CPU JIT 运行时——多页 W^X 可执行内存（代码页 RX、数据页 RO）、稳定入口 trampoline、注册表原子换绑热重载、对象文件加载与重定位（COFF/ELF）、`CacheKeyBuilder`（§12.7 缓存键）；`unsafe` 使用按工程规范 §5.2 登记。
+- `coralrt_profile`（`runtime/`，workspace 内）：剖析计数 hub——每符号调用/侧出口原子计数、确定性 tier 决策与热阈值。
+- `coralc_workflow`：确定性构建计划与本地顺序执行器。
+- `coralc_driver`：`coralc` 命令行入口。
+
+## 构建与测试
+
+要求 Rust 1.97.0（由 `rust-toolchain.toml` 固定）。
+
+```bash
+cargo build --workspace --locked
+cargo test --workspace --all-targets --locked
+# 独立运行时包（供 --emit=exe 链接）：
+cargo build --manifest-path runtime/coralrt_core/Cargo.toml --locked
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+完整 CI（格式、clippy、测试、文档测试、文档、构建）：
+
+```bash
+bash scripts/ci.sh
+```
+
+Windows 使用 `scripts/ci.ps1`。
+
+`coralc_codegen_llvm` 的真实 LLVM 降级位于 `llvm` feature 之后，默认关闭（编译为桩）。启用该 feature 需要本机安装 LLVM 21.1.x 并设置 `LLVM_SYS_211_PREFIX`；`scripts/ci.sh`/`ci.ps1` 会自动探测（`LLVM_SYS_211_PREFIX`，或 Linux 的 `/usr/lib/llvm-21` 等、Windows 的 `C:\Program Files\LLVM`/`C:\LLVM`），未探测到时构建桩并跳过特性阶段。Windows 主机的 LLVM 部署方案与已知 CRT 限制见 [`LLVM工具链部署-Windows.md`](LLVM工具链部署-Windows.md)。
+
+## 命令行
+
+```bash
+coralc [OPTIONS] <FILE>
+```
+
+| 选项 | 说明 |
+| --- | --- |
+| `--check` | 词法 + 语法 + 类型检查（含数组长度常量求值与 trait 一致性/对象安全/义务检查）+ 借用检查 + 单态化检查 + 标签检查，不生成代码 |
+| `--emit tokens` | 将 token 流打印到 stdout（调试格式，不稳定） |
+| `--emit ast` | 将 AST 以调试格式打印到 stdout（不稳定，同一输入字节一致） |
+| `--emit hir` | 将 HIR 以调试格式打印到 stdout（含条件编译、宏展开与降级；不稳定，同一输入字节一致） |
+| `--emit mir` | 将已验证的 MIR 及 MonoMIR（单态化实例与代码生成单元）以调试格式打印到 stdout（不稳定，同一输入字节一致） |
+| `--emit tag-state` | 将标签数据流的逐块状态报告打印到 stdout（调试格式，不稳定，同一输入字节一致） |
+| `--emit obj` | 为所选目标写对象文件（默认与输入同名、按目标格式取扩展名） |
+| `--emit exe` | 写对象文件并链接为主机可执行文件（需要预构建的 `coralrt_core` 与 MSVC 链接器） |
+| `-o, --output <PATH>` | 对象/可执行文件输出路径（仅 `--emit obj|exe`）；链接器可用 `CORAL_LINKER`、运行时库可用 `CORAL_RT_PATH` 覆盖 |
+| `--emit workflow` | 将确定性 Workflow 计划以 JSON 打印到 stdout |
+| `--emit run` | 经 CPU JIT 直接运行程序（进程内编译、加载并执行，程序退出码即 `coralc` 退出码） |
+| `--error-format human\|json` | 诊断格式，默认 `human` |
+| `--locale <LOCALE>` | 人类可读诊断的语言，例如 `zh-CN` |
+| `--target <TRIPLE>` | 记录目标三元组并写入 Workflow 计划 |
+| `--backend <cranelift\|llvm>` | `--emit=obj`/`--emit=exe` 使用的代码生成器，默认 `cranelift`；选择 `llvm` 需要以 `--features llvm` 构建的 `coralc`（见 [`LLVM工具链部署-Windows.md`](LLVM工具链部署-Windows.md)） |
+| `--aot-only` | 拒绝 `#[jit]`/`#[hot_reload]` 项（E-AOT-001），确保产物不含 JIT 运行时符号 |
+| `--jit-tier <0\|1\|auto>` | `--emit=run` 的分层策略：`0` 快速最小优化（默认），`1` 同源 MonoMIR 优化编译，`auto` 以插桩 JIT-0 运行并把热函数提升到 JIT-1 |
+| `--jit-hot-threshold <COUNT>` | `--jit-tier=auto` 的提升阈值（调用次数，默认 1000） |
+| `--watch` | 源文件变化时热重载正在运行的程序（`--emit=run`；需固定 tier） |
+| `--jit-cache-dir <PATH>` | 将固定 tier 的 JIT 对象镜像持久化到该目录，输入完全一致时后续运行直接复用（§12.7） |
+| `--link-object <PATH>` | 链接一个额外的预编译对象到可执行文件（可重复），例如由另一个 Coral 后端发射的对象；仅 `--emit=exe` |
+
+输出通道（遵循 `工程规范.md`）：
+
+- 人类可读诊断写 stderr；`--error-format=json` 的语言中立 NDJSON 诊断写 stdout。
+- `--emit` 产物写 stdout，因此不能与 `--error-format=json` 或 `--check` 组合。
+- 日志写 stderr，默认关闭；设置 `CORAL_LOG=info`（或 `debug` 等）开启。
+- 语言选择优先级：`--locale` > `CORAL_LANG` > `LC_ALL` > `LANG` > `en-US`；未知语言回退 `en-US`。
+
+退出码：
+
+| 码 | 含义 |
+| --- | --- |
+| 0 | 成功 |
+| 1 | 存在错误诊断 |
+| 2 | 用法或输入/输出错误 |
+| 3 | 内部编译器错误 |
+
+## 目录
+
+```text
+Coral/
+├── Cargo.toml / Cargo.lock           # workspace 与锁定依赖
+├── diagnostics/catalog.json          # message_id 的唯一事实来源
+├── share/coral/locales/              # en-US / zh-CN 语言包
+├── DEPENDENCIES.md                   # 依赖版本、许可证与可获取性记录
+├── 工程规范.md                        # 工程规范（命名、诊断、CI 门槛等）
+├── 开发路线图.md                      # 阶段任务、状态与阶段记录（§6/§7）
+├── LLVM工具链部署-Windows.md          # Windows 主机 LLVM 部署指南
+├── 环境支持矩阵.md                    # 构建/目标环境优先级（v0.4.1，已确认）
+├── crates/                           # 编译器各阶段 crate
+├── runtime/coralrt_core/             # 独立 no_std 运行时包（不在 workspace 内）
+├── runtime/coralrt_jit/              # W^X 可执行内存、热重载、对象加载与缓存键（workspace 内）
+├── runtime/coralrt_profile/          # 剖析计数与 tier 决策（workspace 内）
+├── tests/bench/                      # 性能基线内核（scripts/bench.sh）
+├── scripts/ci.sh / ci.ps1 / bench.sh # 本地 CI 与性能基线入口
+└── .github/workflows/ci.yml          # 远端 CI
+```
+
+各阶段 crate 按 `开发路线图.md` 逐步创建，不提前建立空 crate。

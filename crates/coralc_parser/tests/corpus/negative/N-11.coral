@@ -1,0 +1,4 @@
+const TILE: usize = 15;
+fn main() {
+    assert TILE % 2 == 0;
+}

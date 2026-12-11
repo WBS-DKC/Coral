@@ -1,0 +1,206 @@
+---
+source: crates/coralc_typeck/tests/corpus.rs
+expression: "sections.join(\"\\n\\n\")"
+---
+## examples/E-01.coral
+  (no diagnostics)
+
+## examples/E-02-2.coral
+  (no diagnostics)
+
+## examples/E-02.coral
+  (no diagnostics)
+
+## examples/E-03.coral
+  (no diagnostics)
+
+## examples/E-04.coral
+  (no diagnostics)
+
+## examples/E-05.coral
+  (no diagnostics)
+
+## examples/E-06.coral
+  (no diagnostics)
+
+## examples/E-07-2.coral
+  (no diagnostics)
+
+## examples/E-07.coral
+  (no diagnostics)
+
+## examples/E-08.coral
+  (no diagnostics)
+
+## examples/E-09.coral
+  (no diagnostics)
+
+## examples/E-10.coral
+  (no diagnostics)
+
+## examples/E-11.coral
+  (no diagnostics)
+
+## examples/E-12.coral
+  (no diagnostics)
+
+## examples/E-13.coral
+  (no diagnostics)
+
+## examples/E-14.coral
+  (no diagnostics)
+
+## examples/E-15.coral
+  (no diagnostics)
+
+## examples/E-16-2.coral
+  (no diagnostics)
+
+## examples/E-16-3.coral
+  (no diagnostics)
+
+## examples/E-16-4.coral
+  (no diagnostics)
+
+## examples/E-16.coral
+  (no diagnostics)
+
+## examples/E-17.coral
+  (no diagnostics)
+
+## examples/E-18.coral
+  (no diagnostics)
+
+## examples/E-19.coral
+  (no diagnostics)
+
+## examples/E-20.coral
+  (no diagnostics)
+
+## examples/E-21.coral
+  (no diagnostics)
+
+## examples/E-22.coral
+  2:27 error ty.device_heap_type ty="Vec<f32>"
+  7:6 error ty.proc_recursion name="bad_rec"
+  12:12 error ty.device_dyn ty="dyn Trait"
+  17:10 error ty.device_async name="bad_async"
+
+## examples/E-23.coral
+  (no diagnostics)
+
+## examples/E-24.coral
+  (no diagnostics)
+
+## examples/E-25.coral
+  (no diagnostics)
+
+## examples/E-26.coral
+  (no diagnostics)
+
+## examples/E-27-2.coral
+  1:18 error ty.unknown_type name="Tensor"
+  1:46 error ty.unknown_type name="Tensor"
+  1:73 error ty.unknown_type name="Tensor"
+
+## examples/E-27.coral
+  3:45 error ty.unknown_type name="N"
+  3:66 error ty.unknown_type name="N"
+
+## examples/E-28.coral
+  4:47 error ty.unknown_type name="N"
+  4:68 error ty.unknown_type name="N"
+  5:27 error ty.unknown_value name="N"
+  7:46 error ty.unknown_value name="N"
+
+## examples/E-29.coral
+  (no diagnostics)
+
+## examples/E-30.coral
+  (no diagnostics)
+
+## examples/E-31.coral
+  (no diagnostics)
+
+## examples/E-32.coral
+  (no diagnostics)
+
+## examples/E-33.coral
+  (no diagnostics)
+
+## examples/E-34-2.coral
+  (no diagnostics)
+
+## examples/E-34.coral
+  (no diagnostics)
+
+## examples/E-35.coral
+  (no diagnostics)
+
+## examples/E-36.coral
+  (no diagnostics)
+
+## negative/N-01.coral
+  4:13 error ty.copy_required ty="Frame"
+
+## negative/N-02.coral
+  (no diagnostics)
+
+## negative/N-03.coral
+  (no diagnostics)
+
+## negative/N-04.coral
+  (no diagnostics)
+
+## negative/N-05.coral
+  (no diagnostics)
+
+## negative/N-06.coral
+  (no diagnostics)
+
+## negative/N-07.coral
+  (no diagnostics)
+
+## negative/N-08.coral
+  (no diagnostics)
+
+## negative/N-09.coral
+  (no diagnostics)
+
+## negative/N-10.coral
+  (no diagnostics)
+
+## negative/N-11.coral
+  (no diagnostics)
+
+## negative/N-12.coral
+  2:27 error ty.device_heap_type ty="Vec<f32>"
+
+## negative/N-13.coral
+  2:6 error ty.proc_recursion name="bad_rec"
+
+## negative/N-14.coral
+  2:15 error ty.trait_obligation trait="FloatFormat" ty="u8"
+
+## negative/N-15.coral
+  2:17 error ty.complex_suffix_conflict left="f32" right="f64"
+
+## negative/N-16.coral
+  (rejected before the type stage)
+
+## negative/N-17.coral
+  (rejected before the type stage)
+
+## negative/N-18.coral
+  2:15 error ty.unknown_type name="f8e4m3"
+  2:26 error ty.unknown_type name="f8e4m3"
+  2:37 error ty.unknown_type name="f8e4m3"
+
+## negative/N-19.coral
+  2:10 error ty.device_async name="bad_async"
+
+## negative/N-20.coral
+  2:19 error ty.initializer_not_constant name="read_runtime"
+
+## negative/N-21.coral
+  2:18 error ty.ffi_unsafe_enum name="Msg"

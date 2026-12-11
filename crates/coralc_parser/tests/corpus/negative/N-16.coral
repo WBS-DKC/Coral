@@ -1,0 +1,4 @@
+fn main() {
+    let mut place = 1;
+    place = <- 2;
+}

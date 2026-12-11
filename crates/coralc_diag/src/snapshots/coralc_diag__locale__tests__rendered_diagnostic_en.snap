@@ -1,0 +1,12 @@
+---
+source: crates/coralc_diag/src/locale.rs
+expression: rendered_en
+---
+RenderedDiagnostic {
+    severity: Error,
+    code: "E-PAR-001",
+    message: "source file is not valid UTF-8 (first invalid byte at offset 2)",
+    labels: [],
+    notes: [],
+    suggestions: [],
+}

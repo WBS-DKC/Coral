@@ -1,0 +1,126 @@
+---
+source: crates/coralc_workflow/tests/workflow.rs
+expression: first
+---
+{
+  "schema_version": 1,
+  "params": {
+    "profile": "release",
+    "targets": [
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-gnu"
+    ],
+    "tags": [
+      "avx512",
+      "gpu_cuda"
+    ],
+    "features": [
+      "jit"
+    ],
+    "backend": "llvm"
+  },
+  "tasks": [
+    {
+      "id": "parse_file:game",
+      "action": "parse_file",
+      "action_version": 1,
+      "inputs": [
+        {
+          "name": "sources",
+          "kind": "source_set"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "ast",
+          "kind": "ast"
+        },
+        {
+          "name": "diagnostics",
+          "kind": "diagnostics"
+        }
+      ],
+      "deps": [],
+      "when": "always",
+      "target": {
+        "any_of": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      "exec": "local",
+      "cache": "content_addressed",
+      "resources": {
+        "cpu": 1,
+        "mem_mb": 0,
+        "gpu": 0,
+        "time_ms": 0
+      },
+      "retry": {
+        "max_retries": 0,
+        "backoff_ms": 0
+      }
+    },
+    {
+      "id": "typeck_body:game::update",
+      "action": "typeck_body",
+      "action_version": 1,
+      "inputs": [
+        {
+          "name": "hir",
+          "kind": "hir"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "typed_hir",
+          "kind": "hir"
+        }
+      ],
+      "deps": [
+        "parse_file:game"
+      ],
+      "when": {
+        "all": [
+          {
+            "tag": "gpu_cuda"
+          },
+          {
+            "not": {
+              "target": "wasm32-unknown-unknown"
+            }
+          }
+        ]
+      },
+      "target": "agnostic",
+      "exec": "either",
+      "cache": "content_addressed",
+      "resources": {
+        "cpu": 1,
+        "mem_mb": 0,
+        "gpu": 0,
+        "time_ms": 0
+      },
+      "retry": {
+        "max_retries": 0,
+        "backoff_ms": 0
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "name": "game",
+      "kind": "binary",
+      "hash": null
+    }
+  ],
+  "policies": {
+    "cache": "none",
+    "retry": {
+      "max_retries": 0,
+      "backoff_ms": 0
+    },
+    "keep_going": false,
+    "max_parallel": 1
+  }
+}

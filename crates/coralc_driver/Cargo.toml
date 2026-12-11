@@ -1,0 +1,50 @@
+[package]
+name = "coralc_driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "coralc"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enables `--backend=llvm`. Requires an LLVM 21.1 installation at build time
+# (`LLVM_SYS_211_PREFIX`); the default build stays LLVM-free so hosts without
+# the LLVM toolchain can compile and test the rest of the workspace.
+llvm = ["dep:coralc_codegen_llvm", "coralc_codegen_llvm/llvm"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+coralc_ast = { path = "../coralc_ast" }
+coralc_borrowck = { path = "../coralc_borrowck" }
+coralc_codegen = { path = "../coralc_codegen" }
+coralc_codegen_cranelift = { path = "../coralc_codegen_cranelift" }
+coralc_codegen_llvm = { path = "../coralc_codegen_llvm", optional = true }
+coralc_diag = { path = "../coralc_diag" }
+coralc_hir = { path = "../coralc_hir" }
+coralc_lexer = { path = "../coralc_lexer" }
+coralc_mir = { path = "../coralc_mir" }
+coralc_mono = { path = "../coralc_mono" }
+coralc_parser = { path = "../coralc_parser" }
+coralc_resolve = { path = "../coralc_resolve" }
+coralc_span = { path = "../coralc_span" }
+coralc_tags = { path = "../coralc_tags" }
+coralc_typeck = { path = "../coralc_typeck" }
+coralc_workflow = { path = "../coralc_workflow" }
+coralrt_jit = { workspace = true }
+coralrt_profile = { workspace = true }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+coralc_codegen_cranelift = { path = "../coralc_codegen_cranelift" }
+object.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

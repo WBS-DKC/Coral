@@ -1,0 +1,2 @@
+fn read_runtime() -> i32 { 0 }
+static BAD: i32 = read_runtime();

@@ -1,0 +1,5 @@
+struct Frame { pixels: Vec<u8> }
+fn main() {
+    let a = Frame { pixels: Vec::new() };
+    let b = a;
+}

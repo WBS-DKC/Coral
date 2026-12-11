@@ -1,0 +1,13 @@
+[package]
+name = "coralc_trait"
+description = "Trait environment and solving for Coral."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+coralc_span = { path = "../coralc_span" }
+
+[lints]
+workspace = true

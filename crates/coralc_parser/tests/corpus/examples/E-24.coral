@@ -1,0 +1,9 @@
+use std::tensor::Tensor;
+
+#[jit]
+fn tiled_matmul<const M: usize, const N: usize, const K: usize>(
+    a: &Tensor<f32, [M, K]>,
+    b: &Tensor<f32, [K, N]>,
+) -> Tensor<f32, [M, N]> {
+    a @ b
+}

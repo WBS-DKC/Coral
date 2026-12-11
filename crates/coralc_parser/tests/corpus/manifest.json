@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "examples": [
+    {
+      "file": "examples/E-01.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-02-2.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-02.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-03.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-04.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-05.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-06.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-07-2.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-07.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-08.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-09.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-10.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-11.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-12.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-13.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-14.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-15.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-16-2.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-16-3.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-16-4.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-16.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-17.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-18.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-19.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-20.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-21.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-22.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-23.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-24.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-25.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-26.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-27-2.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-27.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-28.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-29.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-30.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-31.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-32.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-33.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-34-2.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-34.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-35.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-36.coral",
+      "syntax": "accept"
+    }
+  ],
+  "negative": [
+    {
+      "file": "negative/N-01.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-015"
+    },
+    {
+      "file": "negative/N-02.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-020"
+    },
+    {
+      "file": "negative/N-03.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-020"
+    },
+    {
+      "file": "negative/N-04.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TAG-004"
+    },
+    {
+      "file": "negative/N-05.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TAG-003"
+    },
+    {
+      "file": "negative/N-06.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TAG-008"
+    },
+    {
+      "file": "negative/N-07.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TAG-008"
+    },
+    {
+      "file": "negative/N-08.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TAG-012"
+    },
+    {
+      "file": "negative/N-09.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TAG-012"
+    },
+    {
+      "file": "negative/N-10.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TAG-013"
+    },
+    {
+      "file": "negative/N-11.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TAG-014"
+    },
+    {
+      "file": "negative/N-12.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-013"
+    },
+    {
+      "file": "negative/N-13.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-021"
+    },
+    {
+      "file": "negative/N-14.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-004"
+    },
+    {
+      "file": "negative/N-15.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-016"
+    },
+    {
+      "file": "negative/N-16.coral",
+      "syntax": "reject",
+      "syntax_message_id": "parse.assignment_move_prefix"
+    },
+    {
+      "file": "negative/N-17.coral",
+      "syntax": "reject",
+      "syntax_message_id": "parse.chained_comparison"
+    },
+    {
+      "file": "negative/N-18.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-017"
+    },
+    {
+      "file": "negative/N-19.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-013"
+    },
+    {
+      "file": "negative/N-20.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-011"
+    },
+    {
+      "file": "negative/N-21.coral",
+      "syntax": "accept",
+      "semantic_code": "E-TY-014"
+    }
+  ]
+}

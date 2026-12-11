@@ -1,0 +1,37 @@
+use std::gpu;
+
+#[kernel]
+fn normalize(data: &gpu::DeviceSlice<f32>, out: &mut gpu::DeviceSlice<f32>)
+    -> Result<(), gpu::KernelError>
+{
+    let i = thread::global_id(0);
+    if i >= data.len() {
+        return Ok(());
+    }
+    let v = data[i];
+    if !v.is_finite() {
+        return Err(gpu::KernelError::NonFinite { index: i });
+    }
+    out[i] = v;
+    Ok(())
+}
+
+fn run_normalize() -> Result<(), gpu::Error> {
+    let n = 1usize << 16;
+    let host = vec![f32::from_bits(0x7fc0_0000); n];   // 构造 NaN，触发内核非有限检查
+    let data = gpu::upload(&host)?;
+    let mut out = gpu::alloc::<f32>(n)?;
+    let stream = gpu::default_stream();
+
+    launch normalize[grid: (n / 256 + 1, 1, 1), block: (256, 1, 1)](&stream, &data, &mut out);
+    stream.sync()?;    // 若内核报错，返回 Err(gpu::Error::Kernel(..))
+    let cleaned = out.to_host()?;
+    assert_eq!(cleaned.len(), n);
+    Ok(())
+}
+
+fn main() {
+    let r = run_normalize();
+    assert!(r.is_err());
+    println!("kernel error caught");
+}

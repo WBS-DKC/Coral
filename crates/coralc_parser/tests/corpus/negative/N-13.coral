@@ -1,0 +1,4 @@
+#[device]
+proc bad_rec(x: u32) -> u32 {
+    bad_rec(x - 1)
+}

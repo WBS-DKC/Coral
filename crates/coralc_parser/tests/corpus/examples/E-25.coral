@@ -1,0 +1,9 @@
+#[jit]
+#[hot_reload]
+pub mod ui {
+    pub struct Layout { pub width: u32 }
+
+    pub fn layout(w: f32) -> Layout {
+        Layout { width: w as u32 }   // 不跨模块导出 arena 内的引用
+    }
+}

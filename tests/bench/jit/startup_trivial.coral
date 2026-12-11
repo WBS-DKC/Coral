@@ -1,0 +1,5 @@
+// Startup probe: the smallest runnable program. Wall time of `--emit=run`
+// is dominated by process setup, front end and JIT compilation.
+fn main() -> i32 {
+    7
+}
