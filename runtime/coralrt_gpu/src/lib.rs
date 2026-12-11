@@ -8,9 +8,10 @@
 //! when the library is absent, loading reports a structured [`LoadError`].
 //! Devices are described with the `coralc_device` vocabulary — backend
 //! families stay deployment details — and every resource type ([`Buffer`],
-//! [`Stream`], [`Event`], [`Module`], [`Kernel`]) owns its driver handle for a
-//! full lifetime. Contexts are released only after the resources that use
-//! them: the device handle is reference-counted and each resource holds one.
+//! [`PinnedBuffer`], [`ErrorSlot`], [`Stream`], [`Event`], [`Module`],
+//! [`Kernel`]) owns its driver handle for a full lifetime. Contexts are
+//! released only after the resources that use them: the device handle is
+//! reference-counted and each resource holds one.
 //!
 //! # Thread affinity
 //!
@@ -23,10 +24,11 @@
 //!
 //! # Scope
 //!
-//! This slice covers discovery, buffer upload/download, FIFO streams, events,
-//! PTX module loading and kernel launch with the scalar/pointer argument
-//! packer. Device-side error slots, unified memory and the cross-family
-//! interoperability layer belong to later D9 slices.
+//! This slice covers discovery, buffer upload/download, unified and pinned
+//! memory, asynchronous copies, FIFO streams, events, device-side error
+//! slots, PTX module loading and kernel launch with the scalar/pointer
+//! argument packer. The cross-family interoperability layer belongs to a
+//! later D9 slice.
 
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -35,14 +37,18 @@ mod buffer;
 mod device;
 mod driver;
 mod error;
+mod error_slot;
 mod loader;
 mod module;
+mod pinned;
 mod stream;
 mod sys;
 
 pub use buffer::Buffer;
 pub use device::Device;
 pub use driver::Gpu;
-pub use error::{CudaError, GpuError, LoadError};
+pub use error::{CudaError, GpuError, KernelAbort, LoadError};
+pub use error_slot::ErrorSlot;
 pub use module::{Kernel, Module};
+pub use pinned::PinnedBuffer;
 pub use stream::{Arg, Event, LaunchConfig, Stream};

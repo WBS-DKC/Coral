@@ -10,12 +10,13 @@ use std::rc::Rc;
 
 use coralc_device::{Capability, DeviceCapabilities, DeviceId, DeviceInfo, Family};
 
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, Kind};
 use crate::driver::Driver;
 use crate::error::{CudaError, GpuError};
 use crate::module::Module;
+use crate::pinned::PinnedBuffer;
 use crate::stream::Stream;
-use crate::sys::{CUcontext, CUdevice};
+use crate::sys::{CU_MEM_ATTACH_GLOBAL, CUcontext, CUdevice};
 
 /// `CUdevice_attribute` identifiers used during discovery (cuda.h values).
 const ATTR_MAX_THREADS_PER_BLOCK: i32 = 1;
@@ -200,7 +201,46 @@ impl Device {
         self.inner
             .driver
             .check(unsafe { (self.inner.driver.api.cu_mem_alloc)(&mut pointer, bytes) })?;
-        Ok(Buffer::new(self.clone(), pointer, bytes))
+        Ok(Buffer::new(self.clone(), pointer, bytes, Kind::Device))
+    }
+
+    /// Allocates `bytes` of managed (unified) memory shared with the host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GpuError::Unsupported`] when the device has no
+    /// [`Capability::UnifiedMemory`], and a driver [`CudaError`] when the
+    /// allocation fails.
+    pub fn allocate_unified(&self, bytes: usize) -> Result<Buffer, GpuError> {
+        if !self
+            .inner
+            .info
+            .capabilities()
+            .contains(Capability::UnifiedMemory)
+        {
+            return Err(GpuError::Unsupported {
+                capability: Capability::UnifiedMemory,
+            });
+        }
+        self.make_current()?;
+        let mut pointer = 0;
+        // SAFETY: `pointer` is a valid out-pointer; managed memory is released
+        // by `Buffer::drop` through `cuMemFree`.
+        self.inner.driver.check(unsafe {
+            (self.inner.driver.api.cu_mem_alloc_managed)(&mut pointer, bytes, CU_MEM_ATTACH_GLOBAL)
+        })?;
+        Ok(Buffer::new(self.clone(), pointer, bytes, Kind::Unified))
+    }
+
+    /// Allocates `bytes` of pinned (page-locked) host memory mapped into this
+    /// device's address space.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver [`CudaError`] when the allocation or the mapping
+    /// fails.
+    pub fn allocate_pinned(&self, bytes: usize) -> Result<PinnedBuffer, GpuError> {
+        PinnedBuffer::new(self.clone(), bytes)
     }
 
     /// Creates one FIFO stream on this device.

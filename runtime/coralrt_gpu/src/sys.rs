@@ -33,6 +33,16 @@ pub(crate) const CUDA_SUCCESS: CUresult = 0;
 /// Flags of `cuStreamCreate` and `cuEventCreate` used by this crate.
 pub(crate) const CREATE_DEFAULT: u32 = 0;
 
+/// `CU_MEM_ATTACH_GLOBAL`: managed memory is attached to every context.
+pub(crate) const CU_MEM_ATTACH_GLOBAL: u32 = 0x1;
+
+/// `CU_MEMHOSTALLOC_PORTABLE`: pinned memory is portable across contexts.
+pub(crate) const CU_MEMHOSTALLOC_PORTABLE: u32 = 0x01;
+
+/// `CU_MEMHOSTALLOC_DEVICEMAP`: pinned memory maps into the device address
+/// space, so `cuMemHostGetDevicePointer` yields a usable device address.
+pub(crate) const CU_MEMHOSTALLOC_DEVICEMAP: u32 = 0x02;
+
 type LaunchKernelFn = unsafe extern "system" fn(
     CUfunction,
     u32,
@@ -65,11 +75,24 @@ pub(crate) struct Api {
     pub(crate) cu_ctx_set_current: unsafe extern "system" fn(CUcontext) -> CUresult,
     pub(crate) cu_ctx_synchronize: unsafe extern "system" fn() -> CUresult,
     pub(crate) cu_mem_alloc: unsafe extern "system" fn(*mut CUdeviceptr, usize) -> CUresult,
+    pub(crate) cu_mem_alloc_managed:
+        unsafe extern "system" fn(*mut CUdeviceptr, usize, u32) -> CUresult,
     pub(crate) cu_mem_free: unsafe extern "system" fn(CUdeviceptr) -> CUresult,
+    pub(crate) cu_mem_host_alloc:
+        unsafe extern "system" fn(*mut *mut c_void, usize, u32) -> CUresult,
+    pub(crate) cu_mem_host_get_device_pointer:
+        unsafe extern "system" fn(*mut CUdeviceptr, *mut c_void, u32) -> CUresult,
+    pub(crate) cu_mem_free_host: unsafe extern "system" fn(*mut c_void) -> CUresult,
+    pub(crate) cu_mem_prefetch:
+        unsafe extern "system" fn(CUdeviceptr, usize, CUdevice, CUstream) -> CUresult,
     pub(crate) cu_memcpy_h_to_d:
         unsafe extern "system" fn(CUdeviceptr, *const c_void, usize) -> CUresult,
     pub(crate) cu_memcpy_d_to_h:
         unsafe extern "system" fn(*mut c_void, CUdeviceptr, usize) -> CUresult,
+    pub(crate) cu_memcpy_h_to_d_async:
+        unsafe extern "system" fn(CUdeviceptr, *const c_void, usize, CUstream) -> CUresult,
+    pub(crate) cu_memcpy_d_to_h_async:
+        unsafe extern "system" fn(*mut c_void, CUdeviceptr, usize, CUstream) -> CUresult,
     pub(crate) cu_module_load_data:
         unsafe extern "system" fn(*mut CUmodule, *const c_void) -> CUresult,
     pub(crate) cu_module_unload: unsafe extern "system" fn(CUmodule) -> CUresult,
@@ -106,9 +129,25 @@ impl Api {
             cu_ctx_set_current: resolve(library, &["cuCtxSetCurrent"])?,
             cu_ctx_synchronize: resolve(library, &["cuCtxSynchronize"])?,
             cu_mem_alloc: resolve(library, &["cuMemAlloc_v2", "cuMemAlloc"])?,
+            cu_mem_alloc_managed: resolve(library, &["cuMemAllocManaged"])?,
             cu_mem_free: resolve(library, &["cuMemFree_v2", "cuMemFree"])?,
+            cu_mem_host_alloc: resolve(library, &["cuMemHostAlloc"])?,
+            cu_mem_host_get_device_pointer: resolve(
+                library,
+                &["cuMemHostGetDevicePointer_v2", "cuMemHostGetDevicePointer"],
+            )?,
+            cu_mem_free_host: resolve(library, &["cuMemFreeHost"])?,
+            cu_mem_prefetch: resolve(library, &["cuMemPrefetchAsync"])?,
             cu_memcpy_h_to_d: resolve(library, &["cuMemcpyHtoD_v2", "cuMemcpyHtoD"])?,
             cu_memcpy_d_to_h: resolve(library, &["cuMemcpyDtoH_v2", "cuMemcpyDtoH"])?,
+            cu_memcpy_h_to_d_async: resolve(
+                library,
+                &["cuMemcpyHtoDAsync_v2", "cuMemcpyHtoDAsync"],
+            )?,
+            cu_memcpy_d_to_h_async: resolve(
+                library,
+                &["cuMemcpyDtoHAsync_v2", "cuMemcpyDtoHAsync"],
+            )?,
             cu_module_load_data: resolve(library, &["cuModuleLoadData"])?,
             cu_module_unload: resolve(library, &["cuModuleUnload"])?,
             cu_module_get_function: resolve(library, &["cuModuleGetFunction"])?,

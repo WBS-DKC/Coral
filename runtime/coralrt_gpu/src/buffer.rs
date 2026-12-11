@@ -6,6 +6,15 @@ use crate::device::Device;
 use crate::error::GpuError;
 use crate::sys::CUdeviceptr;
 
+/// Where a buffer's memory lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Device memory (`cuMemAlloc`).
+    Device,
+    /// Managed memory shared with the host (`cuMemAllocManaged`).
+    Unified,
+}
+
 /// One device-memory allocation.
 ///
 /// The buffer owns the allocation for its lifetime: host uploads and
@@ -16,6 +25,7 @@ pub struct Buffer {
     device: Device,
     pointer: CUdeviceptr,
     len: usize,
+    kind: Kind,
 }
 
 impl fmt::Debug for Buffer {
@@ -30,11 +40,12 @@ impl fmt::Debug for Buffer {
 }
 
 impl Buffer {
-    pub(crate) fn new(device: Device, pointer: CUdeviceptr, len: usize) -> Self {
+    pub(crate) fn new(device: Device, pointer: CUdeviceptr, len: usize, kind: Kind) -> Self {
         Self {
             device,
             pointer,
             len,
+            kind,
         }
     }
 
@@ -49,6 +60,12 @@ impl Buffer {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Whether this is a managed allocation shared with the host.
+    #[must_use]
+    pub fn is_unified(&self) -> bool {
+        self.kind == Kind::Unified
     }
 
     /// Raw device address, for kernel parameters and view offsets.

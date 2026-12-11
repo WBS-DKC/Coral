@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use coralc_device::NoSuitableDevice;
+use coralc_device::{Capability, NoSuitableDevice};
 
 use crate::sys::CUresult;
 
@@ -77,6 +77,43 @@ impl fmt::Display for CudaError {
 
 impl std::error::Error for CudaError {}
 
+/// An error a kernel reported through its error slot.
+///
+/// Slot ABI: the kernel stores a nonzero `code` (first writer wins) and an
+/// optional `payload` — for example the index of the failing element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelAbort {
+    /// Kernel-defined error code; zero never appears here.
+    pub code: u32,
+    /// Kernel-defined payload.
+    pub payload: u32,
+}
+
+impl fmt::Display for KernelAbort {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "kernel aborted with code {} (payload {})",
+            self.code, self.payload
+        )
+    }
+}
+
+impl std::error::Error for KernelAbort {}
+
+/// Driver statuses that report a device-side execution failure.
+///
+/// These surface as [`GpuError::Trap`] at synchronisation points instead of a
+/// plain driver error, matching the language's `gpu::Error::Trap` (§10.4).
+pub(crate) fn is_trap_status(code: CUresult) -> bool {
+    matches!(
+        code,
+        // CUDA_ERROR_ILLEGAL_ADDRESS, LAUNCH_OUT_OF_RESOURCES, LAUNCH_TIMEOUT,
+        // ASSERT, ILLEGAL_INSTRUCTION, LAUNCH_FAILED (cuda.h CUresult values).
+        700 | 701 | 702 | 710 | 715 | 719
+    )
+}
+
 /// Runtime failure of one GPU operation.
 #[derive(Debug, thiserror::Error)]
 pub enum GpuError {
@@ -89,6 +126,12 @@ pub enum GpuError {
     /// A launch configuration exceeds the selected device's limits.
     #[error("{0}")]
     NoSuitable(#[from] NoSuitableDevice),
+    /// A synchronisation reported a device-side execution failure.
+    #[error("device trap: {0}")]
+    Trap(CudaError),
+    /// A kernel reported an error through its error slot.
+    #[error("{0}")]
+    Aborted(KernelAbort),
     /// A resource belongs to a different device than the operation target.
     #[error("expected a device-{expected} resource, found a device-{found} one")]
     DeviceMismatch {
@@ -105,4 +148,13 @@ pub enum GpuError {
         /// Bytes the buffer holds.
         available: usize,
     },
+    /// The selected device lacks a capability the operation requires.
+    #[error("the selected device does not support the `{}` capability", capability.name())]
+    Unsupported {
+        /// Capability the device would need.
+        capability: Capability,
+    },
+    /// Prefetch was requested for a non-unified buffer.
+    #[error("prefetch requires a unified-memory buffer")]
+    NotUnified,
 }

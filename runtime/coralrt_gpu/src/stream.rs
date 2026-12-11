@@ -6,9 +6,10 @@ use coralc_device::{NoSuitableDevice, RequirementSet};
 
 use crate::buffer::Buffer;
 use crate::device::Device;
-use crate::error::GpuError;
+use crate::error::{GpuError, is_trap_status};
+use crate::error_slot::ErrorSlot;
 use crate::module::Kernel;
-use crate::sys::{CREATE_DEFAULT, CUevent, CUstream};
+use crate::sys::{CREATE_DEFAULT, CUdevice, CUevent, CUstream};
 
 /// Geometry of one kernel launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,10 +40,12 @@ impl LaunchConfig {
 /// execution-model ABI the device entry points and the host-side launcher
 /// share. [`Arg::Buffer`] passes the buffer's device address, matching
 /// pointer parameters of device PTX; scalars fill the cell from byte zero.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum Arg<'a> {
     /// Device address of a buffer allocated by this runtime.
     Buffer(&'a Buffer),
+    /// Device address of an error slot's status cell.
+    ErrorSlot(&'a ErrorSlot),
     /// A raw device address, for views into a buffer.
     Address(u64),
     /// Unsigned 8-bit scalar.
@@ -72,6 +75,7 @@ impl Arg<'_> {
         let mut cell = [0u8; 8];
         match self {
             Arg::Buffer(buffer) => cell = buffer.device_address().to_le_bytes(),
+            Arg::ErrorSlot(slot) => cell = slot.device_address().to_le_bytes(),
             Arg::Address(address) => cell = address.to_le_bytes(),
             Arg::U64(value) => cell = value.to_le_bytes(),
             Arg::I64(value) => cell = value.to_le_bytes(),
@@ -162,12 +166,154 @@ impl Stream {
     ///
     /// # Errors
     ///
-    /// Returns the first driver error among the completed operations.
+    /// Returns [`GpuError::Trap`] when the driver reports a device-side
+    /// execution failure (kernel trap, illegal address or instruction), the
+    /// first driver error among the completed operations otherwise.
     pub fn synchronize(&self) -> Result<(), GpuError> {
         self.device.make_current()?;
         let driver = self.device.driver();
         // SAFETY: the handle is live and belongs to the current context.
-        driver.check(unsafe { (driver.api.cu_stream_synchronize)(self.handle) })?;
+        let status = unsafe { (driver.api.cu_stream_synchronize)(self.handle) };
+        match driver.check(status) {
+            Ok(()) => Ok(()),
+            Err(error) if is_trap_status(error.code()) => Err(GpuError::Trap(error)),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Synchronises and joins the errors of every slot.
+    ///
+    /// Device-side errors win over host-side reads: after the stream drains,
+    /// the first non-empty slot surfaces as [`GpuError::Aborted`]. Clear the
+    /// slots before queueing the next batch of launches.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GpuError::DeviceMismatch`] for slots of another device,
+    /// [`GpuError::Trap`] or a driver error from the synchronisation, and
+    /// [`GpuError::Aborted`] for the first reported kernel error.
+    pub fn synchronize_with(&self, slots: &[&ErrorSlot]) -> Result<(), GpuError> {
+        for slot in slots {
+            self.check_device(slot.buffer().device())?;
+        }
+        self.synchronize()?;
+        for slot in slots {
+            if let Some(abort) = slot.read()? {
+                return Err(GpuError::Aborted(abort));
+            }
+        }
+        Ok(())
+    }
+
+    /// Queues an asynchronous host-to-device copy of `src` into `buffer`.
+    ///
+    /// # Safety
+    ///
+    /// `src` must stay alive and unmodified until this stream is
+    /// synchronised, and no device work may read the destination before the
+    /// copy completes. Safe code reaches this contract through
+    /// [`PinnedBuffer`](crate::PinnedBuffer) and the language's copy lowering.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GpuError::DeviceMismatch`] for a buffer of another device,
+    /// [`GpuError::BufferOverrun`] when `src` exceeds the buffer, and the
+    /// driver error when the copy cannot be queued.
+    pub unsafe fn copy_to_device_async(&self, buffer: &Buffer, src: &[u8]) -> Result<(), GpuError> {
+        self.check_device(buffer.device())?;
+        if src.len() > buffer.len() {
+            return Err(GpuError::BufferOverrun {
+                requested: src.len(),
+                available: buffer.len(),
+            });
+        }
+        if src.is_empty() {
+            return Ok(());
+        }
+        self.device.make_current()?;
+        let driver = self.device.driver();
+        // SAFETY: the destination holds `buffer.len()` bytes, which the bound
+        // above keeps at least `src.len()`; the caller guarantees `src` and
+        // the destination stay untouched until synchronisation.
+        driver.check(unsafe {
+            (driver.api.cu_memcpy_h_to_d_async)(
+                buffer.device_address(),
+                src.as_ptr().cast(),
+                src.len(),
+                self.handle,
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Queues an asynchronous device-to-host copy into `dst`.
+    ///
+    /// # Safety
+    ///
+    /// `dst` must stay unmodified and unread until this stream is
+    /// synchronised.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GpuError::DeviceMismatch`] for a buffer of another device,
+    /// [`GpuError::BufferOverrun`] when `dst` exceeds the buffer, and the
+    /// driver error when the copy cannot be queued.
+    pub unsafe fn copy_to_host_async(
+        &self,
+        buffer: &Buffer,
+        dst: &mut [u8],
+    ) -> Result<(), GpuError> {
+        self.check_device(buffer.device())?;
+        if dst.len() > buffer.len() {
+            return Err(GpuError::BufferOverrun {
+                requested: dst.len(),
+                available: buffer.len(),
+            });
+        }
+        if dst.is_empty() {
+            return Ok(());
+        }
+        self.device.make_current()?;
+        let driver = self.device.driver();
+        // SAFETY: `dst` is writable for `dst.len()` bytes and the source holds
+        // `buffer.len()` bytes, which the bound above keeps at least as large;
+        // the caller guarantees `dst` stays untouched until synchronisation.
+        driver.check(unsafe {
+            (driver.api.cu_memcpy_d_to_h_async)(
+                dst.as_mut_ptr().cast(),
+                buffer.device_address(),
+                dst.len(),
+                self.handle,
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Asks the driver to migrate a unified buffer to this device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GpuError::DeviceMismatch`] for a buffer of another device,
+    /// [`GpuError::NotUnified`] for device-only buffers, and the driver error
+    /// when the prefetch cannot be queued.
+    pub fn prefetch(&self, buffer: &Buffer) -> Result<(), GpuError> {
+        self.check_device(buffer.device())?;
+        if !buffer.is_unified() {
+            return Err(GpuError::NotUnified);
+        }
+        self.device.make_current()?;
+        let ordinal = CUdevice::try_from(self.device.ordinal()).unwrap_or(CUdevice::MAX);
+        let driver = self.device.driver();
+        // SAFETY: the buffer spans `len` managed bytes and the stream handle
+        // is live; the driver accepts the device ordinal of this context.
+        driver.check(unsafe {
+            (driver.api.cu_mem_prefetch)(
+                buffer.device_address(),
+                buffer.len(),
+                ordinal,
+                self.handle,
+            )
+        })?;
         Ok(())
     }
 
@@ -191,12 +337,17 @@ impl Stream {
             });
         }
         for arg in args {
-            if let Arg::Buffer(buffer) = arg
-                && !self.device.same(buffer.device())
+            let found = match arg {
+                Arg::Buffer(buffer) => Some(buffer.device()),
+                Arg::ErrorSlot(slot) => Some(slot.buffer().device()),
+                _ => None,
+            };
+            if let Some(other) = found
+                && !self.device.same(other)
             {
                 return Err(GpuError::DeviceMismatch {
                     expected: self.device.ordinal(),
-                    found: buffer.device().ordinal(),
+                    found: other.ordinal(),
                 });
             }
         }
