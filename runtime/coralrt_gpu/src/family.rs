@@ -124,7 +124,7 @@ impl DeviceSet {
 
         let vulkan = match Vulkan::load() {
             Ok(vulkan) => Some(vulkan),
-            Err(VkError::Load(VkLoadError::LibraryNotFound { .. })) => None,
+            Err(VkError::Load(VkLoadError::LibraryNotFound { .. } | VkLoadError::NoDriver)) => None,
             Err(error) => return Err(error.into()),
         };
         let vulkan = match vulkan {

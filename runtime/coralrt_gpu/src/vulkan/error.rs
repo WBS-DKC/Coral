@@ -10,6 +10,12 @@ pub enum VkLoadError {
         /// Candidate library names that were probed.
         tried: &'static str,
     },
+    /// The loader was found but no driver (ICD) backs it.
+    ///
+    /// A loader installation without a registered ICD rejects every instance
+    /// at the Vulkan 1.0 floor with `VK_ERROR_INCOMPATIBLE_DRIVER`, so the
+    /// host has no usable Vulkan implementation.
+    NoDriver,
     /// The loader was found but an entry point is missing.
     MissingSymbol {
         /// Name of the entry point.
@@ -22,6 +28,12 @@ impl fmt::Display for VkLoadError {
         match self {
             Self::LibraryNotFound { tried } => {
                 write!(f, "no Vulkan loader found (tried {tried})")
+            }
+            Self::NoDriver => {
+                write!(
+                    f,
+                    "the Vulkan loader is installed but no driver (ICD) is registered"
+                )
             }
             Self::MissingSymbol { name } => {
                 write!(f, "the Vulkan loader does not export `{name}`")

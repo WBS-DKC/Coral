@@ -3,6 +3,24 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# Every stage's output goes to a tee'd log so a failure can surface the
+# relevant lines as a GitHub annotation (public, unlike the raw job log).
+ci_log="$(mktemp -t coral-ci-XXXXXX.log)"
+stage_name="initialisation"
+stage() {
+    stage_name="$1"
+    echo "==> $1"
+}
+on_error() {
+    local status=$?
+    local tail_text
+    tail_text="$(tail -n 25 "$ci_log" 2>/dev/null | tr '\n' '~' | sed 's/%/%25/g' | cut -c1-800)"
+    echo "::error title=ci.sh failed (${stage_name}, exit ${status})::${tail_text}"
+    exit "$status"
+}
+trap on_error ERR
+exec > >(tee "$ci_log") 2>&1
+
 export RUSTFLAGS="${RUSTFLAGS:-} -D warnings"
 export RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D warnings"
 
@@ -18,6 +36,10 @@ export RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D warnings"
 # fails with `could not find native static library Polly`, so the libPolly
 # archive is part of the detection.
 llvm_prefix="${LLVM_SYS_211_PREFIX:-}"
+# Environment values are sometimes pasted with surrounding quotes, which
+# would make every path probe fail; tolerate them.
+llvm_prefix="${llvm_prefix%\"}"
+llvm_prefix="${llvm_prefix#\"}"
 llvm_rejected=""
 llvm_usable() {
     local prefix="$1"
@@ -66,16 +88,16 @@ else
     echo "==> LLVM 21 not found: building the backend stub and skipping the driver's llvm feature."
 fi
 
-echo "==> cargo fmt --all -- --check"
+stage "cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
-echo "==> cargo clippy"
+stage "cargo clippy"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
 if [[ ${#driver_llvm_args[@]} -gt 0 ]]; then
-    echo "==> cargo clippy (backend with the llvm feature)"
+    stage "cargo clippy (backend with the llvm feature)"
     cargo clippy -p coralc_codegen_llvm --features llvm --all-targets --locked -- -D warnings
-    echo "==> cargo clippy (GPU backend with the llvm feature)"
+    stage "cargo clippy (GPU backend with the llvm feature)"
     cargo clippy -p coralc_codegen_gpu --features llvm --all-targets --locked -- -D warnings
 fi
 
@@ -86,28 +108,28 @@ fi
 # driver tests below.
 runtime_manifest="runtime/coralrt_core/Cargo.toml"
 
-echo "==> cargo fmt (coralrt_core)"
+stage "cargo fmt (coralrt_core)"
 cargo fmt --manifest-path "$runtime_manifest" --all -- --check
 
-echo "==> cargo clippy (coralrt_core)"
+stage "cargo clippy (coralrt_core)"
 cargo clippy --manifest-path "$runtime_manifest" --lib --locked -- -D warnings
 
-echo "==> cargo build (coralrt_core)"
+stage "cargo build (coralrt_core)"
 cargo build --manifest-path "$runtime_manifest" --locked
 
-echo "==> cargo test"
+stage "cargo test"
 cargo test --workspace --all-targets --locked
 
 if [[ ${#driver_llvm_args[@]} -gt 0 ]]; then
-    echo "==> cargo test (driver with the llvm feature)"
+    stage "cargo test (driver with the llvm feature)"
     cargo test "${driver_llvm_args[@]}" --all-targets --locked
-    echo "==> cargo test (backend with the llvm feature)"
+    stage "cargo test (backend with the llvm feature)"
     cargo test -p coralc_codegen_llvm --features llvm --all-targets --locked
-    echo "==> cargo test (GPU backend with the llvm feature)"
+    stage "cargo test (GPU backend with the llvm feature)"
     cargo test -p coralc_codegen_gpu --features llvm --all-targets --locked
 fi
 
-echo "==> cargo test --doc"
+stage "cargo test --doc"
 metadata="$(cargo metadata --no-deps --locked --format-version 1)"
 if grep -q '"kind":\["lib"\]' <<<"$metadata"; then
     cargo test --workspace --doc --locked
@@ -115,17 +137,17 @@ else
     echo "No library targets; doc tests skipped."
 fi
 
-echo "==> cargo doc"
+stage "cargo doc"
 cargo doc --workspace --no-deps --document-private-items --locked
 
 if [[ ${#driver_llvm_args[@]} -gt 0 ]]; then
-    echo "==> cargo doc (backend with the llvm feature)"
+    stage "cargo doc (backend with the llvm feature)"
     cargo doc -p coralc_codegen_llvm --features llvm --no-deps --document-private-items --locked
-    echo "==> cargo doc (GPU backend with the llvm feature)"
+    stage "cargo doc (GPU backend with the llvm feature)"
     cargo doc -p coralc_codegen_gpu --features llvm --no-deps --document-private-items --locked
 fi
 
-echo "==> cargo build"
+stage "cargo build"
 cargo build --workspace --locked
 
 echo "CI checks passed."

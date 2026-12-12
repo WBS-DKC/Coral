@@ -87,9 +87,10 @@ fn device_image(text: &str) -> (Vec<u8>, String) {
 
 /// Loads Vulkan and enumerates the compute devices.
 ///
-/// Returns `None` when the host has no Vulkan loader or no physical device —
-/// the CI virtual machine case — after asserting that absence is reported as
-/// the structured library error naming the Vulkan candidates.
+/// Returns `None` when the host has no usable Vulkan implementation — no
+/// loader, a loader without a registered ICD, or no physical device — after
+/// asserting that a missing loader is reported as the structured library
+/// error naming the Vulkan candidates.
 fn hardware() -> Option<(Vulkan, Vec<coralc_device::DeviceInfo>)> {
     let vulkan = match Vulkan::load() {
         Ok(vulkan) => vulkan,
@@ -100,6 +101,7 @@ fn hardware() -> Option<(Vulkan, Vec<coralc_device::DeviceInfo>)> {
             );
             return None;
         }
+        Err(VkError::Load(VkLoadError::NoDriver)) => return None,
         Err(error) => panic!("the Vulkan loader exists but initialization failed: {error}"),
     };
     match vulkan.devices() {

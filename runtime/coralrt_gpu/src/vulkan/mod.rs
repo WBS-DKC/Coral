@@ -87,8 +87,9 @@ impl Vulkan {
     /// # Errors
     ///
     /// Returns [`VkLoadError::LibraryNotFound`] when no platform loader is
-    /// installed, [`VkLoadError::MissingSymbol`] when a required entry point
-    /// is absent, or [`VkError::Status`] when instance creation fails.
+    /// installed, [`VkLoadError::NoDriver`] when the loader has no registered
+    /// ICD, [`VkLoadError::MissingSymbol`] when a required entry point is
+    /// absent, or [`VkError::Status`] when instance creation fails.
     pub fn load() -> Result<Self, VkError> {
         let library =
             Library::open_named(CANDIDATES).ok_or(VkLoadError::LibraryNotFound { tried: TRIED })?;
@@ -130,6 +131,11 @@ impl Vulkan {
             // the compatibility floor.
             app.api_version = API_VERSION_1_0;
             result = unsafe { create_instance(&instance_info(&app), null(), &mut instance) };
+        }
+        if result == VK_ERROR_INCOMPATIBLE_DRIVER {
+            // Rejected even at the 1.0 floor: the loader found no ICD behind
+            // it, so the host has no usable Vulkan implementation.
+            return Err(VkLoadError::NoDriver.into());
         }
         check(result)?;
 
