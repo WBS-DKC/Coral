@@ -10,3 +10,12 @@
 Thumbs.db
 *.exe
 *.obj
+# Review files, pipeline reports and scratch fixtures stay local.
+Coral_编译器_*_review_*.md
+Coral_编译器_D*准备_review_*.md
+Coral_编译器_D6_代码审计报告.md
+Coral_编译器_D8_JIT策略实验报告.md
+LLVM工具链部署-Windows.md
+13ecaa8.log
+/MyTest/
+/MyTest2/

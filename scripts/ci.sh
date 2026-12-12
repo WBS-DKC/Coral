@@ -11,23 +11,57 @@ export RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D warnings"
 # The backend crate's real lowering lives behind its `llvm` feature; without
 # an LLVM installation every stage builds the stub, and the driver's `llvm`
 # feature plus the feature-enabled backend stages are skipped instead.
+#
+# A usable prefix needs `llvm-config` reporting major version 21 and — on
+# Linux — the static archives `llvm-sys` links. Ubuntu images can carry a
+# shared-only LLVM 21 whose llvm-config probe succeeds but whose final link
+# fails with `could not find native static library Polly`, so the libPolly
+# archive is part of the detection.
 llvm_prefix="${LLVM_SYS_211_PREFIX:-}"
-if [[ -z "$llvm_prefix" ]]; then
+llvm_rejected=""
+llvm_usable() {
+    local prefix="$1"
+    [[ -x "$prefix/bin/llvm-config" ]] || return 1
+    local version
+    version="$("$prefix/bin/llvm-config" --version 2>/dev/null)" || return 1
+    [[ "$version" == 21.* ]] || return 1
+    if [[ "$(uname)" == "Linux" ]]; then
+        local libdir
+        libdir="$("$prefix/bin/llvm-config" --libdir)" || return 1
+        [[ -f "$libdir/libPolly.a" ]] || return 1
+    fi
+}
+if [[ -n "$llvm_prefix" ]]; then
+    if ! llvm_usable "$llvm_prefix"; then
+        llvm_rejected="$llvm_prefix"
+        llvm_prefix=""
+    fi
+else
     for candidate in /usr/lib/llvm-21 /usr/local/opt/llvm-21 /opt/homebrew/opt/llvm-21; do
         if [[ -x "$candidate/bin/llvm-config" ]]; then
-            llvm_prefix="$candidate"
-            break
+            if llvm_usable "$candidate"; then
+                llvm_prefix="$candidate"
+                break
+            fi
+            llvm_rejected="$candidate"
         fi
     done
 fi
 if [[ -z "$llvm_prefix" ]] && command -v llvm-config-21 >/dev/null 2>&1; then
-    llvm_prefix="$(llvm-config-21 --prefix)"
+    candidate="$(llvm-config-21 --prefix)"
+    if llvm_usable "$candidate"; then
+        llvm_prefix="$candidate"
+    else
+        llvm_rejected="$candidate"
+    fi
 fi
 driver_llvm_args=()
 if [[ -n "$llvm_prefix" ]]; then
     export LLVM_SYS_211_PREFIX="$llvm_prefix"
     echo "==> LLVM 21 found at $llvm_prefix: the LLVM backend is part of every stage."
     driver_llvm_args=(-p coralc_driver --features llvm)
+elif [[ -n "$llvm_rejected" ]]; then
+    echo "==> LLVM 21 at $llvm_rejected cannot link statically (no libPolly.a): building the backend stub and skipping the driver's llvm feature."
 else
     echo "==> LLVM 21 not found: building the backend stub and skipping the driver's llvm feature."
 fi

@@ -4,7 +4,7 @@
 //! documented modes. On hosts without the driver they assert the structured
 //! [`LoadError::LibraryNotFound`] report (so the CI Linux VM verifies the
 //! absence path explicitly). On hosts with a usable driver they run
-//! discovery, buffer upload/download, a hand-written PTX kernel launch,
+//! discovery, buffer upload/download, a handwritten PTX kernel launch,
 //! event timing, error slots, unified/prefetch and pinned async copies
 //! against the real driver. The PTX fixtures need no CUDA toolkit: the
 //! driver's PTX JIT consumes them directly.

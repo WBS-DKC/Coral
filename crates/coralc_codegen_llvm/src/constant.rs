@@ -8,7 +8,7 @@ use coralc_codegen::abi::{LayoutKind, ScalarKind, layout_of};
 use coralc_codegen::literals::{
     char_code, fits_signed, fits_unsigned, invalid_constant, parse_float, parse_int, parse_uint,
 };
-use coralc_codegen::{CodegenError, Target};
+use coralc_codegen::{CodegenError, Target, unsupported_type};
 use coralc_typeck::Ty;
 use llvm_sys::prelude::LLVMValueRef;
 
@@ -82,11 +82,5 @@ pub(crate) fn constant(
             emitter.const_pointer(value)
         }
         LayoutKind::Unit | LayoutKind::Record(_) => Err(unsupported_type(ty)),
-    }
-}
-
-fn unsupported_type(ty: &Ty) -> CodegenError {
-    CodegenError::UnsupportedType {
-        ty: format!("{ty:?}"),
     }
 }

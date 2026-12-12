@@ -50,3 +50,18 @@ pub enum CodegenError {
         detail: String,
     },
 }
+
+/// Builds the unsupported-MIR error for `instance`.
+pub fn unsupported_mir(instance: &str, detail: impl Into<String>) -> CodegenError {
+    CodegenError::UnsupportedMir {
+        instance: instance.to_owned(),
+        detail: detail.into(),
+    }
+}
+
+/// Builds the unsupported-type error for `ty`.
+pub fn unsupported_type(ty: &coralc_typeck::Ty) -> CodegenError {
+    CodegenError::UnsupportedType {
+        ty: format!("{ty:?}"),
+    }
+}

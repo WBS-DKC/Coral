@@ -569,6 +569,23 @@ fn emit_exe_runs_proc_calls_with_omitted_annotations() {
 }
 
 #[test]
+fn check_reports_trust_claims_as_warnings() {
+    let dir = TempDir::new().expect("temp dir");
+    let source = "tag checked;\n\n\
+                  fn data_check(a: i32) -> i32 with checked {\n    \
+                  let t <- if a < 0 { 0 } else { a };\n    trust t: checked;\n    t\n}\n\n\
+                  fn main() {\n    let a <- -1;\n    let b <- data_check(a);\n    b#checked;\n}\n";
+    let path = write(&dir, "trust.coral", source);
+    let output = run(&["--check", &path]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("W-TAG-001"),
+        "a `trust` claim warns without failing: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn emit_exe_writes_to_stdout() {
     let dir = TempDir::new().expect("temp dir");
     let source = "fn main() -> i32 {

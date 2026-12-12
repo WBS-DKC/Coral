@@ -15,11 +15,12 @@
 //! index order, running each block only for the lanes parked at it, and the
 //! rendezvous itself is hoisted to a slot every lane still in the pass
 //! executes. A per-lane switch lets lanes that skipped an `if` arm reach the
-//! barrier state a dispatch iteration before the lanes inside the arm, which
-//! executes `OpControlBarrier` under a partial mask — undefined behaviour in
-//! SPIR-V, miscompiled by drivers at some workgroup sizes. The sweep keeps
-//! every barrier in convergent control flow: lanes never leave the pass until
-//! a workgroup-wide arrival count shows that every lane has returned.
+//! barrier state a dispatch iteration before the lanes inside the arm. That
+//! executes `OpControlBarrier` under a partial mask, which is undefined
+//! behaviour in SPIR-V and is miscompiled by drivers at some workgroup sizes.
+//! The sweep keeps every barrier in convergent control flow: lanes never
+//! leave the pass until a workgroup-wide arrival count shows that every lane
+//! has returned.
 //!
 //! Element reads arrive from MIR as `Clone::clone` intrinsic calls on an
 //! indexed place and element writes as assignments with an `Index`
@@ -30,10 +31,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use coralc_ast::expressions::{BinaryOpKind, UnaryOpKind};
-use coralc_codegen::CodegenError;
-use coralc_codegen::abi::bitwise_copyable;
 use coralc_codegen::literals::{fits_signed, fits_unsigned, parse_float, parse_int, parse_uint};
 use coralc_codegen::symbols::mangle;
+use coralc_codegen::{BodyLocals, CodegenError, unsupported_mir as unsupported, unsupported_type};
 use coralc_mir::{
     AggregateKind, BlockId, Body, Callee, DropKind, Local, Operand, Place, Projection, Rvalue,
     Statement, StatementKind, Terminator, TerminatorKind,
@@ -95,21 +95,6 @@ enum Slot {
         shape: Shape,
         len: u32,
     },
-}
-
-/// Builds the error for a type outside the device slice.
-fn unsupported_type(ty: &Ty) -> CodegenError {
-    CodegenError::UnsupportedType {
-        ty: format!("{ty:?}"),
-    }
-}
-
-/// Builds an unsupported-MIR error for `instance`.
-fn unsupported(instance: &str, detail: impl Into<String>) -> CodegenError {
-    CodegenError::UnsupportedMir {
-        instance: instance.to_owned(),
-        detail: detail.into(),
-    }
 }
 
 /// Builds a backend error for `instance`.
@@ -699,6 +684,12 @@ struct Lowerer<'a> {
     globals: Vec<u32>,
 }
 
+impl<'a> BodyLocals for Lowerer<'a> {
+    fn body(&self) -> &Body {
+        self.body
+    }
+}
+
 impl<'a> Lowerer<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1211,14 +1202,6 @@ impl<'a> Lowerer<'a> {
                     format!("shared handle {local} has no workgroup variable"),
                 )
             })
-    }
-
-    /// Whether any device local of this body needs a destructor.
-    fn needs_drop_glue(&self) -> bool {
-        self.body
-            .locals
-            .iter()
-            .any(|local| local.drop_kind == DropKind::Drop && !bitwise_copyable(&local.ty))
     }
 
     fn statement(&mut self, statement: &Statement) -> Result<(), CodegenError> {

@@ -1,4 +1,4 @@
-//! End-to-end tests of the multi-family device registry.
+//! End-to-end tests of the multifamily device registry.
 //!
 //! Discovery depends on the host: tests that need hardware skip when no
 //! family reports a device, while the registry invariants (dense ids,

@@ -49,18 +49,7 @@ impl Buffer {
         }
     }
 
-    /// Allocation size in bytes.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Whether the allocation is empty; allocations are always non-empty
-    /// because the driver rejects zero-byte requests.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
+    len_accessors!();
 
     /// Whether this is a managed allocation shared with the host.
     #[must_use]

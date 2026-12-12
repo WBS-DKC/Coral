@@ -19,16 +19,13 @@
 use std::ffi::c_void;
 use std::fmt;
 
-use coralc_device::Capability;
-#[cfg(windows)]
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-
 use crate::device::Device;
 use crate::error::GpuError;
 use crate::stream::Stream;
 #[cfg(windows)]
 use crate::sys::{
     CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_WIN32, CUDAExternalSemaphoreHandleDesc,
+    ObjectAttributes,
 };
 use crate::sys::{
     CU_MEM_ACCESS_FLAGS_PROT_READWRITE, CU_MEM_ALLOC_GRANULARITY_MINIMUM,
@@ -36,6 +33,7 @@ use crate::sys::{
     CUDAExternalSemaphoreSignalParams, CUexternalSemaphore, CUmemAccessDesc, CUmemAllocationProp,
     CUmemGenericAllocationHandle, CUmemLocation,
 };
+use coralc_device::Capability;
 
 /// A CUDA allocation that can be exported to other families.
 ///
@@ -50,18 +48,7 @@ pub struct SharedBuffer {
 }
 
 impl SharedBuffer {
-    /// Mapped capacity in bytes (the requested size rounded up to the
-    /// driver's allocation granularity).
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Whether the allocation is empty; the driver rejects zero sizes.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
+    len_accessors!();
 
     /// Device address kernels receive as their buffer pointer.
     #[must_use]
@@ -204,18 +191,7 @@ impl ExternalBuffer {
         self.handle
     }
 
-    /// Size of the exported allocation in bytes.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Whether the exported allocation is empty; exports always carry a
-    /// non-zero size.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
+    len_accessors!();
 }
 
 #[cfg(windows)]
@@ -315,14 +291,12 @@ impl Device {
         self.make_current()?;
         let driver = self.driver();
         // CUDA 13 rejects a null `win32HandleMetaData` for
-        // `CU_MEM_HANDLE_TYPE_WIN32` with CUDA_ERROR_INVALID_VALUE; an
-        // all-default SECURITY_ATTRIBUTES is the documented in-process scope.
+        // `CU_MEM_HANDLE_TYPE_WIN32` with CUDA_ERROR_INVALID_VALUE and reads
+        // the field as a full `POBJECT_ATTRIBUTES` (48 bytes on Win64): a
+        // plain `SECURITY_ATTRIBUTES` leaves the trailing fields as stack
+        // garbage, which the driver may follow into unmapped memory.
         #[cfg(windows)]
-        let mut attributes = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: std::ptr::null_mut(),
-            bInheritHandle: 0,
-        };
+        let mut attributes = ObjectAttributes::process_scoped();
         let prop = CUmemAllocationProp {
             allocation_type: CU_MEM_ALLOCATION_TYPE_PINNED,
             requested_handle_types: CU_MEM_HANDLE_TYPE_WIN32,
@@ -335,7 +309,7 @@ impl Device {
         #[cfg(windows)]
         let prop = {
             let mut prop = prop;
-            prop.win32_handle_metadata = (&mut attributes as *mut SECURITY_ATTRIBUTES).cast();
+            prop.win32_handle_metadata = (&mut attributes as *mut ObjectAttributes).cast();
             prop
         };
         let mut granularity: usize = 0;

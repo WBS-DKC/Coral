@@ -21,66 +21,54 @@ pub enum Severity {
     Info,
 }
 
-/// Stable error classification such as `E-PAR-001`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ErrorCode(String);
+/// Declares a `String`-backed identifier with `new`/`as_str` accessors and
+/// `From<&str>`/`From<String>` conversions.
+///
+/// The diagnostic vocabulary keeps several string identifiers (`ErrorCode`,
+/// `MessageId`) with one shape; this macro keeps that shape in a single place.
+macro_rules! string_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
 
-impl ErrorCode {
-    /// Creates an error code.
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
+        impl $name {
+            /// Creates the identifier from its value.
+            #[must_use]
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
 
-    /// Returns the code as a string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+            /// Returns the identifier as a string slice.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self::new(value)
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self::new(value)
+            }
+        }
+    };
 }
 
-impl From<&str> for ErrorCode {
-    fn from(value: &str) -> Self {
-        Self::new(value)
-    }
+string_id! {
+    /// Stable error classification such as `E-PAR-001`.
+    ErrorCode
 }
 
-impl From<String> for ErrorCode {
-    fn from(value: String) -> Self {
-        Self::new(value)
-    }
-}
-
-/// Stable message identifier such as `lex.invalid_escape`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct MessageId(String);
-
-impl MessageId {
-    /// Creates a message identifier.
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// Returns the identifier as a string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<&str> for MessageId {
-    fn from(value: &str) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<String> for MessageId {
-    fn from(value: String) -> Self {
-        Self::new(value)
-    }
+string_id! {
+    /// Stable message identifier such as `lex.invalid_escape`.
+    MessageId
 }
 
 /// Typed argument attached to a diagnostic or a label.

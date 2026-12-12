@@ -5,25 +5,12 @@ use std::fmt;
 use coralc_lexer::token::LiteralKind as LexicalLiteralKind;
 use coralc_span::Span;
 
-/// Stable identity of one AST node within a single parse.
-///
-/// Identifiers are assigned deterministically by the parser; the same input
-/// always produces the same identifiers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NodeId(u32);
-
-impl NodeId {
-    /// Creates a node identifier from its raw value.
-    #[must_use]
-    pub const fn new(raw: u32) -> Self {
-        Self(raw)
-    }
-
-    /// Returns the raw value.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0
-    }
+coralc_span::id_type! {
+    /// Stable identity of one AST node within a single parse.
+    ///
+    /// Identifiers are assigned deterministically by the parser; the same
+    /// input always produces the same identifiers.
+    NodeId
 }
 
 impl fmt::Display for NodeId {

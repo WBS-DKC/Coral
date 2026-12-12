@@ -34,22 +34,9 @@ use self::names::normalize;
 /// Opaque external crate roots recognised without a local definition.
 const EXTERNAL_ROOTS: &[&str] = &["std", "core", "alloc"];
 
-/// Stable identity of one definition within a resolve run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DefId(u32);
-
-impl DefId {
-    /// Creates an identifier from its raw value.
-    #[must_use]
-    pub const fn new(raw: u32) -> Self {
-        Self(raw)
-    }
-
-    /// Returns the raw value.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0
-    }
+coralc_span::id_type! {
+    /// Stable identity of one definition within a resolve run.
+    DefId
 }
 
 impl std::fmt::Display for DefId {
@@ -58,25 +45,14 @@ impl std::fmt::Display for DefId {
     }
 }
 
-/// Stable identity of one module within a resolve run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ModuleId(u32);
+coralc_span::id_type! {
+    /// Stable identity of one module within a resolve run.
+    ModuleId
+}
 
 impl ModuleId {
     /// The crate root module.
     pub const ROOT: ModuleId = ModuleId(0);
-
-    /// Creates an identifier from its raw value.
-    #[must_use]
-    pub const fn new(raw: u32) -> Self {
-        Self(raw)
-    }
-
-    /// Returns the raw value.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0
-    }
 }
 
 impl std::fmt::Display for ModuleId {

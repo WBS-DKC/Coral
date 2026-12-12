@@ -15,12 +15,14 @@
 
 pub mod abi;
 mod backend;
+pub mod body;
 mod error;
 pub mod literals;
 pub mod symbols;
 mod target;
 
 pub use backend::{Backend, Linkage, ObjectFormat, ObjectImage, Symbol, SymbolKind};
+pub use body::{BodyLocals, parameter_types};
 pub use coralc_mono::{CodegenUnit, Instance, MonoOutput};
-pub use error::CodegenError;
+pub use error::{CodegenError, unsupported_mir, unsupported_type};
 pub use target::{Endianness, Target};

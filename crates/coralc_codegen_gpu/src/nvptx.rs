@@ -14,12 +14,13 @@
 use std::collections::BTreeSet;
 
 use coralc_ast::expressions::{BinaryOpKind, UnaryOpKind};
-use coralc_codegen::CodegenError;
-use coralc_codegen::abi::bitwise_copyable;
 use coralc_codegen::literals::{
     fits_signed, fits_unsigned, invalid_constant, parse_float, parse_int, parse_uint,
 };
 use coralc_codegen::symbols::mangle;
+use coralc_codegen::{
+    BodyLocals, CodegenError, parameter_types, unsupported_mir as unsupported, unsupported_type,
+};
 use coralc_device::Family;
 use coralc_mir::{
     BlockId, Body, Callee, DropKind, Local, Operand, Place, Projection, Rvalue, Statement,
@@ -227,21 +228,6 @@ fn shape_bits(shape: Shape) -> (u32, bool) {
         Shape::Bool => (8, false),
         Shape::Int { bits, .. } => (bits, false),
         Shape::Float { bits } => (bits, true),
-    }
-}
-
-/// Builds the error for a type outside the device slice.
-fn unsupported_type(ty: &Ty) -> CodegenError {
-    CodegenError::UnsupportedType {
-        ty: format!("{ty:?}"),
-    }
-}
-
-/// Builds an unsupported-MIR error for `instance`.
-fn unsupported(instance: &str, detail: impl Into<String>) -> CodegenError {
-    CodegenError::UnsupportedMir {
-        instance: instance.to_owned(),
-        detail: detail.into(),
     }
 }
 
@@ -1024,35 +1010,6 @@ impl Lower<'_> {
         }
     }
 
-    fn operand_type(&self, operand: &Operand) -> Option<Ty> {
-        match operand {
-            Operand::Copy(place) | Operand::Move(place) if place.projections.is_empty() => {
-                self.local_type(place.local)
-            }
-            _ => None,
-        }
-    }
-
-    fn local_type(&self, local: Local) -> Option<Ty> {
-        self.body.locals.get(local).map(|local| local.ty.clone())
-    }
-
-    /// Whether any device local of this body needs a destructor.
-    fn needs_drop_glue(&self) -> bool {
-        self.body
-            .locals
-            .iter()
-            .any(|local| local.drop_kind == DropKind::Drop && !bitwise_copyable(&local.ty))
-    }
-
-    /// Whether dropping `local` is a no-op.
-    fn drop_is_noop(&self, local: Local) -> bool {
-        self.body
-            .locals
-            .get(local)
-            .is_none_or(|local| local.drop_kind == DropKind::Copy || !self.needs_drop_glue())
-    }
-
     fn binary(
         &mut self,
         op: BinaryOpKind,
@@ -1284,14 +1241,17 @@ impl Lower<'_> {
     }
 }
 
-/// Types of a body's parameters, indexed by argument position.
-fn parameter_types(body: &Body) -> Vec<Option<Ty>> {
-    body.locals
-        .iter()
-        .skip(1)
-        .take(body.arg_count)
-        .map(|local| Some(local.ty.clone()))
-        .collect()
+impl<'a> BodyLocals for Lower<'a> {
+    fn body(&self) -> &Body {
+        self.body
+    }
+
+    fn drop_is_noop(&self, local: Local) -> bool {
+        self.body
+            .locals
+            .get(local)
+            .is_none_or(|local| local.drop_kind == DropKind::Copy || !self.needs_drop_glue())
+    }
 }
 
 /// Materializes one MIR constant of a scalar device type.

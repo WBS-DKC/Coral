@@ -33,9 +33,10 @@ jobs:
 
       # 与本地一致：直接调用规范脚本，避免工作流与 `scripts/ci.sh`/`ci.ps1`
       # 双份维护产生漂移（脚本内部已处理 LLVM 探测、`coralrt_core` 独立包
-      # 阶段与 doc-test 条件跳过）。GitHub 托管运行器默认无 LLVM 21，两个
-      # 平台均走桩后端阶段，与 `LLVM工具链部署-Windows.md`/`环境支持矩阵.md`
-      # 记录的口径一致。
+      # 阶段与 doc-test 条件跳过）。GitHub 托管运行器不提供可静态链接的
+      # LLVM 21（ubuntu 镜像仅有共享构建，缺 libPolly.a；预装 LLVM 版本也
+      # 不保证是 21），探测按版本与静态库双重校验，两个平台均走桩后端
+      # 阶段，与环境支持矩阵记录的口径一致。
       - name: CI (ubuntu-latest)
         if: matrix.os == 'ubuntu-latest'
         run: bash scripts/ci.sh

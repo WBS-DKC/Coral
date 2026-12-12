@@ -13,15 +13,36 @@ function Assert-LastExit {
 
 # LLVM detection mirrors `scripts/ci.sh`: the real `coralc_codegen_llvm`
 # lowering lives behind its `llvm` feature and needs `LLVM_SYS_211_PREFIX` at
-# build time (design §11.4). Without LLVM every stage builds the stub backend,
-# so only the feature-enabled stages and the driver's `llvm` feature are
-# skipped instead of the whole crate.
+# build time (design §11.4). A prefix only counts when `llvm-config` reports
+# major version 21, so a preinstalled LLVM of another version falls back to
+# the stub path instead of failing deep inside `llvm-sys`. Without LLVM every
+# stage builds the stub backend, so only the feature-enabled stages and the
+# driver's `llvm` feature are skipped instead of the whole crate.
+function Test-LlvmUsable([string]$prefix) {
+    $config = Join-Path $prefix "bin\llvm-config.exe"
+    if (-not (Test-Path $config)) {
+        return $false
+    }
+    $version = & $config --version 2>$null
+    return ($version -like "21.*")
+}
+
 $llvmPrefix = $env:LLVM_SYS_211_PREFIX
-if (-not $llvmPrefix) {
+$llvmRejected = ""
+if ($llvmPrefix) {
+    if (-not (Test-LlvmUsable $llvmPrefix)) {
+        $llvmRejected = $llvmPrefix
+        $llvmPrefix = ""
+    }
+}
+else {
     foreach ($candidate in @("C:\Program Files\LLVM", "C:\LLVM")) {
         if (Test-Path (Join-Path $candidate "bin\llvm-config.exe")) {
-            $llvmPrefix = $candidate
-            break
+            if (Test-LlvmUsable $candidate) {
+                $llvmPrefix = $candidate
+                break
+            }
+            $llvmRejected = $candidate
         }
     }
 }
@@ -30,6 +51,9 @@ if ($llvmPrefix) {
     $env:LLVM_SYS_211_PREFIX = $llvmPrefix
     Write-Host "==> LLVM 21 found at ${llvmPrefix}: the LLVM backend is part of every stage."
     $driverLlvmArgs = @("-p", "coralc_driver", "--features", "llvm")
+}
+elseif ($llvmRejected) {
+    Write-Host "==> LLVM at $llvmRejected is not LLVM 21: building the backend stub and skipping the driver's llvm feature."
 }
 else {
     Write-Host "==> LLVM 21 not found: building the backend stub and skipping the driver's llvm feature."

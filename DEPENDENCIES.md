@@ -124,7 +124,7 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | 项 | 冻结版本 | 宿主状态（2026-12-10） | 门禁 |
 | --- | --- | --- | --- |
 | Rust | 1.97.0（edition 2024） | 已安装：rustc/cargo 1.97.0（Windows 与 Linux 测试机一致） | D0 已满足 |
-| LLVM | 21.1.0（`llvm-sys` 211，接受 21.1.x；实测 21.1.8） | Linux 测试机：LLVM 21.1.8 于 `/usr/lib/llvm-21`，静态链接；Windows 宿主：**已部署自建 `/MD` 版 21.1.8** 于 `C:\LLVM-21-md`（方案 C，2026-12-10 实测，全量 CI 通过） | D7 已满足（Windows LLVM 限制已解除，见 `LLVM工具链部署-Windows.md` §6）；设 `LLVM_SYS_211_PREFIX` 启用；D9 设备目标 NVPTX/AMDGPU/SPIRV 已包含在 Windows 自建发行中（Linux 以系统包目标集为准） |
+| LLVM | 21.1.0（`llvm-sys` 211，接受 21.1.x；实测 21.1.8） | Linux 测试机：LLVM 21.1.8 于 `/usr/lib/llvm-21`，静态链接；Windows 宿主：**已部署自建 `/MD` 版 21.1.8** 于 `C:\LLVM-21-md`（方案 C，2026-12-10 实测，全量 CI 通过） | D7 已满足（Windows LLVM 限制已解除，见 《Windows 主机 LLVM 部署指南》（本地文档，不随仓库分发） §6）；设 `LLVM_SYS_211_PREFIX` 启用；D9 设备目标 NVPTX/AMDGPU/SPIRV 已包含在 Windows 自建发行中（Linux 以系统包目标集为准） |
 | CUDA Toolkit | 13.0.1 | `nvcc` 未安装；主机已配备 NVIDIA RTX 5060（CUDA 13.0 驱动，2026-12-09 用户确认），具备安装 Toolkit 后进行 GPU 测试的硬件条件 | D9 前必须就绪 |
 | Vulkan | 1.4.304.0 | 运行时可用（instance 1.4.357，设备 API 1.4.303/1.4.357） | D9 前验证 SDK/验证层 |
 | Metal SDK | macOS 15.4 SDK / Xcode 16.3（设计附录 D） | 未安装（无 macOS 宿主）；策略 B：`coralc` 生成 MSL 交平台工具链产出 AIR | 非 v1 门槛（P3）；macOS 实机到位后接入 |

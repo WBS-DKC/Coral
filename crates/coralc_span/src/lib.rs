@@ -10,23 +10,39 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Stable identifier of a source file inside a [`SourceMap`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct FileId(u32);
+/// Declares a `u32` newtype identifier with `new`/`get` accessors.
+///
+/// Every stage owns its identifier type (`NodeId`, `HirId`, `DefId`, …) but
+/// the accessor bodies are identical; this macro keeps that one shape in a
+/// single place so the stages cannot drift apart.
+#[macro_export]
+macro_rules! id_type {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u32);
 
-impl FileId {
-    /// Creates a file identifier from its raw value.
-    #[must_use]
-    pub const fn new(raw: u32) -> Self {
-        Self(raw)
-    }
+        impl $name {
+            /// Creates the identifier from its raw value.
+            #[must_use]
+            pub const fn new(raw: u32) -> Self {
+                Self(raw)
+            }
 
-    /// Returns the raw value of the identifier.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0
-    }
+            /// Returns the raw value.
+            #[must_use]
+            pub const fn get(self) -> u32 {
+                self.0
+            }
+        }
+    };
+}
+
+id_type! {
+    /// Stable identifier of a source file inside a [`SourceMap`].
+    #[derive(Serialize, Deserialize)]
+    #[serde(transparent)]
+    FileId
 }
 
 /// Half-open byte range `start..end` inside one source file.

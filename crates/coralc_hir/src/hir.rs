@@ -35,22 +35,9 @@ use coralc_span::{SourceFile, Span};
 
 use crate::cfg::{self, CfgSet};
 
-/// Stable identity of one HIR node within a single lowering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct HirId(u32);
-
-impl HirId {
-    /// Creates an identifier from its raw value.
-    #[must_use]
-    pub const fn new(raw: u32) -> Self {
-        Self(raw)
-    }
-
-    /// Returns the raw value.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0
-    }
+coralc_span::id_type! {
+    /// Stable identity of one HIR node within a single lowering.
+    HirId
 }
 
 impl std::fmt::Display for HirId {

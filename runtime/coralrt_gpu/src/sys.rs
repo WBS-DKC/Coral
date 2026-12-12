@@ -31,6 +31,47 @@ pub(crate) type CUmemGenericAllocationHandle = u64;
 /// External semaphore handle (`CUexternalSemaphore`), opaque to the driver.
 pub(crate) type CUexternalSemaphore = *mut c_void;
 
+/// `OBJECT_ATTRIBUTES` (Win64 layout): where CUDA 13 looks for security
+/// attributes on `CU_MEM_HANDLE_TYPE_WIN32` allocations.
+///
+/// `CUmemAllocationProp::win32HandleMetaData` is documented as a
+/// `POBJECT_ATTRIBUTES`; passing a plain `SECURITY_ATTRIBUTES` hands the
+/// driver a shorter buffer, and the fields past `Length` it reads
+/// (`Attributes`, `SecurityDescriptor`) become uninitialised stack bytes.
+/// A zeroed structure with only `Length` set scopes the handle to the
+/// calling process under the default security descriptor.
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ObjectAttributes {
+    /// `sizeof(OBJECT_ATTRIBUTES)`; the driver validates it.
+    pub(crate) length: u32,
+    pub(crate) reserved0: u32,
+    pub(crate) root_directory: *mut c_void,
+    pub(crate) object_name: *mut c_void,
+    pub(crate) attributes: u32,
+    pub(crate) reserved1: u32,
+    pub(crate) security_descriptor: *mut c_void,
+    pub(crate) security_quality_of_service: *mut c_void,
+}
+
+#[cfg(windows)]
+impl ObjectAttributes {
+    /// A process-scoped object name with the default security descriptor.
+    pub(crate) fn process_scoped() -> Self {
+        Self {
+            length: std::mem::size_of::<Self>() as u32,
+            reserved0: 0,
+            root_directory: std::ptr::null_mut(),
+            object_name: std::ptr::null_mut(),
+            attributes: 0,
+            reserved1: 0,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        }
+    }
+}
+
 /// `CUmemLocation`: where an allocation lives.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -51,8 +92,8 @@ pub(crate) struct CUmemAllocationProp {
     pub(crate) requested_handle_types: i32,
     /// Where the allocation lives.
     pub(crate) location: CUmemLocation,
-    /// Windows security attributes; CUDA 13 requires a valid
-    /// `SECURITY_ATTRIBUTES` for `CU_MEM_HANDLE_TYPE_WIN32` allocations.
+    /// Windows `POBJECT_ATTRIBUTES`; CUDA 13 requires a valid
+    /// `ObjectAttributes` here for `CU_MEM_HANDLE_TYPE_WIN32` allocations.
     pub(crate) win32_handle_metadata: *mut c_void,
     /// Compression hint (`CUmemAllocationCompType`).
     pub(crate) compression_type: u8,
@@ -381,4 +422,17 @@ fn resolve<F: Copy>(library: &Library, names: &'static [&'static str]) -> Result
         }
     }
     Err(LoadError::MissingSymbol { name: names[0] })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::ObjectAttributes;
+
+    #[test]
+    fn object_attributes_match_the_win64_layout() {
+        // CUDA reads a full `POBJECT_ATTRIBUTES`; a shorter structure makes
+        // it interpret stack garbage as `Attributes`/`SecurityDescriptor`.
+        assert_eq!(std::mem::size_of::<ObjectAttributes>(), 48);
+        assert_eq!(ObjectAttributes::process_scoped().length, 48);
+    }
 }

@@ -3,22 +3,9 @@
 use coralc_ast::expressions::Expr;
 use coralc_ast::generics::Bounds;
 
-/// Identity of one type-level definition in the checked crate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct LocalDefId(u32);
-
-impl LocalDefId {
-    /// Creates an identifier from its raw value.
-    #[must_use]
-    pub const fn new(raw: u32) -> Self {
-        Self(raw)
-    }
-
-    /// Returns the raw value.
-    #[must_use]
-    pub const fn get(self) -> u32 {
-        self.0
-    }
+coralc_span::id_type! {
+    /// Identity of one type-level definition in the checked crate.
+    LocalDefId
 }
 
 /// Region of a reference type.

@@ -45,13 +45,32 @@
 //!
 //! This slice covers CUDA discovery, buffer upload/download, unified and
 //! pinned memory, asynchronous copies, FIFO streams, events, device-side
-//! error slots, PTX module loading and kernel launch with the scalar/pointer
-//! argument packer, plus the Vulkan compute path, [`DeviceSet`] for unified
-//! multi-family discovery and explicit selection, and the cross-family
-//! external memory/external semaphore interoperability layer.
+//! error slots, PTX module loading, and kernel launch with the
+//! scalar/pointer argument packer. On the Vulkan side it provides the
+//! compute path, [`DeviceSet`] for unified multifamily discovery and
+//! explicit selection, and the cross-family external memory/external
+//! semaphore interoperability layer.
 
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
+
+/// Generates the `len`/`is_empty` accessors over a type's `len` field.
+macro_rules! len_accessors {
+    () => {
+        /// Size of the allocation in bytes.
+        #[must_use]
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        /// Whether the allocation is empty; the driver rejects zero-byte
+        /// requests, so live allocations are never empty.
+        #[must_use]
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+    };
+}
 
 mod buffer;
 mod device;

@@ -93,17 +93,17 @@ impl Vulkan {
         let library =
             Library::open_named(CANDIDATES).ok_or(VkLoadError::LibraryNotFound { tried: TRIED })?;
         let get_instance_proc_addr: GetInstanceProcAddrFn =
-            sys::resolve(&|name| library.symbol(name), "vkGetInstanceProcAddr")?;
+            resolve(&|name| library.symbol(name), "vkGetInstanceProcAddr")?;
         let create_instance: CreateInstanceFn =
-            sys::resolve(&|name| library.symbol(name), "vkCreateInstance")?;
+            resolve(&|name| library.symbol(name), "vkCreateInstance")?;
         let destroy_instance: DestroyInstanceFn =
-            sys::resolve(&|name| library.symbol(name), "vkDestroyInstance")?;
+            resolve(&|name| library.symbol(name), "vkDestroyInstance")?;
         let destroy_device: DestroyDeviceFn =
-            sys::resolve(&|name| library.symbol(name), "vkDestroyDevice")?;
+            resolve(&|name| library.symbol(name), "vkDestroyDevice")?;
 
         let mut api_version = API_VERSION_1_0;
         let enumerate_version: Option<EnumerateInstanceVersionFn> =
-            sys::resolve(&|name| library.symbol(name), "vkEnumerateInstanceVersion").ok();
+            resolve(&|name| library.symbol(name), "vkEnumerateInstanceVersion").ok();
         if let Some(enumerate_version) = enumerate_version {
             let mut loader_version: u32 = 0;
             // SAFETY: the out-pointer refers to a live local.
@@ -134,7 +134,7 @@ impl Vulkan {
         check(result)?;
 
         let api = match InstanceApi::resolve(|name| {
-            let name = sys::c_name(name);
+            let name = c_name(name);
             // SAFETY: `instance` is the instance just created by this loader
             // and `name` is a NUL-terminated entry-point name.
             let pointer = unsafe { get_instance_proc_addr(instance, name.as_ptr()) };
@@ -328,7 +328,7 @@ impl Vulkan {
         check(unsafe { (api.create_device)(physical, &create_info, null(), &mut device) })?;
 
         let device_api = match DeviceApi::resolve(|name| {
-            let name = sys::c_name(name);
+            let name = c_name(name);
             // SAFETY: `device` is the device just created and `name` is a
             // NUL-terminated entry-point name supported by the loader.
             let pointer = unsafe { (api.get_device_proc_addr)(device, name.as_ptr()) };
@@ -1021,16 +1021,7 @@ pub struct VulkanBuffer {
 }
 
 impl VulkanBuffer {
-    /// Capacity of the buffer in bytes.
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Whether the buffer is empty; allocation rejects zero lengths, so this
-    /// is always `false` for live buffers.
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
+    len_accessors!();
 
     /// Raw `VkBuffer` handle for `gpu::raw` interop (a non-dispatchable
     /// handle carried as `u64`).

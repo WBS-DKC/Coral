@@ -1,4 +1,4 @@
-//! Multi-family device registry and explicit device selection.
+//! Multifamily device registry and explicit device selection.
 //!
 //! The GPU runtime traditionally exposed one loader per family — [`Gpu`] for
 //! CUDA and [`Vulkan`] for Vulkan. [`DeviceSet`] discovers every supported

@@ -17,11 +17,12 @@ use coralc_codegen::abi::{LayoutKind, ScalarKind, TypeLayout, bitwise_copyable, 
 use coralc_codegen::literals::constant_text;
 use coralc_codegen::symbols::{ENTRY_SYMBOL, external_symbol, mangle};
 use coralc_codegen::{
-    CodegenError, Linkage, MonoOutput, ObjectFormat, ObjectImage, Symbol, SymbolKind, Target,
+    BodyLocals, CodegenError, Linkage, MonoOutput, ObjectFormat, ObjectImage, Symbol, SymbolKind,
+    Target, parameter_types, unsupported_mir as unsupported, unsupported_type,
 };
 use coralc_mir::{
-    BlockId, Body, Callee, DropKind, Local, Operand, Place, Rvalue, Statement, StatementKind,
-    Terminator, TerminatorKind,
+    BlockId, Body, Callee, Local, Operand, Place, Rvalue, Statement, StatementKind, Terminator,
+    TerminatorKind,
 };
 use coralc_mono::Instance;
 use coralc_typeck::Ty;
@@ -167,19 +168,6 @@ fn backend_error(instance: &str, detail: impl std::fmt::Display) -> CodegenError
         backend: BACKEND,
         instance: instance.to_owned(),
         detail: detail.to_string(),
-    }
-}
-
-fn unsupported(instance: &str, detail: impl Into<String>) -> CodegenError {
-    CodegenError::UnsupportedMir {
-        instance: instance.to_owned(),
-        detail: detail.into(),
-    }
-}
-
-fn unsupported_type(ty: &Ty) -> CodegenError {
-    CodegenError::UnsupportedType {
-        ty: format!("{ty:?}"),
     }
 }
 
@@ -985,49 +973,12 @@ impl Lower<'_> {
         }
         self.emitter.zext(flag, bool_type)
     }
-
-    fn local_type(&self, local: Local) -> Option<Ty> {
-        self.body.locals.get(local).map(|local| local.ty.clone())
-    }
-
-    /// Whether any local of this body needs a destructor.
-    ///
-    /// Monomorphization copies drop kinds from the generic body, so the
-    /// substituted type decides as well: a local whose type turned out to be
-    /// bitwise-copyable needs no drop glue even when its kind still says so.
-    fn needs_drop_glue(&self) -> bool {
-        self.body
-            .locals
-            .iter()
-            .any(|local| local.drop_kind == DropKind::Drop && !bitwise_copyable(&local.ty))
-    }
-
-    /// Whether dropping `local` is a no-op.
-    fn drop_is_noop(&self, local: Local) -> bool {
-        self.body
-            .locals
-            .get(local)
-            .is_some_and(|local| local.drop_kind == DropKind::Copy || bitwise_copyable(&local.ty))
-    }
-
-    fn operand_type(&self, operand: &Operand) -> Option<Ty> {
-        match operand {
-            Operand::Copy(place) | Operand::Move(place) if place.projections.is_empty() => {
-                self.local_type(place.local)
-            }
-            _ => None,
-        }
-    }
 }
 
-/// Types of a body's parameters, indexed by argument position.
-fn parameter_types(body: &Body) -> Vec<Option<Ty>> {
-    body.locals
-        .iter()
-        .skip(1)
-        .take(body.arg_count)
-        .map(|local| Some(local.ty.clone()))
-        .collect()
+impl<'a> BodyLocals for Lower<'a> {
+    fn body(&self) -> &Body {
+        self.body
+    }
 }
 
 fn int_predicate(op: BinaryOpKind, signed: bool) -> Option<LLVMIntPredicate> {

@@ -8,7 +8,7 @@ use coralc_codegen::abi::{LayoutKind, ScalarKind, layout_of};
 use coralc_codegen::literals::{
     char_code, fits_signed, fits_unsigned, parse_float, parse_int, parse_uint,
 };
-use coralc_codegen::{CodegenError, Target};
+use coralc_codegen::{CodegenError, Target, unsupported_type};
 use coralc_typeck::Ty;
 use cranelift_codegen::ir::types::{I8, I32};
 use cranelift_codegen::ir::{InstBuilder, Value};
@@ -85,11 +85,5 @@ pub(crate) fn constant(
             Ok(builder.ins().iconst(clif, value))
         }
         LayoutKind::Unit | LayoutKind::Record(_) => Err(unsupported_type(ty)),
-    }
-}
-
-fn unsupported_type(ty: &Ty) -> CodegenError {
-    CodegenError::UnsupportedType {
-        ty: format!("{ty:?}"),
     }
 }
