@@ -484,3 +484,107 @@ fn run_relu(vulkan: &Vulkan, id: DeviceId, bytes: &[u8], entry: &str) {
     assert_eq!(value(2), 2.0, "relu(2) on `{}`", device.name());
     assert_eq!(value(3), 3.0, "relu(3) on `{}`", device.name());
 }
+
+const NORMALIZE_SOURCE: &str = r#"
+use std::gpu;
+
+#[kernel]
+fn normalize(data: &gpu::DeviceSlice<f32>, out: &mut gpu::DeviceSlice<f32>)
+    -> Result<(), gpu::KernelError>
+{
+    let i = thread::global_id(0);
+    if i >= data.len() {
+        return Ok(());
+    }
+    let v = data[i];
+    if !v.is_finite() {
+        return Err(gpu::KernelError::NonFinite { index: i });
+    }
+    out[i] = v;
+    Ok(())
+}
+"#;
+
+#[test]
+fn kernel_result_reports_end_to_end() {
+    let Some((vulkan, devices)) = hardware() else {
+        return;
+    };
+    let (output, checked) = front_end(NORMALIZE_SOURCE);
+    let backend = SpirvBackend::new(SpirvOptions {
+        workgroup: [256, 1, 1],
+    });
+    let image = backend
+        .compile(&output, &checked)
+        .unwrap_or_else(|error| panic!("device compilation failed: {error:?}"));
+    assert_eq!(image.format, DeviceFormat::Spirv);
+    assert_eq!(image.kernels, ["_coral_normalize"]);
+    for info in &devices {
+        run_normalize(&vulkan, info.id(), &image.bytes, "_coral_normalize");
+    }
+    println!("kernel error caught");
+}
+
+/// Dispatches E-19 verbatim: two descriptors carry the 64 Ki element arrays
+/// and the hidden trailing descriptor is the 8-byte launch error slot
+/// (`code = 1` for `NonFinite`, payload = thread index). The first run feeds
+/// NaN so some thread reports; the second run feeds finite values and the
+/// slot stays clear while `out` receives a copy of the input.
+fn run_normalize(vulkan: &Vulkan, id: DeviceId, bytes: &[u8], entry: &str) {
+    let device = vulkan.open(id).expect("the device opens");
+    assert_eq!(device.family(), Family::Vulkan);
+
+    let kernel = device
+        .create_kernel(bytes, entry, 3, 0)
+        .expect("pipeline creation");
+    assert_eq!(kernel.descriptor_count(), 3);
+    assert_eq!(kernel.push_constant_bytes(), 0);
+
+    const LEN: usize = 1 << 16;
+    let data = device.allocate(LEN * 4).expect("buffer data");
+    let out = device.allocate(LEN * 4).expect("buffer out");
+    let slot = device.allocate(8).expect("buffer error slot");
+    slot.upload(&[0u8; 8]).expect("clear slot");
+
+    let nans: Vec<u8> = (0..LEN)
+        .flat_map(|_| 0x7fc0_0000u32.to_le_bytes())
+        .collect();
+    let zeroed = vec![0u8; LEN * 4];
+    data.upload(&nans).expect("upload NaN data");
+    out.upload(&zeroed).expect("clear out");
+
+    kernel
+        .launch([257, 1, 1], &[&data, &out, &slot], &[])
+        .expect("dispatch");
+    let mut report = [0u8; 8];
+    slot.readback(&mut report).expect("readback slot");
+    let code = u32::from_le_bytes(report[0..4].try_into().unwrap());
+    let payload = u32::from_le_bytes(report[4..8].try_into().unwrap());
+    assert_eq!(code, 1, "error code on `{}`", device.name());
+    assert!(
+        (payload as usize) < LEN,
+        "error payload {payload} names a guarded thread on `{}`",
+        device.name()
+    );
+
+    // Finite values: no report, and the kernel copies its input to `out`.
+    let finite: Vec<u8> = (0..LEN)
+        .flat_map(|index| (index as f32).to_le_bytes())
+        .collect();
+    slot.upload(&[0u8; 8]).expect("clear slot");
+    data.upload(&finite).expect("upload finite data");
+    out.upload(&zeroed).expect("clear out");
+    kernel
+        .launch([257, 1, 1], &[&data, &out, &slot], &[])
+        .expect("dispatch");
+    let mut report = [0u8; 8];
+    slot.readback(&mut report).expect("readback slot");
+    assert_eq!(report, [0u8; 8], "no error on `{}`", device.name());
+    let mut result = vec![0u8; LEN * 4];
+    out.readback(&mut result).expect("readback out");
+    for index in 0..LEN {
+        let start = index * 4;
+        let value = f32::from_le_bytes(result[start..start + 4].try_into().unwrap());
+        assert_eq!(value, index as f32, "out[{index}] on `{}`", device.name());
+    }
+}

@@ -1744,6 +1744,20 @@ impl<'a> Builder<'a> {
                 return self.emit_call(expr, Callee::Intrinsic(intrinsic), &[]);
             }
             let callee = self.call_target(&segments, callee.id);
+            if let Callee::External(name) = &callee
+                && (name == "Ok" || name == "Err")
+                && args.len() == 1
+            {
+                let operands = self.lower_operands(args);
+                let ty = self.ty(expr);
+                let variant = u32::from(name == "Err");
+                let local = self.assign_temp(
+                    ty,
+                    Rvalue::Aggregate(AggregateKind::Enum(name.clone(), variant), operands),
+                    expr.span,
+                );
+                return self.temp_operand(local);
+            }
             return self.emit_call(expr, callee, args);
         }
         let callee = Callee::External(format!("<expr@{}>", callee.span.start));
@@ -2362,6 +2376,15 @@ impl<'a> Builder<'a> {
                 expr.span,
             );
             return self.temp_operand(dest);
+        }
+        if method.kind.name == "is_finite" {
+            // A float finiteness probe: MIR carries it as a device intrinsic
+            // the backends expand to a comparison (no method table yet).
+            return self.emit_call(
+                expr,
+                Callee::Intrinsic("f32::is_finite".to_owned()),
+                std::slice::from_ref(receiver),
+            );
         }
         let receiver_operand = if let Some(place) = self.lower_place(receiver) {
             Operand::Copy(place)

@@ -46,6 +46,8 @@ pub(crate) mod op {
     pub(crate) const DECORATE: u16 = 71;
     pub(crate) const MEMBER_DECORATE: u16 = 72;
     pub(crate) const COMPOSITE_EXTRACT: u16 = 81;
+    pub(crate) const IS_NAN: u16 = 156;
+    pub(crate) const IS_INF: u16 = 157;
     pub(crate) const SELECT: u16 = 169;
     pub(crate) const I_EQUAL: u16 = 170;
     pub(crate) const I_NOT_EQUAL: u16 = 171;
@@ -97,6 +99,7 @@ pub(crate) mod op {
     pub(crate) const NOT: u16 = 200;
     pub(crate) const CONTROL_BARRIER: u16 = 224;
     pub(crate) const MEMORY_BARRIER: u16 = 225;
+    pub(crate) const ATOMIC_COMPARE_EXCHANGE: u16 = 230;
     pub(crate) const ATOMIC_I_ADD: u16 = 234;
     pub(crate) const LOOP_MERGE: u16 = 246;
     pub(crate) const SELECTION_MERGE: u16 = 247;

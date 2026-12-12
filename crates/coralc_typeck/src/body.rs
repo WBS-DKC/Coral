@@ -1389,6 +1389,8 @@ impl BodyChecker<'_> {
                 }
                 if method.kind.name == "len" && device_slice_len(&receiver_ty) {
                     Ty::Uint(crate::ty::UintTy::U32)
+                } else if method.kind.name == "is_finite" && matches!(receiver_ty, Ty::Float(_)) {
+                    Ty::Bool
                 } else {
                     Ty::Error
                 }

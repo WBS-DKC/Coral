@@ -35,8 +35,8 @@ use coralc_codegen::abi::bitwise_copyable;
 use coralc_codegen::literals::{fits_signed, fits_unsigned, parse_float, parse_int, parse_uint};
 use coralc_codegen::symbols::mangle;
 use coralc_mir::{
-    BlockId, Body, Callee, DropKind, Local, Operand, Place, Projection, Rvalue, Statement,
-    StatementKind, Terminator, TerminatorKind,
+    AggregateKind, BlockId, Body, Callee, DropKind, Local, Operand, Place, Projection, Rvalue,
+    Statement, StatementKind, Terminator, TerminatorKind,
 };
 use coralc_mono::Instance;
 use coralc_typeck::{ConstArgTy, FloatTy, GenericArgTy, IntTy, Ty, UintTy};
@@ -119,6 +119,11 @@ fn backend_error(instance: &str, detail: impl Into<String>) -> CodegenError {
         instance: instance.to_owned(),
         detail: detail.into(),
     }
+}
+
+/// Whether `ty` is `Result<_, _>`.
+fn result_type(ty: &Ty) -> bool {
+    matches!(ty, Ty::External { path, .. } if path.last().is_some_and(|name| name == "Result"))
 }
 
 /// Shape of a scalar device type; `None` for unit.
@@ -352,6 +357,7 @@ fn call_slot(
                 Ok(Some(Slot::Scalar(Shape::uint32())))
             }
         }
+        Callee::Intrinsic(name) if name == "f32::is_finite" => Ok(Some(Slot::Scalar(Shape::Bool))),
         Callee::Function {
             module,
             name,
@@ -410,9 +416,13 @@ fn infer_slots(
         slots[index] = Some(param_slot(&local.ty)?);
     }
     if let Some(local) = body.locals.get(body.return_local) {
-        slots[body.return_local] = Some(match shape_of_ty(&local.ty)? {
-            Some(shape) => Slot::Scalar(shape),
-            None => Slot::Unit,
+        slots[body.return_local] = Some(if result_type(&local.ty) {
+            Slot::Unit
+        } else {
+            match shape_of_ty(&local.ty)? {
+                Some(shape) => Slot::Scalar(shape),
+                None => Slot::Unit,
+            }
         });
     }
     let mut changed = true;
@@ -615,10 +625,21 @@ pub(crate) fn lower_instance(
     fn_ids: &BTreeMap<String, u32>,
 ) -> Result<FnUsage, CodegenError> {
     let body = &instance.body;
-    if is_kernel && !matches!(body.locals.first().map(|local| &local.ty), Some(Ty::Unit)) {
+    let result_kernel = body
+        .locals
+        .first()
+        .is_some_and(|local| result_type(&local.ty));
+    if is_kernel {
+        if !matches!(body.locals.first().map(|local| &local.ty), Some(Ty::Unit)) && !result_kernel {
+            return Err(backend_error(
+                symbol,
+                "a kernel entry point must return `()` or `Result<(), E>`",
+            ));
+        }
+    } else if result_kernel {
         return Err(backend_error(
             symbol,
-            "a kernel entry point must return `()`",
+            "device functions returning `Result` are not supported yet",
         ));
     }
     let slots = infer_slots(body, instances, symbol)?;
@@ -665,6 +686,11 @@ struct Lowerer<'a> {
     region_end: u32,
     /// Workgroup arrival counter of a sweep function.
     done: Option<u32>,
+    /// Launch error-slot descriptor of a `Result`-returning kernel.
+    error_slot: Option<u32>,
+    /// Aggregate definitions seen for locals; kernel returns consult them to
+    /// recover the `Ok`/`Err` variant of a `Result` construction.
+    aggregates: BTreeMap<Local, (AggregateKind, Vec<Operand>)>,
     is_kernel: bool,
     ret_shape: Option<Shape>,
     fn_id: u32,
@@ -687,6 +713,7 @@ impl<'a> Lowerer<'a> {
         slots: Vec<Option<Slot>>,
     ) -> Result<Self, CodegenError> {
         let ret_shape = match body.locals.first() {
+            Some(local) if result_type(&local.ty) => None,
             Some(local) => shape_of_ty(&local.ty)?,
             None => None,
         };
@@ -702,6 +729,7 @@ impl<'a> Lowerer<'a> {
         let mut globals = Vec::new();
         let mut kernel_buffers = Vec::new();
         let mut push = None;
+        let mut error_slot = None;
         if is_kernel {
             let mut scalars: Vec<(Local, Shape, Option<String>)> = Vec::new();
             let mut binding = 0u32;
@@ -733,6 +761,27 @@ impl<'a> Lowerer<'a> {
                         return Err(backend_error(name, "workgroup-shared kernel parameter"));
                     }
                 }
+            }
+            if body
+                .locals
+                .first()
+                .is_some_and(|local| result_type(&local.ty))
+            {
+                // A `Result`-returning kernel receives the launch error slot
+                // as a hidden trailing storage buffer `{ code, payload }`
+                // (8-byte little-endian ABI shared with the runtime).
+                let uint = module.uint();
+                let structure = module.struct_ty(&[uint, uint]);
+                module.decorate(structure, decoration::BLOCK, &[]);
+                module.member_decorate(structure, 0, decoration::OFFSET, &[0]);
+                module.member_decorate(structure, 1, decoration::OFFSET, &[4]);
+                let pointer = module.pointer(storage::STORAGE_BUFFER, structure);
+                let var = module.global_variable(pointer, storage::STORAGE_BUFFER);
+                module.decorate(var, decoration::DESCRIPTOR_SET, &[0]);
+                module.decorate(var, decoration::BINDING, &[binding]);
+                module.name(var, &format!("{name}.errorslot"));
+                globals.push(var);
+                error_slot = Some(var);
             }
             if !scalars.is_empty() {
                 let var = declare_push_constants(module, &scalars, name);
@@ -775,6 +824,8 @@ impl<'a> Lowerer<'a> {
             swmerge_label,
             region_end: contin_label,
             done: None,
+            error_slot,
+            aggregates: BTreeMap::new(),
             is_kernel,
             ret_shape,
             fn_id,
@@ -1191,6 +1242,28 @@ impl<'a> Lowerer<'a> {
     }
 
     fn assign(&mut self, place: &Place, rvalue: &Rvalue) -> Result<(), CodegenError> {
+        if place.projections.is_empty() {
+            match rvalue {
+                Rvalue::Aggregate(kind, operands) => {
+                    self.aggregates
+                        .insert(place.local, (kind.clone(), operands.clone()));
+                    if !matches!(
+                        self.slots.get(place.local).copied().flatten(),
+                        Some(Slot::Scalar(_))
+                    ) {
+                        // Aggregates without scalar storage (Result, kernel
+                        // error payloads) are consumed at the kernel return.
+                        return Ok(());
+                    }
+                }
+                Rvalue::Use(Operand::Copy(source) | Operand::Move(source)) => {
+                    if let Some(entry) = self.aggregates.get(&source.local).cloned() {
+                        self.aggregates.insert(place.local, entry);
+                    }
+                }
+                _ => {}
+            }
+        }
         if !place.projections.is_empty() {
             let (pointer, shape) = self.element_pointer(place)?;
             let Some(value) = self.rvalue(rvalue, Some(shape))? else {
@@ -1389,6 +1462,9 @@ impl<'a> Lowerer<'a> {
                 Ok(())
             }
             TerminatorKind::Return => {
+                if let Some(slot) = self.error_slot {
+                    self.report_kernel_error(slot)?;
+                }
                 if let Some(done) = self.done {
                     // Lanes never leave the sweep individually; count the
                     // arrival so the sweep end can release the workgroup.
@@ -1506,6 +1582,98 @@ impl<'a> Lowerer<'a> {
         self.module.funcs.inst(op::BRANCH, &[label]);
     }
 
+    /// Reports a kernel error through the launch error slot before the
+    /// thread exits. The first writer wins: an `Err` return locks the code
+    /// word with a compare-and-swap from zero and only the winning thread
+    /// stores the payload (8-byte little-endian `{ code, payload }` ABI).
+    fn report_kernel_error(&mut self, slot: u32) -> Result<(), CodegenError> {
+        let Some((AggregateKind::Enum(name, variant), operands)) =
+            self.aggregates.get(&self.body.return_local).cloned()
+        else {
+            return Err(unsupported(
+                self.name,
+                "kernel return without a `Result` construction",
+            ));
+        };
+        if name == "Ok" || variant == 0 {
+            return Ok(());
+        }
+        let Some(payload) = operands.first() else {
+            return Err(unsupported(self.name, "`Err` without a payload"));
+        };
+        let (Operand::Copy(place) | Operand::Move(place)) = payload else {
+            return Err(unsupported(self.name, "`Err` payload that is not a place"));
+        };
+        let (code, value) = self.kernel_error_value(place)?;
+        let uint = self.module.uint();
+        let scope = self.module.const_u32(1);
+        // The grammar takes two memory-semantics operands: Equal (the swap
+        // lands: release so the payload store is visible) and Unequal.
+        let release = self.module.const_u32(0x48);
+        let relaxed = self.module.const_u32(0x40);
+        let zero = self.module.const_u32(0);
+        let new_code = self.module.const_u32(code);
+        let pointer_ty = self.module.pointer(storage::STORAGE_BUFFER, uint);
+        let member = self.module.const_u32(0);
+        let code_ptr = self.module.id();
+        self.module
+            .funcs
+            .inst(op::ACCESS_CHAIN, &[pointer_ty, code_ptr, slot, member]);
+        let old = self.module.id();
+        self.module.funcs.inst(
+            op::ATOMIC_COMPARE_EXCHANGE,
+            &[uint, old, code_ptr, scope, release, relaxed, new_code, zero],
+        );
+        let bool_ty = self.module.bool_ty();
+        let won = self.module.id();
+        self.module
+            .funcs
+            .inst(op::I_EQUAL, &[bool_ty, won, old, zero]);
+        let merge = self.module.id();
+        self.module.funcs.inst(op::SELECTION_MERGE, &[merge, 0]);
+        let writer = self.module.id();
+        self.module
+            .funcs
+            .inst(op::BRANCH_CONDITIONAL, &[won, writer, merge]);
+        self.module.funcs.inst(op::LABEL, &[writer]);
+        let member = self.module.const_u32(1);
+        let payload_ptr = self.module.id();
+        self.module
+            .funcs
+            .inst(op::ACCESS_CHAIN, &[pointer_ty, payload_ptr, slot, member]);
+        self.module.funcs.inst(op::STORE, &[payload_ptr, value.id]);
+        self.branch(merge);
+        self.module.funcs.inst(op::LABEL, &[merge]);
+        Ok(())
+    }
+
+    /// Numeric encoding of one `gpu::KernelError` value: the variant code
+    /// (`NonFinite = 1`) and its payload word (`index`).
+    fn kernel_error_value(&mut self, place: &Place) -> Result<(u32, Value), CodegenError> {
+        let Some((AggregateKind::Struct(variant), fields)) =
+            self.aggregates.get(&place.local).cloned()
+        else {
+            return Err(unsupported(
+                self.name,
+                "kernel error payload without a variant construction",
+            ));
+        };
+        let code = match variant.as_str() {
+            "NonFinite" => 1u32,
+            other => {
+                return Err(unsupported(
+                    self.name,
+                    format!("kernel error variant `{other}`"),
+                ));
+            }
+        };
+        let Some(field) = fields.first() else {
+            return Err(unsupported(self.name, "empty kernel error variant"));
+        };
+        let value = self.operand_value(field, Shape::uint32())?;
+        Ok((code, value))
+    }
+
     fn call(&mut self, callee: &Callee, args: &[Operand], dest: Local) -> Result<(), CodegenError> {
         if let Callee::Intrinsic(name) = callee {
             if name == "Clone::clone" {
@@ -1513,6 +1681,9 @@ impl<'a> Lowerer<'a> {
             }
             if name == "gpu::shared" {
                 return self.shared_call(dest);
+            }
+            if name == "f32::is_finite" {
+                return self.is_finite_call(args, dest);
             }
             if name.starts_with("thread::") {
                 return self.thread_call(name, dest);
@@ -1626,6 +1797,55 @@ impl<'a> Lowerer<'a> {
             .name(var, &format!("{}.shared{ordinal}", self.name));
         self.globals.push(var);
         self.shared_vars.push((dest, var));
+        Ok(())
+    }
+
+    /// `f32::is_finite`: `!(isnan(x) || isinf(x))` through the IEEE
+    /// classification ops. Arithmetic identities like `(x - x) == 0` are not
+    /// safe here: drivers may fold them, losing the NaN case.
+    fn is_finite_call(&mut self, args: &[Operand], dest: Local) -> Result<(), CodegenError> {
+        let [operand] = args else {
+            return Err(unsupported(self.name, "`is_finite` takes one argument"));
+        };
+        let Some(shape) = self.operand_shape(operand) else {
+            return Err(unsupported(self.name, "`is_finite` of an untyped value"));
+        };
+        let Shape::Float { .. } = shape else {
+            return Err(unsupported(self.name, "`is_finite` of a non-float value"));
+        };
+        let value = self.operand_value(operand, shape)?;
+        let bool_ty = self.module.bool_ty();
+        let nan = self.module.id();
+        self.module
+            .funcs
+            .inst(op::IS_NAN, &[bool_ty, nan, value.id]);
+        let inf = self.module.id();
+        self.module
+            .funcs
+            .inst(op::IS_INF, &[bool_ty, inf, value.id]);
+        let either = self.module.id();
+        self.module
+            .funcs
+            .inst(op::LOGICAL_OR, &[bool_ty, either, nan, inf]);
+        let finite = self.module.id();
+        self.module
+            .funcs
+            .inst(op::LOGICAL_NOT, &[bool_ty, finite, either]);
+        let Some(Slot::Scalar(slot)) = self.slots.get(dest).copied().flatten() else {
+            return Err(unsupported(
+                self.name,
+                "`is_finite` result has no scalar storage",
+            ));
+        };
+        let value = self.coerce(
+            Value {
+                id: finite,
+                shape: Shape::Bool,
+            },
+            slot,
+        )?;
+        let target = self.var(dest)?;
+        self.module.funcs.inst(op::STORE, &[target, value.id]);
         Ok(())
     }
 
