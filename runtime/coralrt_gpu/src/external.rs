@@ -4,10 +4,10 @@
 //! [`SharedBuffer`] is a CUDA allocation created through the virtual-memory
 //! management API (`cuMemCreate`) with an exportable handle, mapped into the
 //! device address space so kernels can use its [`SharedBuffer::device_address`]
-//! directly. [`SharedBuffer::export`] hands out an [`ExternalBuffer`] — the
+//! directly. `SharedBuffer::export` hands out an [`ExternalBuffer`] — the
 //! runtime counterpart of `gpu::Buffer::export()` — that another family (for
 //! example the Vulkan device of the same physical GPU) imports as its own
-//! buffer. [`Device::import_timeline_semaphore`] imports an external timeline
+//! buffer. `Device::import_timeline_semaphore` imports an external timeline
 //! semaphore and [`ExternalSemaphore::signal`] records a value on a stream,
 //! giving consumers a cross-family ordering point (`gpu::Event::export()`).
 //!
@@ -187,7 +187,7 @@ impl Drop for SharedBuffer {
     }
 }
 
-/// An exportable allocation handle produced by [`SharedBuffer::export`].
+/// An exportable allocation handle produced by `SharedBuffer::export`.
 ///
 /// The handle owns the NT handle and closes it on drop; importers must import
 /// before the value is dropped.
