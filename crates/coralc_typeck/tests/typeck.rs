@@ -1290,6 +1290,74 @@ fn host_sync() { thread::sync(); }
 }
 
 #[test]
+fn device_asm_placement_and_shape_are_checked() {
+    let output = check_source(
+        r#"
+fn host_asm(x: u32) {
+    unsafe { asm!("mov.u32 $0, $1;", out(reg) x, in(reg) x); }
+}
+#[kernel]
+fn portable_asm(x: u32) {
+    unsafe { asm!("mov.u32 $0, $1;", out(reg) x, in(reg) x); }
+}
+#[kernel(family = vulkan)]
+fn vulkan_asm(x: u32) {
+    unsafe { asm!("mov.u32 $0, $1;", out(reg) x, in(reg) x); }
+}
+#[kernel(family = cuda)]
+fn no_unsafe_asm(x: u32) {
+    asm!("mov.u32 $0, $1;", out(reg) x, in(reg) x);
+}
+#[kernel(family = cuda)]
+fn bad_shape(x: u32) {
+    unsafe { asm!(x); }
+}
+"#,
+    );
+    assert_eq!(
+        messages(&output),
+        [
+            "ty.device_asm",
+            "ty.device_asm",
+            "ty.device_asm",
+            "ty.device_asm",
+            "ty.device_asm"
+        ]
+    );
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|d| d.code.as_str() == "E-TY-022")
+    );
+    assert!(
+        arg(&output.diagnostics[0], "detail")
+            .unwrap()
+            .contains("device code")
+    );
+    assert!(
+        arg(&output.diagnostics[1], "detail")
+            .unwrap()
+            .contains("family-qualified")
+    );
+    assert!(
+        arg(&output.diagnostics[2], "detail")
+            .unwrap()
+            .contains("inline_asm")
+    );
+    assert!(
+        arg(&output.diagnostics[3], "detail")
+            .unwrap()
+            .contains("unsafe")
+    );
+    assert!(
+        arg(&output.diagnostics[4], "detail")
+            .unwrap()
+            .contains("template")
+    );
+}
+
+#[test]
 fn barriers_reject_thread_divergent_control_flow() {
     let output = check_source(
         r#"

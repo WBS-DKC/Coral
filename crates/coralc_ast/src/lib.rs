@@ -9,6 +9,7 @@
 pub mod attr;
 pub mod expressions;
 pub mod generics;
+pub mod inline_asm;
 pub mod items;
 pub mod node;
 pub mod path;

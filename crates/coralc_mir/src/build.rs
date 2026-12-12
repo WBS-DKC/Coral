@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use coralc_ast::expressions::{AssignOpKind, BinaryOpKind, ClosureParam, MacroName, UnaryOpKind};
+use coralc_ast::inline_asm::{self, AsmInvocation};
 use coralc_ast::items::{Param, ParamKind};
 use coralc_ast::node::{Ident, Literal};
 use coralc_ast::path::{ExprPath, ExprPathKind, PathIdentKind, TypePath, TypePathKind};
@@ -1166,13 +1167,18 @@ impl<'a> Builder<'a> {
 
     /// Lowers a built-in macro call.
     ///
-    /// `print!` and `println!` with a literal-only payload become a call to the
-    /// `print::print`/`print::println` intrinsic, which the backend turns into
-    /// a call that writes the literal to standard output. Every other built-in
-    /// macro is opaque at this stage, so the value is a typed `Nop`, but
-    /// arguments named by bare identifiers are read so borrow checking sees
-    /// them (for example the operands of `println!`).
+    /// `asm!` becomes a call to the `asm::` device intrinsic carrying the
+    /// template (hex-encoded so the intrinsic name stays delimiter-safe).
+    /// `print!` and `println!` with a literal-only payload become a call to
+    /// the `print::print`/`print::println` intrinsic, which the backend turns
+    /// into a call that writes the literal to standard output. Every other
+    /// built-in macro is opaque at this stage, so the value is a typed `Nop`,
+    /// but arguments named by bare identifiers are read so borrow checking
+    /// sees them (for example the operands of `println!`).
     fn lower_macro_call(&mut self, expr: &HirExpr, name: &MacroName, tree: &TokenTree) -> Operand {
+        if let Some(invocation) = asm_invocation(name, tree, self.source) {
+            return self.lower_inline_asm(expr, &invocation);
+        }
         let local = self.new_temp(self.ty(expr), expr.span);
         if let Some((intrinsic, text)) = print_intrinsic(name, tree, self.source) {
             let target = self.new_block();
@@ -1209,6 +1215,54 @@ impl<'a> Builder<'a> {
             DropKind::Copy => Operand::Copy(Place::local(local)),
             DropKind::Drop => Operand::Move(Place::local(local)),
         }
+    }
+
+    /// Lowers one `asm!` invocation into a call of the `asm::` device
+    /// intrinsic: the inputs become call arguments and the single `out`
+    /// operand becomes the call destination (draft §10.6).
+    fn lower_inline_asm(&mut self, expr: &HirExpr, invocation: &AsmInvocation) -> Operand {
+        let mut args = Vec::new();
+        for operand in invocation.inputs() {
+            match self.lookup(&operand.local) {
+                Some(local) => args.push(Operand::Copy(Place::local(local))),
+                None => {
+                    // The type checker reports unknown operands; nothing to
+                    // lower if one slipped through.
+                    let local = self.new_temp(self.ty(expr), expr.span);
+                    self.emit(StatementKind::Nop, expr.span);
+                    return self.temp_operand(local);
+                }
+            }
+        }
+        let output = invocation
+            .outputs()
+            .next()
+            .and_then(|operand| self.lookup(&operand.local));
+        let kind = if output.is_some() { "out" } else { "none" };
+        let (dest_local, dest) = match output {
+            Some(local) => (local, Place::local(local)),
+            None => {
+                let local = self.new_temp(Ty::Unit, expr.span);
+                (local, Place::local(local))
+            }
+        };
+        let callee = Callee::Intrinsic(format!(
+            "asm::{kind}::{}",
+            hex_encode(invocation.template.as_bytes())
+        ));
+        let target = self.new_block();
+        self.terminate(
+            TerminatorKind::Call {
+                callee,
+                args,
+                dest,
+                target,
+                unwind: None,
+            },
+            expr.span,
+        );
+        self.current = target;
+        self.temp_operand(dest_local)
     }
 
     fn load_place(&mut self, place: Place) -> Operand {
@@ -2611,6 +2665,32 @@ fn expr_path_name(path: &ExprPath) -> String {
         .last()
         .cloned()
         .unwrap_or_else(|| "?".to_owned())
+}
+
+/// The parser-level shape of one `asm!` invocation, when `name` is `asm`.
+fn asm_invocation(
+    name: &MacroName,
+    tree: &TokenTree,
+    source: &SourceFile,
+) -> Option<AsmInvocation> {
+    let MacroName::Path(path) = name else {
+        return None;
+    };
+    if plain_segments(path).last().map(String::as_str) != Some("asm") {
+        return None;
+    }
+    inline_asm::parse_invocation(tree, source).ok()
+}
+
+/// Lowercase hex encoding; intrinsic names carry no delimiters of their own,
+/// so the `asm!` template travels hex-encoded inside the name.
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 /// Identifier arguments of an opaque macro invocation, skipping field names,

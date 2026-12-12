@@ -1,0 +1,37 @@
+use std::gpu;
+
+#[kernel(family = cuda)]
+fn saxpy_ptx(
+    a: &gpu::DeviceSlice<f32>,
+    b: &gpu::DeviceSlice<f32>,
+    out: &mut gpu::DeviceSlice<f32>,
+    alpha: f32,
+) {
+    let i = thread::global_id(0);
+    if i < out.len() {
+        let x = a[i];
+        let y = b[i];
+        let mut z = 0.0f32;
+        unsafe {
+            asm!("fma.rn.f32 $0, $1, $2, $3;", out(reg) z, in(reg) alpha, in(reg) x, in(reg) y);
+        }
+        out[i] = z;
+    }
+}
+
+#[when(gpu_cuda)]                       // 部署事实标签：仅在含 CUDA 家族的构建中编译
+fn run_cuda() -> Result<(), gpu::Error> {
+    let dev = gpu::require_family(gpu::Family::Cuda)?;   // 显式设备选择（非可移植）
+    let stream = dev.default_stream();
+    let a = gpu::upload(&vec![1.0f32; 1024])?;
+    let b = gpu::upload(&vec![2.0f32; 1024])?;
+    let mut out = gpu::alloc::<f32>(1024)?;
+
+    launch saxpy_ptx[grid: (4, 1, 1), block: (256, 1, 1)](&stream, &a, &b, &mut out, 2.0f32);
+    stream.sync()?;
+
+    let host = out.to_host()?;
+    assert_eq!(host[0], 4.0);            // 2.0 * 1.0 + 2.0
+    println!("saxpy ok");
+    Ok(())
+}

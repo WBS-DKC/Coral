@@ -244,6 +244,7 @@ dependencies = [
  "coralc_parser",
  "coralc_span",
  "coralc_typeck",
+ "coralrt_gpu",
  "llvm-sys",
 ]
 

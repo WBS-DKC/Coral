@@ -235,3 +235,57 @@ fn execution_model_ptx_is_deterministic() {
     let second = backend.compile(&output, &checked).expect("second image");
     assert_eq!(first, second, "PTX emission is not byte-stable");
 }
+
+const FAMILY_ASM_KERNEL: &str = r#"
+#[kernel(family = cuda)]
+fn saxpy_ptx(
+    a: &gpu::DeviceSlice<f32>,
+    b: &gpu::DeviceSlice<f32>,
+    out: &mut gpu::DeviceSlice<f32>,
+    alpha: f32,
+) {
+    let i = thread::global_id(0);
+    if i < out.len() {
+        let x = a[i];
+        let y = b[i];
+        let mut z = 0.0f32;
+        unsafe {
+            asm!("fma.rn.f32 $0, $1, $2, $3;", out(reg) z, in(reg) alpha, in(reg) x, in(reg) y);
+        }
+        out[i] = z;
+    }
+}
+"#;
+
+#[test]
+fn family_qualified_inline_asm_lowers_to_ptx() {
+    let image = compile(FAMILY_ASM_KERNEL);
+    assert_eq!(image.kernels, ["_coral_saxpy_ptx"]);
+    let text = ptx(&image);
+    assert!(
+        text.contains(".visible .entry _coral_saxpy_ptx("),
+        "missing kernel entry: {text}"
+    );
+    assert!(
+        text.contains("// begin inline asm") && text.contains("fma.rn.f32 %r"),
+        "missing inline-asm template: {text}"
+    );
+    // Three slices plus one scalar expand to seven machine parameters.
+    assert!(
+        text.contains(".param .u64 .ptr .align 1 _coral_saxpy_ptx_param_0,"),
+        "missing slice pointer parameter: {text}"
+    );
+    assert!(
+        text.contains(".param .f32 _coral_saxpy_ptx_param_6"),
+        "missing scalar parameter after the slice pairs: {text}"
+    );
+}
+
+#[test]
+fn family_qualified_inline_asm_is_deterministic() {
+    let (output, checked) = front_end(FAMILY_ASM_KERNEL);
+    let backend = PtxBackend::new(PtxOptions::default());
+    let first = backend.compile(&output, &checked).expect("first image");
+    let second = backend.compile(&output, &checked).expect("second image");
+    assert_eq!(first, second, "PTX emission is not byte-stable");
+}

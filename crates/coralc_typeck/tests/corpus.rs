@@ -20,8 +20,10 @@ const DEFERRED_CODES: &[&str] = &["E-TY-017", "E-TY-020"];
 
 /// Examples that intentionally demonstrate diagnostics; the value lists every
 /// code the type checker must currently be able to report for the file.
-const EXPECTED_EXAMPLE_CODES: &[(&str, &[&str])] =
-    &[("examples/E-22.coral", &["E-TY-013", "E-TY-021"])];
+const EXPECTED_EXAMPLE_CODES: &[(&str, &[&str])] = &[
+    ("examples/E-22.coral", &["E-TY-013", "E-TY-021"]),
+    ("examples/E-38.coral", &["E-TY-023"]),
+];
 
 /// Examples whose programs need type features that arrive with later slices
 /// (const-generic tensor shapes land with the D8 tensor model); the harness
@@ -30,6 +32,7 @@ const DEFERRED_EXAMPLES: &[&str] = &[
     "examples/E-27.coral",
     "examples/E-27-2.coral",
     "examples/E-28.coral",
+    "examples/E-40.coral",
 ];
 
 fn corpus_root() -> PathBuf {
@@ -47,6 +50,11 @@ fn check_file(path: &Path) -> Vec<Diagnostic> {
 /// Runs the front end; `Err` means a stage before typeck rejected the file and
 /// the message names that stage so the snapshot can record the handoff.
 fn try_check_file(path: &Path) -> Result<Vec<Diagnostic>, String> {
+    try_check_file_with_cfg(path, &CfgSet::new())
+}
+
+/// Runs the front end under an explicit tag set (deployment facts).
+fn try_check_file_with_cfg(path: &Path, cfg_set: &CfgSet) -> Result<Vec<Diagnostic>, String> {
     let text = fs::read_to_string(path).expect("read corpus file");
     let mut map = SourceMap::new();
     let id = map.add_file("corpus.coral", &text);
@@ -59,8 +67,7 @@ fn try_check_file(path: &Path) -> Result<Vec<Diagnostic>, String> {
     if parsed.has_errors() {
         return Err(format!("parse errors {:?}", parsed.diagnostics));
     }
-    let cfg_set = CfgSet::new();
-    let cfg = cfg::cfg_for_file(&cfg_set, &parsed.file, source).expect("valid cfg");
+    let cfg = cfg::cfg_for_file(cfg_set, &parsed.file, source).expect("valid cfg");
     let expanded = expand::expand(&parsed.file, &cfg, source);
     if !expanded.diagnostics.is_empty() {
         return Err(format!("expansion errors {:?}", expanded.diagnostics));
@@ -70,6 +77,26 @@ fn try_check_file(path: &Path) -> Result<Vec<Diagnostic>, String> {
         return Err(format!("lowering errors {:?}", lowered.diagnostics));
     }
     Ok(check_crate(&lowered.krate, source).diagnostics)
+}
+
+/// E-39 is two halves behind one deployment tag: the CUDA-qualified kernel
+/// type-checks in every build, and the `#[when(gpu_cuda)]` host driver only
+/// type-checks once the CUDA family is a deployment fact.
+#[test]
+fn e39_host_driver_type_checks_under_the_gpu_cuda_tag() {
+    let root = corpus_root();
+    let cfg_set = CfgSet::new().with_tag("gpu_cuda");
+    let diagnostics = try_check_file_with_cfg(&root.join("examples/E-39.coral"), &cfg_set)
+        .unwrap_or_else(|failure| panic!("E-39 under gpu_cuda: {failure}"));
+    let errors: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "E-39 under gpu_cuda reports: {}",
+        summarize(&diagnostics)
+    );
 }
 
 fn summarize(diagnostics: &[Diagnostic]) -> String {

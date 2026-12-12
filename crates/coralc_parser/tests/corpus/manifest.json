@@ -172,6 +172,22 @@
     {
       "file": "examples/E-36.coral",
       "syntax": "accept"
+    },
+    {
+      "file": "examples/E-37.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-38.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-39.coral",
+      "syntax": "accept"
+    },
+    {
+      "file": "examples/E-40.coral",
+      "syntax": "accept"
     }
   ],
   "negative": [

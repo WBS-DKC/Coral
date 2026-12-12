@@ -1,0 +1,10 @@
+use std::tensor::Tensor;
+
+#[jit]
+fn mlp(
+    x: &Tensor<f32, [128, 512]>,
+    w: &Tensor<f32, [512, 256]>,
+    bias: &Tensor<f32, [1, 256]>,
+) -> Tensor<f32, [128, 256]> {
+    (x @ w) + bias                       // 张量子集：`@` 与逐元素算子
+}

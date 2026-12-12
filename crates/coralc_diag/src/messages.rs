@@ -234,6 +234,8 @@ pub const TY_DEVICE_SPACE_CODE: &str = "E-TY-023";
 pub const TY_DEVICE_FAMILY_CODE: &str = "E-TY-024";
 /// An execution-model device builtin is misused.
 pub const TY_DEVICE_BUILTIN_CODE: &str = "E-TY-025";
+/// Device inline assembly placement or shape is invalid.
+pub const TY_DEVICE_ASM_CODE: &str = "E-TY-022";
 /// A type name does not resolve.
 pub const TY_UNKNOWN_TYPE: &str = "ty.unknown_type";
 /// A lifetime name is not declared.
@@ -294,6 +296,8 @@ pub const TY_DEVICE_SPACE: &str = "ty.device_space";
 pub const TY_DEVICE_FAMILY: &str = "ty.device_family";
 /// A device execution-model builtin is misused.
 pub const TY_DEVICE_BUILTIN: &str = "ty.device_builtin";
+/// A device inline assembly invocation is misplaced or malformed.
+pub const TY_DEVICE_ASM: &str = "ty.device_asm";
 /// An `extern` declaration uses a non-FFI-safe type.
 pub const TY_FFI_TYPE: &str = "ty.ffi_unsafe_type";
 /// A `repr(C)` enum with payload cases is not FFI-safe.
@@ -521,6 +525,7 @@ pub const TY_MESSAGE_IDS: &[&str] = &[
     TY_DEVICE_SPACE,
     TY_DEVICE_FAMILY,
     TY_DEVICE_BUILTIN,
+    TY_DEVICE_ASM,
     TY_FFI_TYPE,
     TY_FFI_ENUM,
     TY_COPY_REQUIRED,
@@ -678,6 +683,7 @@ pub const ALL_MESSAGE_IDS: &[&str] = &[
     TY_DEVICE_SPACE,
     TY_DEVICE_FAMILY,
     TY_DEVICE_BUILTIN,
+    TY_DEVICE_ASM,
     TY_FFI_TYPE,
     TY_FFI_ENUM,
     TY_COPY_REQUIRED,

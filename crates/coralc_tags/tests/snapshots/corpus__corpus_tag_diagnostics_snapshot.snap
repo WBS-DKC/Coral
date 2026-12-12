@@ -1,5 +1,6 @@
 ---
 source: crates/coralc_tags/tests/corpus.rs
+assertion_line: 405
 expression: "sections.join(\"\\n\\n\")"
 ---
 ## examples/E-01.coral
@@ -121,6 +122,18 @@ expression: "sections.join(\"\\n\\n\")"
   (no diagnostics)
 
 ## examples/E-36.coral
+  (no diagnostics)
+
+## examples/E-37.coral
+  (no diagnostics)
+
+## examples/E-38.coral
+  (rejected before the tag stage)
+
+## examples/E-39.coral
+  (no diagnostics)
+
+## examples/E-40.coral
   (no diagnostics)
 
 ## negative/N-01.coral

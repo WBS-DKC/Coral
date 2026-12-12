@@ -1,0 +1,18 @@
+#[kernel]
+fn bad_space(a: &gpu::DeviceSlice<f32>, c: &gpu::Constant<[f32; 4]>) {
+    let i = thread::global_id(0);
+    a[i] = 1.0;                          // 合法：全局空间写
+    c[0] = 2.0;                          // E-TY-021：常量空间只读
+}
+
+fn host_bad(a: &gpu::Buffer<f32, Device>) {
+    let x = a[0];                        // E-TY-021：主机侧不得解引用设备引用
+    let _ = x;
+    let s = gpu::shared::<[f32; 4]>();   // E-TY-021：共享内存仅设备代码可分配
+    let _ = s;
+}
+
+#[kernel]
+fn bad_asm(x: f32, y: &gpu::DeviceSlice<f32>) {
+    y[0] = x;                            // E-TY-022：asm! 仅限家族限定代码（此处未限定）
+}

@@ -1,5 +1,6 @@
 ---
 source: crates/coralc_typeck/tests/corpus.rs
+assertion_line: 255
 expression: "sections.join(\"\\n\\n\")"
 ---
 ## examples/E-01.coral
@@ -138,6 +139,20 @@ expression: "sections.join(\"\\n\\n\")"
   (no diagnostics)
 
 ## examples/E-36.coral
+  (no diagnostics)
+
+## examples/E-37.coral
+  (no diagnostics)
+
+## examples/E-38.coral
+  5:5 error ty.device_space detail="device code cannot write constant memory"
+  9:13 error ty.device_space detail="host code cannot dereference a device buffer directly"
+  11:13 error ty.device_space detail="`gpu::shared` may only be used in device code"
+
+## examples/E-39.coral
+  (no diagnostics)
+
+## examples/E-40.coral
   (no diagnostics)
 
 ## negative/N-01.coral

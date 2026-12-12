@@ -17,17 +17,18 @@ use llvm_sys::core::{
     LLVMAddCase, LLVMAddFunction, LLVMAppendBasicBlockInContext, LLVMBuildAShr, LLVMBuildAdd,
     LLVMBuildAlloca, LLVMBuildAnd, LLVMBuildBr, LLVMBuildCall2, LLVMBuildFAdd, LLVMBuildFCmp,
     LLVMBuildFDiv, LLVMBuildFMul, LLVMBuildFNeg, LLVMBuildFPExt, LLVMBuildFPToSI, LLVMBuildFPToUI,
-    LLVMBuildFPTrunc, LLVMBuildFSub, LLVMBuildICmp, LLVMBuildLShr, LLVMBuildLoad2, LLVMBuildMul,
-    LLVMBuildNeg, LLVMBuildNot, LLVMBuildOr, LLVMBuildRet, LLVMBuildRetVoid, LLVMBuildSDiv,
-    LLVMBuildSExt, LLVMBuildSIToFP, LLVMBuildSRem, LLVMBuildShl, LLVMBuildStore, LLVMBuildSub,
-    LLVMBuildSwitch, LLVMBuildTrunc, LLVMBuildUDiv, LLVMBuildUIToFP, LLVMBuildURem,
+    LLVMBuildFPTrunc, LLVMBuildFSub, LLVMBuildGEP2, LLVMBuildICmp, LLVMBuildLShr, LLVMBuildLoad2,
+    LLVMBuildMul, LLVMBuildNeg, LLVMBuildNot, LLVMBuildOr, LLVMBuildRet, LLVMBuildRetVoid,
+    LLVMBuildSDiv, LLVMBuildSExt, LLVMBuildSIToFP, LLVMBuildSRem, LLVMBuildShl, LLVMBuildStore,
+    LLVMBuildSub, LLVMBuildSwitch, LLVMBuildTrunc, LLVMBuildUDiv, LLVMBuildUIToFP, LLVMBuildURem,
     LLVMBuildUnreachable, LLVMBuildXor, LLVMBuildZExt, LLVMConstInt, LLVMConstReal,
     LLVMContextCreate, LLVMContextDispose, LLVMCreateBuilderInContext, LLVMDisposeBuilder,
     LLVMDisposeMemoryBuffer, LLVMDisposeMessage, LLVMDisposeModule, LLVMDoubleTypeInContext,
     LLVMFloatTypeInContext, LLVMFunctionType, LLVMGetBufferSize, LLVMGetBufferStart,
-    LLVMGetNamedFunction, LLVMGetParam, LLVMIntTypeInContext, LLVMModuleCreateWithNameInContext,
-    LLVMPositionBuilderAtEnd, LLVMSetDataLayout, LLVMSetFunctionCallConv, LLVMSetLinkage,
-    LLVMSetTarget, LLVMTypeOf, LLVMVoidTypeInContext,
+    LLVMGetInlineAsm, LLVMGetNamedFunction, LLVMGetParam, LLVMIntTypeInContext,
+    LLVMModuleCreateWithNameInContext, LLVMPointerTypeInContext, LLVMPositionBuilderAtEnd,
+    LLVMSetDataLayout, LLVMSetFunctionCallConv, LLVMSetLinkage, LLVMSetTarget, LLVMTypeOf,
+    LLVMVoidTypeInContext,
 };
 use llvm_sys::prelude::{
     LLVMBasicBlockRef, LLVMBuilderRef, LLVMContextRef, LLVMMemoryBufferRef, LLVMModuleRef,
@@ -42,7 +43,7 @@ use llvm_sys::target_machine::{
     LLVMCreateTargetMachine, LLVMDisposeTargetMachine, LLVMGetTargetFromTriple, LLVMRelocMode,
     LLVMTargetMachineEmitToMemoryBuffer, LLVMTargetMachineRef, LLVMTargetRef,
 };
-use llvm_sys::{LLVMIntPredicate, LLVMLinkage, LLVMRealPredicate};
+use llvm_sys::{LLVMInlineAsmDialect, LLVMIntPredicate, LLVMLinkage, LLVMRealPredicate};
 
 use coralc_codegen::CodegenError::Backend;
 
@@ -385,6 +386,60 @@ impl Emitter {
     pub(crate) fn const_int(&self, ty: LLVMTypeRef, value: u64, sign_extend: bool) -> LLVMValueRef {
         // SAFETY: type belongs to this emitter's context.
         unsafe { LLVMConstInt(ty, value, i32::from(sign_extend)) }
+    }
+
+    /// The opaque pointer type of the module's default address space.
+    pub(crate) fn ptr_type(&self) -> LLVMTypeRef {
+        // SAFETY: the context belongs to this emitter.
+        unsafe { LLVMPointerTypeInContext(self.context, 0) }
+    }
+
+    /// Address of an indexed element of `pointee` pointed to by `ptr`.
+    pub(crate) fn gep(
+        &self,
+        pointee: LLVMTypeRef,
+        ptr: LLVMValueRef,
+        indices: &[LLVMValueRef],
+    ) -> LLVMValueRef {
+        // SAFETY: pointer and indices belong to this emitter's module.
+        unsafe {
+            LLVMBuildGEP2(
+                self.builder,
+                pointee,
+                ptr,
+                indices.as_ptr().cast_mut(),
+                indices.len() as u32,
+                c"".as_ptr(),
+            )
+        }
+    }
+
+    /// Creates an inline-assembly callable with ATT-style template syntax.
+    ///
+    /// The returned value is called like a function whose type is
+    /// `function_type`; constraint letters are rendered from the operand
+    /// types by the caller. Side effects always stay on: the template may
+    /// touch device state LLVM cannot see.
+    pub(crate) fn inline_asm(
+        &self,
+        function_type: LLVMTypeRef,
+        template: &str,
+        constraints: &str,
+    ) -> LLVMValueRef {
+        // SAFETY: the type belongs to this context.
+        unsafe {
+            LLVMGetInlineAsm(
+                function_type,
+                template.as_ptr().cast(),
+                template.len(),
+                constraints.as_ptr().cast(),
+                constraints.len(),
+                1,
+                0,
+                LLVMInlineAsmDialect::LLVMInlineAsmDialectATT,
+                0,
+            )
+        }
     }
 
     /// A floating-point constant.

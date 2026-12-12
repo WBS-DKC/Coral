@@ -22,11 +22,11 @@ use coralc_codegen::literals::{
 use coralc_codegen::symbols::mangle;
 use coralc_device::Family;
 use coralc_mir::{
-    BlockId, Body, Callee, DropKind, Local, Operand, Place, Rvalue, Statement, StatementKind,
-    Terminator, TerminatorKind,
+    BlockId, Body, Callee, DropKind, Local, Operand, Place, Projection, Rvalue, Statement,
+    StatementKind, Terminator, TerminatorKind,
 };
 use coralc_mono::{Instance, MonoOutput};
-use coralc_typeck::{CheckOutput, FloatTy, IntTy, Ty, UintTy};
+use coralc_typeck::{CheckOutput, FloatTy, GenericArgTy, IntTy, Ty, UintTy};
 use llvm_sys::prelude::{LLVMBasicBlockRef, LLVMTypeRef, LLVMValueRef};
 use llvm_sys::{LLVMIntPredicate, LLVMRealPredicate};
 
@@ -74,11 +74,24 @@ pub(crate) fn compile(
     })
 }
 
-/// The LLVM types of a lowered body: parameters in order and the return type
+/// LLVM types of a lowered body: parameters in order and the return type
 /// (`None` for unit).
 struct Signature {
-    params: Vec<(Local, LLVMTypeRef)>,
+    params: Vec<(Local, ParamType)>,
     ret: Option<LLVMTypeRef>,
+}
+
+/// Machine type of one Coral parameter.
+#[derive(Clone)]
+enum ParamType {
+    /// One scalar LLVM parameter.
+    Scalar(LLVMTypeRef),
+    /// `&gpu::DeviceSlice<T>`: two LLVM parameters, element pointer and
+    /// element count (the host launcher passes one argument cell each).
+    Slice {
+        /// Element type of the slice.
+        element: Ty,
+    },
 }
 
 /// LLVM signature of a lowered body.
@@ -88,8 +101,10 @@ fn signature_of(emitter: &Emitter, body: &Body) -> Result<Signature, CodegenErro
         let Some(local) = body.locals.get(index) else {
             continue;
         };
-        if let Some(llvm) = scalar_llvm_type(emitter, &local.ty)? {
-            params.push((index, llvm));
+        if let Some(element) = device_slice_element(&local.ty) {
+            params.push((index, ParamType::Slice { element }));
+        } else if let Some(llvm) = scalar_llvm_type(emitter, &local.ty)? {
+            params.push((index, ParamType::Scalar(llvm)));
         }
     }
     let ret = match body.locals.first() {
@@ -99,18 +114,65 @@ fn signature_of(emitter: &Emitter, body: &Body) -> Result<Signature, CodegenErro
     Ok(Signature { params, ret })
 }
 
+/// LLVM parameter types of a signature, with slice parameters expanded to
+/// `(pointer, i64)` pairs.
+fn param_llvm_types(
+    emitter: &Emitter,
+    signature: &Signature,
+) -> Result<Vec<LLVMTypeRef>, CodegenError> {
+    let mut types = Vec::with_capacity(signature.params.len());
+    for (_, param) in &signature.params {
+        match param {
+            ParamType::Scalar(llvm) => types.push(*llvm),
+            ParamType::Slice { .. } => {
+                types.push(emitter.ptr_type());
+                types.push(emitter.int_type(64)?);
+            }
+        }
+    }
+    Ok(types)
+}
+
 /// LLVM type of a scalar device local; `None` for unit.
 fn scalar_llvm_type(emitter: &Emitter, ty: &Ty) -> Result<Option<LLVMTypeRef>, CodegenError> {
     let Some(shape) = shape_of(ty) else {
         return Err(unsupported_type(ty));
     };
-    let llvm = match shape {
-        Shape::Unit => return Ok(None),
+    if matches!(shape, Shape::Unit) {
+        return Ok(None);
+    }
+    llvm_of_shape(emitter, shape).map(Some)
+}
+
+/// LLVM type carrying one non-unit machine shape.
+fn llvm_of_shape(emitter: &Emitter, shape: Shape) -> Result<LLVMTypeRef, CodegenError> {
+    Ok(match shape {
+        Shape::Unit => {
+            return Err(CodegenError::UnsupportedType {
+                ty: "()".to_owned(),
+            });
+        }
         Shape::Bool => emitter.int_type(8)?,
         Shape::Int { bits, .. } => emitter.int_type(bits)?,
         Shape::Float { bits } => emitter.float_type(bits)?,
+    })
+}
+
+/// Element type of a `&gpu::DeviceSlice<T>` parameter, if `ty` is one.
+fn device_slice_element(ty: &Ty) -> Option<Ty> {
+    let Ty::Ref { inner, .. } = ty else {
+        return None;
     };
-    Ok(Some(llvm))
+    let Ty::External { path, args } = inner.as_ref() else {
+        return None;
+    };
+    if path.last().map(String::as_str) != Some("DeviceSlice") {
+        return None;
+    }
+    match args.first() {
+        Some(GenericArgTy::Type(element)) => Some(element.clone()),
+        _ => None,
+    }
 }
 
 /// Machine shape of a scalar Coral type.
@@ -183,6 +245,43 @@ fn unsupported(instance: &str, detail: impl Into<String>) -> CodegenError {
     }
 }
 
+/// PTX register-class constraint letter of one machine shape.
+fn asm_constraint(shape: Shape) -> Option<char> {
+    Some(match shape {
+        Shape::Float { bits: 32 } => 'f',
+        Shape::Float { bits: 64 } => 'd',
+        Shape::Int { bits: 32, .. } => 'r',
+        Shape::Int { bits: 64, .. } => 'l',
+        _ => return None,
+    })
+}
+
+/// Splits a slice-element projection list: an optional leading `Deref`
+/// (written `(*s)[i]`) followed by exactly one `Index`.
+fn split_slice_index(projections: &[Projection]) -> Option<(&Operand, &[Projection])> {
+    let rest = match projections {
+        [Projection::Deref, rest @ ..] => rest,
+        _ => projections,
+    };
+    match rest {
+        [Projection::Index(index), rest @ ..] => Some((index, rest)),
+        _ => None,
+    }
+}
+
+/// Decodes a lowercase hex byte string (MIR's intrinsic-immediate encoding).
+fn hex_decode(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.as_bytes().chunks_exact(2) {
+        let text = std::str::from_utf8(pair).ok()?;
+        bytes.push(u8::from_str_radix(text, 16).ok()?);
+    }
+    Some(bytes)
+}
+
 /// Lowering state of one instance.
 struct Lower<'a> {
     emitter: &'a mut Emitter,
@@ -196,11 +295,24 @@ struct Lower<'a> {
 /// One alloca slot per lowered local.
 struct Locals {
     slots: Vec<Option<(LLVMTypeRef, LLVMValueRef)>>,
+    slices: Vec<Option<SliceSlot>>,
+}
+
+/// Storage of one `&gpu::DeviceSlice<T>` parameter local: the element
+/// pointer and element count received as two expanded LLVM parameters.
+struct SliceSlot {
+    element: Ty,
+    ptr_slot: LLVMValueRef,
+    len_slot: LLVMValueRef,
 }
 
 impl Locals {
     fn slot(&self, local: Local) -> Option<(LLVMTypeRef, LLVMValueRef)> {
         self.slots.get(local).copied().flatten()
+    }
+
+    fn slice(&self, local: Local) -> Option<&SliceSlot> {
+        self.slices.get(local).and_then(Option::as_ref)
     }
 }
 
@@ -220,7 +332,7 @@ fn lower_instance(
         ));
     }
     let signature = signature_of(emitter, body)?;
-    let param_types: Vec<LLVMTypeRef> = signature.params.iter().map(|(_, ty)| *ty).collect();
+    let param_types = param_llvm_types(emitter, &signature)?;
     let ret_type = signature.ret.unwrap_or_else(|| emitter.void_type());
     let function_type = emitter.function_type(ret_type, &param_types);
     let function = emitter.declare_function(&mangle(name), function_type, is_kernel, is_kernel)?;
@@ -236,20 +348,54 @@ fn lower_instance(
         .ok_or_else(|| unsupported(name, "the body has no basic blocks"))?;
     emitter.position_at_end(first);
     let mut slots: Vec<Option<(LLVMTypeRef, LLVMValueRef)>> = Vec::with_capacity(body.locals.len());
+    let mut slices: Vec<Option<SliceSlot>> = Vec::with_capacity(body.locals.len());
     for (index, local) in body.locals.iter().enumerate() {
+        let slice_param = signature
+            .params
+            .iter()
+            .find(|(param_local, _)| *param_local == index);
+        if let Some((_, ParamType::Slice { element })) = slice_param {
+            let ptr_slot = emitter.alloca(emitter.ptr_type(), &format!("local{index}.ptr"));
+            let len_type = emitter.int_type(64)?;
+            let len_slot = emitter.alloca(len_type, &format!("local{index}.len"));
+            slots.push(None);
+            slices.push(Some(SliceSlot {
+                element: element.clone(),
+                ptr_slot,
+                len_slot,
+            }));
+            continue;
+        }
         let Some(ty) = scalar_llvm_type(emitter, &local.ty)? else {
             slots.push(None);
+            slices.push(None);
             continue;
         };
         let slot = emitter.alloca(ty, &format!("local{index}"));
         slots.push(Some((ty, slot)));
+        slices.push(None);
     }
-    let locals = Locals { slots };
-    for (position, (local, ty)) in signature.params.iter().enumerate() {
-        if let Some((_, slot)) = locals.slot(*local) {
-            let value = emitter.param(function, position as u32);
-            debug_assert_eq!(emitter.value_type(value), *ty);
-            emitter.store(value, slot);
+    let locals = Locals { slots, slices };
+    let mut position = 0u32;
+    for (local, param) in &signature.params {
+        match param {
+            ParamType::Scalar(ty) => {
+                let value = emitter.param(function, position);
+                if let Some((_, slot)) = locals.slot(*local) {
+                    debug_assert_eq!(emitter.value_type(value), *ty);
+                    emitter.store(value, slot);
+                }
+                position += 1;
+            }
+            ParamType::Slice { .. } => {
+                let value = emitter.param(function, position);
+                let length = emitter.param(function, position + 1);
+                if let Some(slice) = locals.slice(*local) {
+                    emitter.store(value, slice.ptr_slot);
+                    emitter.store(length, slice.len_slot);
+                }
+                position += 2;
+            }
         }
     }
     {
@@ -302,6 +448,9 @@ impl Lower<'_> {
     }
 
     fn assign(&mut self, place: &Place, rvalue: &Rvalue) -> Result<(), CodegenError> {
+        if self.locals.slice(place.local).is_some() {
+            return self.assign_slice_element(place, rvalue);
+        }
         self.reject_projections(place, "assignment")?;
         let hint = self.local_type(place.local);
         let value = self.rvalue(rvalue, hint.as_ref())?;
@@ -309,6 +458,38 @@ impl Lower<'_> {
             return Ok(());
         };
         self.emitter.store(value, slot);
+        Ok(())
+    }
+
+    /// Stores into one element of a `&gpu::DeviceSlice<T>` parameter.
+    fn assign_slice_element(&mut self, place: &Place, rvalue: &Rvalue) -> Result<(), CodegenError> {
+        let Some(slice) = self.locals.slice(place.local) else {
+            return Err(unsupported(self.name, "missing slice storage"));
+        };
+        let Some((index, rest)) = split_slice_index(&place.projections) else {
+            return Err(unsupported(
+                self.name,
+                format!("assignment to slice local {} without an index", place.local),
+            ));
+        };
+        if !rest.is_empty() {
+            return Err(unsupported(self.name, "assignment with nested projections"));
+        }
+        let element = slice.element.clone();
+        let element_type = llvm_of_shape(
+            self.emitter,
+            shape_of(&element).ok_or_else(|| unsupported_type(&element))?,
+        )?;
+        let index = self.slice_index(index)?;
+        let ptr_slot = slice.ptr_slot;
+        let value = self.rvalue(rvalue, Some(&element))?;
+        let Some(value) = value else {
+            return Ok(());
+        };
+        let ptr_type = self.emitter.ptr_type();
+        let base = self.emitter.load(ptr_type, ptr_slot);
+        let address = self.emitter.gep(element_type, base, &[index]);
+        self.emitter.store(value, address);
         Ok(())
     }
 
@@ -404,7 +585,7 @@ impl Lower<'_> {
         }
         self.reject_projections(dest, "call destination")?;
         if let Callee::Intrinsic(name) = callee {
-            return self.intrinsic(name, dest, next);
+            return self.intrinsic(name, args, dest, next);
         }
         let instance = match callee {
             Callee::Function { .. } => self.resolve(callee)?,
@@ -423,7 +604,7 @@ impl Lower<'_> {
         };
         let signature = signature_of(self.emitter, &instance.body)?;
         let symbol = mangle(&instance.symbol);
-        let param_types: Vec<LLVMTypeRef> = signature.params.iter().map(|(_, ty)| *ty).collect();
+        let param_types = param_llvm_types(self.emitter, &signature)?;
         let ret_type = signature.ret.unwrap_or_else(|| self.emitter.void_type());
         let function_type = self.emitter.function_type(ret_type, &param_types);
         let function = self
@@ -433,6 +614,16 @@ impl Lower<'_> {
         let mut values = Vec::with_capacity(args.len());
         for (position, arg) in args.iter().enumerate() {
             let hint = hints.get(position).and_then(|hint| hint.as_ref());
+            if let Operand::Copy(place) | Operand::Move(place) = arg
+                && place.projections.is_empty()
+                && let Some(slice) = self.locals.slice(place.local)
+            {
+                let ptr_type = self.emitter.ptr_type();
+                values.push(self.emitter.load(ptr_type, slice.ptr_slot));
+                let len_type = self.emitter.int_type(64)?;
+                values.push(self.emitter.load(len_type, slice.len_slot));
+                continue;
+            }
             values.push(self.operand(arg, hint)?);
         }
         let call = self.emitter.call(function_type, function, &values);
@@ -462,14 +653,24 @@ impl Lower<'_> {
         }))
     }
 
-    /// Lowers an execution-model intrinsic encoded by MIR as
-    /// `thread::<name>[:<immediate>...]` (draft §10.1).
+    /// Lowers an intrinsic encoded by MIR: execution-model builtins as
+    /// `thread::<name>[:<immediate>...]` (draft §10.1) and device inline
+    /// assembly as `asm::<out|none>::<hex(template literal text)>` (§10.6).
     ///
     /// Axis and fence immediates were validated by the type checker, so an
     /// unrecognized encoding here is an internal error. Fence memory orders
     /// all lower to a full fence of the requested scope: PTX `membar` takes
     /// no order operand, and the stronger fence satisfies weaker orders.
-    fn intrinsic(&mut self, name: &str, dest: &Place, next: BlockId) -> Result<(), CodegenError> {
+    fn intrinsic(
+        &mut self,
+        name: &str,
+        args: &[Operand],
+        dest: &Place,
+        next: BlockId,
+    ) -> Result<(), CodegenError> {
+        if let Some(encoded) = name.strip_prefix("asm::") {
+            return self.inline_asm(encoded, args, dest, next);
+        }
         let rest = name
             .strip_prefix("thread::")
             .ok_or_else(|| unsupported(self.name, format!("unknown intrinsic `{name}`")))?;
@@ -543,6 +744,93 @@ impl Lower<'_> {
         Ok(())
     }
 
+    /// Lowers one device `asm!` call (draft §10.6).
+    ///
+    /// The template is the source literal text unescaped with the ordinary
+    /// string rules, handed to LLVM verbatim. The output operand, when
+    /// present, becomes `$0` and inputs follow in source order, matching the
+    /// constraint string. The type checker restricted classes to `reg`.
+    fn inline_asm(
+        &mut self,
+        encoded: &str,
+        args: &[Operand],
+        dest: &Place,
+        next: BlockId,
+    ) -> Result<(), CodegenError> {
+        let (kind, hex) = encoded.split_once("::").ok_or_else(|| {
+            unsupported(
+                self.name,
+                format!("malformed inline-asm intrinsic `asm::{encoded}`"),
+            )
+        })?;
+        let has_out = match kind {
+            "out" => true,
+            "none" => false,
+            other => {
+                return Err(unsupported(
+                    self.name,
+                    format!("unknown inline-asm result kind `{other}`"),
+                ));
+            }
+        };
+        let bytes = hex_decode(hex)
+            .ok_or_else(|| unsupported(self.name, "inline-asm template is not valid hex"))?;
+        let literal = String::from_utf8(bytes)
+            .map_err(|_| unsupported(self.name, "inline-asm template literal is not UTF-8"))?;
+        let template_bytes = coralc_codegen::literals::string_bytes(self.name, &literal)?;
+        let template = String::from_utf8(template_bytes)
+            .map_err(|_| unsupported(self.name, "inline-asm template escapes are not UTF-8"))?;
+        let mut constraints = String::new();
+        let mut input_types = Vec::with_capacity(args.len());
+        let mut values = Vec::with_capacity(args.len());
+        for (position, arg) in args.iter().enumerate() {
+            let ty = self.operand_type(arg).ok_or_else(|| {
+                unsupported(self.name, format!("inline-asm input {position} is untyped"))
+            })?;
+            let shape = shape_of(&ty).ok_or_else(|| unsupported_type(&ty))?;
+            let letter = asm_constraint(shape).ok_or_else(|| {
+                unsupported(
+                    self.name,
+                    format!("inline-asm operand type `{ty:?}` has no register class"),
+                )
+            })?;
+            if !constraints.is_empty() || has_out {
+                constraints.push(',');
+            }
+            constraints.push(letter);
+            input_types.push(llvm_of_shape(self.emitter, shape)?);
+            values.push(self.operand(arg, Some(&ty))?);
+        }
+        let ret_type = if has_out {
+            let ty = self
+                .local_type(dest.local)
+                .ok_or_else(|| unsupported(self.name, "inline-asm output has no destination"))?;
+            let shape = shape_of(&ty).ok_or_else(|| unsupported_type(&ty))?;
+            let letter = asm_constraint(shape).ok_or_else(|| {
+                unsupported(
+                    self.name,
+                    format!("inline-asm output type `{ty:?}` has no register class"),
+                )
+            })?;
+            constraints.insert(0, letter);
+            constraints.insert(0, '=');
+            llvm_of_shape(self.emitter, shape)?
+        } else {
+            self.emitter.void_type()
+        };
+        let function_type = self.emitter.function_type(ret_type, &input_types);
+        let assembly = self
+            .emitter
+            .inline_asm(function_type, &template, &constraints);
+        let result = self.emitter.call(function_type, assembly, &values);
+        if has_out && let Some((_, slot)) = self.locals.slot(dest.local) {
+            self.emitter.store(result, slot);
+        }
+        let block = self.block(next)?;
+        self.emitter.branch(block);
+        Ok(())
+    }
+
     /// Calls a no-argument LLVM intrinsic.
     fn intrinsic_call(
         &mut self,
@@ -605,10 +893,31 @@ impl Lower<'_> {
             Rvalue::Aggregate(kind, _) => {
                 Err(unsupported(self.name, format!("aggregate {kind:?}")))
             }
-            Rvalue::Len(place) => Err(unsupported(
-                self.name,
-                format!("length of local {}", place.local),
-            )),
+            Rvalue::Len(place) => {
+                let Some(slice) = place
+                    .projections
+                    .is_empty()
+                    .then(|| self.locals.slice(place.local))
+                    .flatten()
+                else {
+                    return Err(unsupported(
+                        self.name,
+                        format!("length of local {}", place.local),
+                    ));
+                };
+                let len_type = self.emitter.int_type(64)?;
+                let len = self.emitter.load(len_type, slice.len_slot);
+                if let Some(hint) = hint {
+                    let dest_type = llvm_of_shape(
+                        self.emitter,
+                        shape_of(hint).ok_or_else(|| unsupported_type(hint))?,
+                    )?;
+                    if dest_type != len_type {
+                        return Ok(Some(self.emitter.trunc(len, dest_type)));
+                    }
+                }
+                Ok(Some(len))
+            }
             Rvalue::Discriminant(place) => Err(unsupported(
                 self.name,
                 format!("discriminant of local {}", place.local),
@@ -657,6 +966,31 @@ impl Lower<'_> {
     }
 
     fn place(&mut self, place: &Place) -> Result<LLVMValueRef, CodegenError> {
+        if let Some(slice) = self.locals.slice(place.local) {
+            let Some((index, rest)) = split_slice_index(&place.projections) else {
+                return Err(unsupported(
+                    self.name,
+                    format!("borrow of slice local {} without an index", place.local),
+                ));
+            };
+            if !rest.is_empty() {
+                return Err(unsupported(
+                    self.name,
+                    "slice element with nested projections",
+                ));
+            }
+            let element = slice.element.clone();
+            let element_type = llvm_of_shape(
+                self.emitter,
+                shape_of(&element).ok_or_else(|| unsupported_type(&element))?,
+            )?;
+            let index = self.slice_index(index)?;
+            let ptr_slot = slice.ptr_slot;
+            let ptr_type = self.emitter.ptr_type();
+            let base = self.emitter.load(ptr_type, ptr_slot);
+            let address = self.emitter.gep(element_type, base, &[index]);
+            return Ok(self.emitter.load(element_type, address));
+        }
         self.reject_projections(place, "operand")?;
         let Some((ty, slot)) = self.locals.slot(place.local) else {
             return Err(unsupported(
@@ -665,6 +999,21 @@ impl Lower<'_> {
             ));
         };
         Ok(self.emitter.load(ty, slot))
+    }
+
+    /// Loads a slice index operand and widens it to the i64 GEP index.
+    fn slice_index(&mut self, operand: &Operand) -> Result<LLVMValueRef, CodegenError> {
+        let hint = self.operand_type(operand).unwrap_or(Ty::Uint(UintTy::U32));
+        let value = self.operand(operand, Some(&hint))?;
+        let index_type = self.emitter.int_type(64)?;
+        if self.emitter.value_type(value) == index_type {
+            return Ok(value);
+        }
+        Ok(if matches!(hint, Ty::Int(_)) {
+            self.emitter.sext(value, index_type)
+        } else {
+            self.emitter.zext(value, index_type)
+        })
     }
 
     fn reject_projections(&self, place: &Place, what: &str) -> Result<(), CodegenError> {

@@ -8,8 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use coralc_ast::expressions::{AssignOpKind, BinaryOpKind, ClosureParam, UnaryOpKind};
+use coralc_ast::expressions::{AssignOpKind, BinaryOpKind, ClosureParam, MacroName, UnaryOpKind};
 use coralc_ast::generics::Bound;
+use coralc_ast::inline_asm;
 use coralc_ast::node::Literal;
 use coralc_ast::path::{ExprPath, ExprPathKind, GenericArgKind, GenericArgs, PathIdentKind};
 use coralc_ast::patterns::{PathPattern, Pattern, PatternKind};
@@ -20,8 +21,8 @@ use coralc_hir::hir::{
     HirBlock, HirClosureBody, HirCrate, HirElseBranchKind, HirExpr, HirExprKind, HirId, HirItem,
     HirItemKind, HirModuleBody, HirPlace, HirPlaceKind, HirStmtKind, HirStructExprFieldValue,
 };
-use coralc_lexer::token::{FloatSuffix, ImaginarySuffix, LiteralKind as LexicalKind};
-use coralc_span::Span;
+use coralc_lexer::token::{FloatSuffix, ImaginarySuffix, LiteralKind as LexicalKind, TokenTree};
+use coralc_span::{SourceFile, Span};
 
 use crate::env::{ItemTable, ModuleLookup};
 use crate::infer::{Inference, float_suffix_ty, int_suffix_ty, is_integer, is_numeric};
@@ -45,12 +46,13 @@ pub(crate) fn check(
     table: &ItemTable,
     facts: &Facts,
     proc_inference: BTreeMap<usize, ProcInference>,
+    source: &SourceFile,
 ) -> (
     Vec<Diagnostic>,
     Vec<TypedBody>,
     BTreeMap<usize, ProcInference>,
 ) {
-    let mut checker = BodyChecker::new(table, facts, proc_inference);
+    let mut checker = BodyChecker::new(table, facts, proc_inference, source);
     checker.items(&krate.items, &[]);
     (checker.diagnostics, checker.bodies, checker.proc_inference)
 }
@@ -65,8 +67,9 @@ pub(crate) fn check_proc_records(
     krate: &HirCrate,
     table: &ItemTable,
     facts: &Facts,
+    source: &SourceFile,
 ) -> BTreeMap<usize, ProcInference> {
-    let mut checker = BodyChecker::new(table, facts, BTreeMap::new());
+    let mut checker = BodyChecker::new(table, facts, BTreeMap::new(), source);
     checker.items(&krate.items, &[]);
     checker.proc_inference
 }
@@ -126,6 +129,7 @@ impl Space {
 struct BodyChecker<'a> {
     table: &'a ItemTable,
     facts: &'a Facts,
+    source: &'a SourceFile,
     diagnostics: Vec<Diagnostic>,
     bodies: Vec<TypedBody>,
     module: Vec<String>,
@@ -138,6 +142,8 @@ struct BodyChecker<'a> {
     in_init: bool,
     /// Device attribute of the body being checked; `None` for host code.
     device: Option<DeviceAttr>,
+    /// Nesting depth of `unsafe` blocks; `asm!` requires a nonzero depth.
+    unsafe_depth: u32,
     loops: Vec<LoopContext>,
     recording: bool,
     expr_types: BTreeMap<HirId, Ty>,
@@ -166,10 +172,12 @@ impl<'a> BodyChecker<'a> {
         table: &'a ItemTable,
         facts: &'a Facts,
         proc_inference: BTreeMap<usize, ProcInference>,
+        source: &'a SourceFile,
     ) -> Self {
         BodyChecker {
             table,
             facts,
+            source,
             diagnostics: Vec::new(),
             bodies: Vec::new(),
             module: Vec::new(),
@@ -181,6 +189,7 @@ impl<'a> BodyChecker<'a> {
             in_async: false,
             in_init: false,
             device: None,
+            unsafe_depth: 0,
             loops: Vec::new(),
             recording: false,
             expr_types: BTreeMap::new(),
@@ -326,6 +335,7 @@ impl BodyChecker<'_> {
         self.self_ty = None;
         self.in_async = false;
         self.device = None;
+        self.unsafe_depth = 0;
         self.ret_ty = declared.clone().unwrap_or(Ty::Unit);
         self.loops.clear();
         self.scopes.clear();
@@ -360,6 +370,7 @@ impl BodyChecker<'_> {
         self.self_ty = self_ty;
         self.in_async = in_async;
         self.device = self.facts.device.get(&index).copied();
+        self.unsafe_depth = 0;
         self.in_init = false;
         let declared_ret = signature.ret.clone().unwrap_or(Ty::Unit);
         self.ret_ty = self.substitute(&declared_ret);
@@ -567,6 +578,54 @@ impl BodyChecker<'_> {
             }
         }
         None
+    }
+
+    /// Checks one `asm!` invocation (draft §10.6): placement (device code,
+    /// family-qualified, `unsafe`, family declares `inline_asm`) and operand
+    /// shape (E-TY-022), then reports operand names that do not resolve.
+    fn check_asm(&mut self, tree: &TokenTree, span: Span) {
+        match &self.device {
+            None => self.push_asm_error(span, "`asm!` is only available in device code"),
+            Some(attr) => match attr.family {
+                None => self.push_asm_error(
+                    span,
+                    "`asm!` requires a family-qualified `#[kernel]` or `#[device]`",
+                ),
+                Some(family) if !family.declares_inline_asm() => self.push_asm_error(
+                    span,
+                    format!("the `{family}` family does not declare the `inline_asm` capability"),
+                ),
+                Some(_) => {}
+            },
+        }
+        if self.unsafe_depth == 0 {
+            self.push_asm_error(span, "`asm!` must appear inside an `unsafe` block");
+        }
+        let invocation = match inline_asm::parse_invocation(tree, self.source) {
+            Ok(invocation) => invocation,
+            Err((detail, error_span)) => {
+                self.push_asm_error(error_span, detail);
+                return;
+            }
+        };
+        if invocation.outputs().count() > 1 {
+            self.push_asm_error(span, "at most one `out` operand is supported");
+        }
+        for operand in &invocation.operands {
+            if self.lookup_local(&operand.local).is_none() {
+                self.diagnostics.push(
+                    Diagnostic::error(messages::TY_CODE, messages::TY_UNKNOWN_VALUE, operand.span)
+                        .with_arg("name", operand.local.clone()),
+                );
+            }
+        }
+    }
+
+    fn push_asm_error(&mut self, span: Span, detail: impl Into<String>) {
+        self.diagnostics.push(
+            Diagnostic::error(messages::TY_DEVICE_ASM_CODE, messages::TY_DEVICE_ASM, span)
+                .with_arg("detail", detail.into()),
+        );
     }
 
     /// Thread-taint of the innermost binding of `name`.
@@ -1259,7 +1318,12 @@ impl BodyChecker<'_> {
                     ret: Box::new(ret),
                 }
             }
-            HirExprKind::Unsafe(block) => self.infer_block(block),
+            HirExprKind::Unsafe(block) => {
+                self.unsafe_depth += 1;
+                let ty = self.infer_block(block);
+                self.unsafe_depth -= 1;
+                ty
+            }
             HirExprKind::TryBlock(block) => {
                 let block_ty = self.infer_block(block);
                 let resolved = self.inference.resolve(&block_ty);
@@ -1278,7 +1342,12 @@ impl BodyChecker<'_> {
                 }
                 Ty::Error
             }
-            HirExprKind::MacroCall { .. } => Ty::Error,
+            HirExprKind::MacroCall { name, tree } => {
+                if is_asm_macro(name) {
+                    self.check_asm(tree, expr.span);
+                }
+                Ty::Error
+            }
             HirExprKind::Return(value) => {
                 match value {
                     Some(value) => {
@@ -2393,6 +2462,16 @@ impl BodyChecker<'_> {
         };
         match base {
             Ty::Array(element, _) | Ty::Vec(element) | Ty::Slice(element) => *element,
+            Ty::External { path, args }
+                if path.last().map(String::as_str) == Some("DeviceSlice") =>
+            {
+                args.iter()
+                    .find_map(|arg| match arg {
+                        GenericArgTy::Type(ty) => Some(ty.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or(Ty::Error)
+            }
             Ty::Error | Ty::Infer(_) | Ty::External { .. } => Ty::Error,
             _ => Ty::Error,
         }
@@ -3567,6 +3646,14 @@ fn device_slice_len(receiver: &Ty) -> bool {
         Ty::External { path, .. } => path.last().is_some_and(|name| name == "DeviceSlice"),
         _ => false,
     }
+}
+
+/// Whether a macro-call name spells the built-in `asm!` macro.
+fn is_asm_macro(name: &MacroName) -> bool {
+    let MacroName::Path(path) = name else {
+        return false;
+    };
+    path_names(path).is_some_and(|names| names.last().is_some_and(|name| name == "asm"))
 }
 
 fn path_text(path: &ExprPath) -> Option<String> {

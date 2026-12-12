@@ -30,11 +30,18 @@ coralc_hir = { path = "../coralc_hir" }
 coralc_lexer = { path = "../coralc_lexer" }
 coralc_parser = { path = "../coralc_parser" }
 coralc_span = { path = "../coralc_span" }
+coralrt_gpu = { path = "../../runtime/coralrt_gpu" }
 
 # The integration tests lower real kernels through `llvm-sys`, so they only
 # build when the LLVM toolchain is part of the build.
 [[test]]
 name = "ptx"
+required-features = ["llvm"]
+
+# Executes a compiled kernel through the CUDA driver, which the ptx test
+# fixtures need as well.
+[[test]]
+name = "cuda_e2e"
 required-features = ["llvm"]
 
 [lints]

@@ -41,6 +41,7 @@ pub const MAX_EXPANSIONS: u32 = 10_000;
 pub const BUILTIN_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
+    "asm",
     "debug_assert",
     "vec",
     "format",
@@ -1342,12 +1343,27 @@ fn privileged_feature(tree: &TokenTree, source: &SourceFile) -> Option<&'static 
             if let Some(feature) = attribute_feature(children, source) {
                 return Some(feature);
             }
+            if asm_invocation(children, source) {
+                return Some("`asm!`");
+            }
             children
                 .iter()
                 .find_map(|child| privileged_feature(child, source))
         }
         TokenTree::Fragment(_) | TokenTree::Repetition(_) => None,
     }
+}
+
+/// Whether a token stream invokes the built-in `asm!` macro.
+fn asm_invocation(children: &[TokenTree], source: &SourceFile) -> bool {
+    children.windows(2).any(|window| {
+        let [TokenTree::Token(name), TokenTree::Token(bang)] = window else {
+            return false;
+        };
+        matches!(name.kind, TokenKind::Ident)
+            && name.text(source) == "asm"
+            && matches!(bang.kind, TokenKind::Punct(Punct::Bang))
+    })
 }
 
 fn attribute_feature(children: &[TokenTree], source: &SourceFile) -> Option<&'static str> {

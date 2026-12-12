@@ -36,6 +36,15 @@ impl Family {
             Family::Metal => "metal",
         }
     }
+
+    /// Whether the family's capability table declares device-side inline
+    /// assembly and a dialect for it (design §10.6): the CUDA family
+    /// interprets `asm!` as PTX and the ROCm family as AMDGPU assembly; the
+    /// remaining families declare no dialect, so `asm!` is a compile error
+    /// there instead of being silently ignored.
+    pub const fn declares_inline_asm(self) -> bool {
+        matches!(self, Family::Cuda | Family::Rocm)
+    }
 }
 
 impl fmt::Display for Family {

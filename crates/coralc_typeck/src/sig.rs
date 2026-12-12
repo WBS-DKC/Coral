@@ -233,14 +233,14 @@ pub(crate) fn check(krate: &HirCrate, source: &SourceFile) -> CheckOutput {
     let Checker {
         mut diagnostics,
         facts,
-        source: _,
+        source,
         table: _,
     } = checker;
     // `proc` templates are collected in their own pass so that calls checked
     // before the definition in source order still see them.
-    let proc_inference = body::check_proc_records(krate, &table, &facts);
+    let proc_inference = body::check_proc_records(krate, &table, &facts, source);
     let (body_diagnostics, bodies, proc_inference) =
-        body::check(krate, &table, &facts, proc_inference);
+        body::check(krate, &table, &facts, proc_inference, source);
     diagnostics.extend(body_diagnostics);
     report_proc_recursion(&facts, &bodies, &mut diagnostics);
     let signature_by_hir = facts.sig_by_hir.clone();

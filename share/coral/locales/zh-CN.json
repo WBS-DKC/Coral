@@ -362,6 +362,9 @@
     "ty.device_async": {
       "text": "`{name}` 标记为设备代码，不能是 `async`"
     },
+    "ty.device_asm": {
+      "text": "内联汇编违规：{detail}"
+    },
     "ty.device_builtin": {
       "text": "设备内建误用：{detail}"
     },

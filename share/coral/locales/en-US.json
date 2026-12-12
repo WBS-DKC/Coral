@@ -362,6 +362,9 @@
     "ty.device_async": {
       "text": "`{name}` is marked as device code and cannot be `async`"
     },
+    "ty.device_asm": {
+      "text": "inline assembly violation: {detail}"
+    },
     "ty.device_builtin": {
       "text": "device builtin misuse: {detail}"
     },

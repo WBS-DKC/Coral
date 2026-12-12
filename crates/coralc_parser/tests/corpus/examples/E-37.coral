@@ -1,0 +1,40 @@
+use std::gpu;
+
+#[kernel]
+fn block_sum(input: &gpu::DeviceSlice<f32>, out: &mut gpu::DeviceSlice<f32>) {
+    let tile = gpu::shared::<[f32; 256]>();     // 工作组共享内存（静态尺寸）
+    let lid = thread::local_id(0);
+    let gid = thread::global_id(0);
+
+    tile[lid] = input[gid];
+    thread::sync();                              // 屏障：tile 写对全工作组可见
+
+    let mut stride = thread::block_dim(0) / 2;
+    while stride > 0 {
+        if lid < stride {
+            tile[lid] = tile[lid] + tile[lid + stride];
+        }
+        thread::sync();
+        stride = stride / 2;
+    }
+
+    if lid == 0 {
+        out[thread::block_id(0)] = tile[0];
+    }
+}
+
+fn main() -> Result<(), gpu::Error> {
+    let n = 1024usize;
+    let input = gpu::upload(&vec![1.0f32; n])?;
+    let mut out = gpu::alloc::<f32>(n / 256)?;
+    let stream = gpu::default_stream();
+
+    launch block_sum[grid: (n / 256, 1, 1), block: (256, 1, 1)](&stream, &input, &mut out);
+    stream.sync()?;
+
+    let sums = out.to_host()?;                   // 下载完成后主机可见
+    assert_eq!(sums.len(), 4);
+    assert_eq!(sums[0], 256.0);                  // 256 个 1.0
+    println!("block_sum ok");
+    Ok(())
+}
