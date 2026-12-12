@@ -300,7 +300,10 @@ impl Vulkan {
             queue_count: 1,
             ..Default::default()
         };
+        #[cfg(windows)]
         let (extensions, external_memory, external_semaphore) = device_extensions(api, physical)?;
+        #[cfg(unix)]
+        let (extensions, _, _) = device_extensions(api, physical)?;
         let extension_pointers: Vec<*const std::ffi::c_char> =
             extensions.iter().map(|name| name.as_ptr()).collect();
         let timeline = timeline_features(api, physical, &properties);
@@ -316,6 +319,7 @@ impl Vulkan {
             create_info.p_next =
                 (timeline as *const VkPhysicalDeviceTimelineSemaphoreFeatures).cast();
         }
+        #[cfg(windows)]
         let timeline_semaphore = timeline.is_some();
         let mut device: VkDevice = null_mut();
         // SAFETY: the create info references live locals and requests one
@@ -375,8 +379,11 @@ impl Vulkan {
                 memory,
                 id,
                 name,
+                #[cfg(windows)]
                 external_memory,
+                #[cfg(windows)]
                 external_semaphore,
+                #[cfg(windows)]
                 timeline_semaphore,
             }),
         })
@@ -403,12 +410,16 @@ struct DeviceInner {
     id: DeviceId,
     name: String,
     /// Whether `VK_KHR_external_memory_win32` is enabled on the logical
-    /// device.
+    /// device; only the Windows NT-handle interop path reads it.
+    #[cfg(windows)]
     external_memory: bool,
     /// Whether `VK_KHR_external_semaphore_win32` is enabled on the logical
-    /// device.
+    /// device; only the Windows NT-handle interop path reads it.
+    #[cfg(windows)]
     external_semaphore: bool,
-    /// Whether the logical device enabled the timeline-semaphore feature.
+    /// Whether the logical device enabled the timeline-semaphore feature;
+    /// only the Windows NT-handle interop path reads it.
+    #[cfg(windows)]
     timeline_semaphore: bool,
 }
 

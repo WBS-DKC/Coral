@@ -41,24 +41,37 @@ pub(crate) const STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET: i32 = 35;
 pub(crate) const STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO: i32 = 39;
 pub(crate) const STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO: i32 = 40;
 pub(crate) const STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO: i32 = 42;
-pub(crate) const STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: i32 = 9;
 pub(crate) const STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: i32 = 1_000_059_000;
 pub(crate) const STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: i32 = 1_000_207_000;
-pub(crate) const STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO: i32 = 1_000_072_000;
-pub(crate) const STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR: i32 = 1_000_073_000;
-pub(crate) const STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO: i32 = 1_000_077_000;
-pub(crate) const STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR: i32 = 1_000_078_003;
-pub(crate) const STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: i32 = 1_000_127_001;
-pub(crate) const STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO: i32 = 1_000_207_002;
 pub(crate) const STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO: i32 = 1_000_207_003;
 
+// Win32 external-memory and external-semaphore constants; the NT-handle
+// interop path is Windows-only.
+#[cfg(windows)]
+pub(crate) const STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: i32 = 9;
+#[cfg(windows)]
+pub(crate) const STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO: i32 = 1_000_072_000;
+#[cfg(windows)]
+pub(crate) const STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR: i32 = 1_000_073_000;
+#[cfg(windows)]
+pub(crate) const STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO: i32 = 1_000_077_000;
+#[cfg(windows)]
+pub(crate) const STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR: i32 = 1_000_078_003;
+#[cfg(windows)]
+pub(crate) const STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO: i32 = 1_000_127_001;
+#[cfg(windows)]
+pub(crate) const STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO: i32 = 1_000_207_002;
+
 /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`.
+#[cfg(windows)]
 pub(crate) const EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32: u32 = 0x2;
 
 /// `VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT`.
+#[cfg(windows)]
 pub(crate) const EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32: u32 = 0x2;
 
 /// `VK_SEMAPHORE_TYPE_TIMELINE`.
+#[cfg(windows)]
 pub(crate) const SEMAPHORE_TYPE_TIMELINE: i32 = 1;
 
 /// `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT`, the wait for external producers.
@@ -482,6 +495,8 @@ impl Default for VkExtensionProperties {
     }
 }
 
+// Win32 interop structs; only the NT-handle interop path constructs them.
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct VkExternalMemoryBufferCreateInfo {
@@ -490,6 +505,7 @@ pub(crate) struct VkExternalMemoryBufferCreateInfo {
     pub(crate) handle_types: u32,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct VkImportMemoryWin32HandleInfoKHR {
@@ -500,6 +516,7 @@ pub(crate) struct VkImportMemoryWin32HandleInfoKHR {
     pub(crate) name: *const u16,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct VkMemoryDedicatedAllocateInfo {
@@ -509,6 +526,7 @@ pub(crate) struct VkMemoryDedicatedAllocateInfo {
     pub(crate) buffer: VkBuffer,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct VkSemaphoreCreateInfo {
@@ -517,6 +535,7 @@ pub(crate) struct VkSemaphoreCreateInfo {
     pub(crate) flags: u32,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct VkExportSemaphoreCreateInfo {
@@ -525,6 +544,7 @@ pub(crate) struct VkExportSemaphoreCreateInfo {
     pub(crate) handle_types: u32,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct VkSemaphoreTypeCreateInfo {
@@ -534,6 +554,7 @@ pub(crate) struct VkSemaphoreTypeCreateInfo {
     pub(crate) initial_value: u64,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct VkSemaphoreGetWin32HandleInfoKHR {
@@ -712,13 +733,16 @@ pub(crate) type EnumerateDeviceExtensionPropertiesFn = unsafe extern "system" fn
     *mut u32,
     *mut VkExtensionProperties,
 ) -> VkResult;
+#[cfg(windows)]
 pub(crate) type CreateSemaphoreFn = unsafe extern "system" fn(
     VkDevice,
     *const VkSemaphoreCreateInfo,
     *const c_void,
     *mut u64,
 ) -> VkResult;
+#[cfg(windows)]
 pub(crate) type DestroySemaphoreFn = unsafe extern "system" fn(VkDevice, u64, *const c_void);
+#[cfg(windows)]
 pub(crate) type GetSemaphoreWin32HandleFn = unsafe extern "system" fn(
     VkDevice,
     *const VkSemaphoreGetWin32HandleInfoKHR,
@@ -809,9 +833,14 @@ pub(crate) struct DeviceApi {
     pub(crate) wait_for_fences: WaitForFencesFn,
     pub(crate) reset_fences: ResetFencesFn,
     pub(crate) queue_submit: QueueSubmitFn,
+    /// Resolved only on the Windows NT-handle interop path.
+    #[cfg(windows)]
     pub(crate) create_semaphore: CreateSemaphoreFn,
+    /// Resolved only on the Windows NT-handle interop path.
+    #[cfg(windows)]
     pub(crate) destroy_semaphore: DestroySemaphoreFn,
     /// Resolved only when `VK_KHR_external_semaphore_win32` is enabled.
+    #[cfg(windows)]
     pub(crate) get_semaphore_win32_handle: Option<GetSemaphoreWin32HandleFn>,
 }
 
@@ -860,8 +889,11 @@ impl DeviceApi {
             wait_for_fences: resolve(&get, "vkWaitForFences")?,
             reset_fences: resolve(&get, "vkResetFences")?,
             queue_submit: resolve(&get, "vkQueueSubmit")?,
+            #[cfg(windows)]
             create_semaphore: resolve(&get, "vkCreateSemaphore")?,
+            #[cfg(windows)]
             destroy_semaphore: resolve(&get, "vkDestroySemaphore")?,
+            #[cfg(windows)]
             get_semaphore_win32_handle: resolve_optional(&get, "vkGetSemaphoreWin32HandleKHR"),
         })
     }

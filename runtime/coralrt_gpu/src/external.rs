@@ -15,6 +15,7 @@
 //! Vulkan `VK_KHR_external_memory_win32`/`VK_KHR_external_semaphore_win32`);
 //! the allocation itself works on every platform.
 
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::fmt;
 
@@ -25,10 +26,13 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use crate::device::Device;
 use crate::error::GpuError;
 use crate::stream::Stream;
+#[cfg(windows)]
 use crate::sys::{
-    CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_WIN32, CU_MEM_ACCESS_FLAGS_PROT_READWRITE,
-    CU_MEM_ALLOC_GRANULARITY_MINIMUM, CU_MEM_ALLOCATION_TYPE_PINNED, CU_MEM_HANDLE_TYPE_WIN32,
-    CU_MEM_LOCATION_TYPE_DEVICE, CUDAExternalSemaphoreHandleDesc,
+    CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_WIN32, CUDAExternalSemaphoreHandleDesc,
+};
+use crate::sys::{
+    CU_MEM_ACCESS_FLAGS_PROT_READWRITE, CU_MEM_ALLOC_GRANULARITY_MINIMUM,
+    CU_MEM_ALLOCATION_TYPE_PINNED, CU_MEM_HANDLE_TYPE_WIN32, CU_MEM_LOCATION_TYPE_DEVICE,
     CUDAExternalSemaphoreSignalParams, CUexternalSemaphore, CUmemAccessDesc, CUmemAllocationProp,
     CUmemGenericAllocationHandle, CUmemLocation,
 };
@@ -319,7 +323,7 @@ impl Device {
             lpSecurityDescriptor: std::ptr::null_mut(),
             bInheritHandle: 0,
         };
-        let mut prop = CUmemAllocationProp {
+        let prop = CUmemAllocationProp {
             allocation_type: CU_MEM_ALLOCATION_TYPE_PINNED,
             requested_handle_types: CU_MEM_HANDLE_TYPE_WIN32,
             location: CUmemLocation {
@@ -329,9 +333,11 @@ impl Device {
             ..CUmemAllocationProp::default()
         };
         #[cfg(windows)]
-        {
+        let prop = {
+            let mut prop = prop;
             prop.win32_handle_metadata = (&mut attributes as *mut SECURITY_ATTRIBUTES).cast();
-        }
+            prop
+        };
         let mut granularity: usize = 0;
         driver.check(unsafe {
             (driver.api.cu_mem_get_allocation_granularity)(

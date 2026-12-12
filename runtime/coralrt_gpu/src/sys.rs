@@ -94,6 +94,7 @@ pub(crate) struct CUmemAccessDesc {
 /// The Windows union member is the only one this crate uses; its two
 /// pointers give the union the size and alignment of the C layout. CUDA 13
 /// appends `reserved[16]`; the driver reads it and requires zeros.
+#[cfg(windows)]
 #[repr(C)]
 pub(crate) struct CUDAExternalSemaphoreHandleDesc {
     /// `CUexternalSemaphoreHandleType`.
@@ -108,6 +109,7 @@ pub(crate) struct CUDAExternalSemaphoreHandleDesc {
     pub(crate) reserved: [u32; 16],
 }
 
+#[cfg(windows)]
 impl CUDAExternalSemaphoreHandleDesc {
     pub(crate) fn win32(handle_type: i32, handle: *mut c_void) -> Self {
         Self {
@@ -182,6 +184,7 @@ pub(crate) const CU_MEM_ACCESS_FLAGS_PROT_READWRITE: i32 = 0x3;
 pub(crate) const CU_MEM_ALLOC_GRANULARITY_MINIMUM: i32 = 0x0;
 
 /// `CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_WIN32`.
+#[cfg(windows)]
 pub(crate) const CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_WIN32: i32 = 10;
 
 type LaunchKernelFn = unsafe extern "system" fn(
@@ -272,8 +275,12 @@ pub(crate) struct Api {
     pub(crate) cu_mem_unmap: unsafe extern "system" fn(CUdeviceptr, usize) -> CUresult,
     pub(crate) cu_mem_set_access:
         unsafe extern "system" fn(CUdeviceptr, usize, *const CUmemAccessDesc, usize) -> CUresult,
+    /// Resolved only for the Windows NT-handle export path.
+    #[cfg(windows)]
     pub(crate) cu_mem_export_to_shareable_handle:
         unsafe extern "system" fn(*mut c_void, CUmemGenericAllocationHandle, i32, u64) -> CUresult,
+    /// Resolved only for the Windows NT-handle import path.
+    #[cfg(windows)]
     pub(crate) cu_import_external_semaphore: unsafe extern "system" fn(
         *mut CUexternalSemaphore,
         *const CUDAExternalSemaphoreHandleDesc,
@@ -349,7 +356,9 @@ impl Api {
             cu_mem_map: resolve(library, &["cuMemMap"])?,
             cu_mem_unmap: resolve(library, &["cuMemUnmap"])?,
             cu_mem_set_access: resolve(library, &["cuMemSetAccess"])?,
+            #[cfg(windows)]
             cu_mem_export_to_shareable_handle: resolve(library, &["cuMemExportToShareableHandle"])?,
+            #[cfg(windows)]
             cu_import_external_semaphore: resolve(library, &["cuImportExternalSemaphore"])?,
             cu_signal_external_semaphores: resolve(library, &["cuSignalExternalSemaphoresAsync"])?,
             cu_destroy_external_semaphore: resolve(library, &["cuDestroyExternalSemaphore"])?,
