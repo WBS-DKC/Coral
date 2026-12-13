@@ -1798,6 +1798,14 @@ fn main() {
 /// object image under `--jit-cache-dir`, a second run with identical inputs
 /// relocates and runs it without recompiling, changed inputs get fresh
 /// entries, and a failing entry falls back to a rebuild.
+///
+/// The cache-hit assertions are gated off on aarch64 macOS: the `object`
+/// crate does not decode Mach-O arm64 relocations (`PAGE21`,
+/// `PAGEOFF12`, `BRANCH26`, …), so `coralrt_jit`'s image loader rejects such
+/// entries by design (§12.7) and every run safely falls back to compiling.
+/// An Intel-macOS run keeps the full coverage because x86-64 Mach-O
+/// relocations are decoded. The write-path, container and CLI tests below do
+/// not load images and run on every host.
 mod jit_cache {
     use super::*;
 
@@ -1833,6 +1841,10 @@ mod jit_cache {
     }
 
     #[test]
+    #[cfg_attr(
+        all(target_os = "macos", target_arch = "aarch64"),
+        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
+    )]
     fn a_second_run_reuses_the_stored_image() {
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "cached.coral", PROGRAM);
@@ -1919,6 +1931,10 @@ mod jit_cache {
     }
 
     #[test]
+    #[cfg_attr(
+        all(target_os = "macos", target_arch = "aarch64"),
+        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
+    )]
     fn a_failing_entry_is_discarded_and_rebuilt() {
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "repair.coral", PROGRAM);
@@ -2006,6 +2022,10 @@ mod jit_cache {
     }
 
     #[test]
+    #[cfg_attr(
+        all(target_os = "macos", target_arch = "aarch64"),
+        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
+    )]
     fn tiers_keep_distinct_entries() {
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "tiers.coral", PROGRAM);

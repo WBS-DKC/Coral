@@ -43,7 +43,7 @@ anyhow = "=1.0.98"
 clap = { version = "=4.5.38", features = ["derive"] }
 coralrt_jit = { path = "runtime/coralrt_jit" }
 coralrt_profile = { path = "runtime/coralrt_profile" }
-cranelift-codegen = { version = "=0.121.0", features = ["arm64"] }
+cranelift-codegen = { version = "=0.121.0", features = ["x86", "arm64"] }
 cranelift-frontend = "=0.121.0"
 cranelift-jit = "=0.121.0"
 cranelift-module = "=0.121.0"
