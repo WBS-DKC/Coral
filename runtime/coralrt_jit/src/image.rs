@@ -443,6 +443,7 @@ mod tests {
         object.write().expect("fixture object writes")
     }
 
+    #[cfg(target_arch = "x86_64")]
     extern "C" fn host_answer() -> i32 {
         9
     }
@@ -477,6 +478,12 @@ mod tests {
         )
     }
 
+    /// The fixtures encode x86-64 machine code, so only an x86-64 host may
+    /// execute a loaded image; on other hosts the parse, layout and error
+    /// paths below still run (executing arm64 fixtures awaits arm64
+    /// relocation support in the loader, mirroring the Mach-O arm64 gate in
+    /// the driver's JIT-cache tests).
+    #[cfg(target_arch = "x86_64")]
     fn call_entry(image: &CachedImage) -> i32 {
         // SAFETY: the fixture entry is a `coral_main` ABI function (no
         // arguments, i32 return) in the sealed mapping kept alive by `image`.
@@ -485,6 +492,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn loads_an_internal_relative_call() {
         for format in [BinaryFormat::Elf, BinaryFormat::Coff] {
             let bytes = helper_and_entry(format);
@@ -506,6 +514,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn resolves_external_symbols_through_the_resolver() {
         // movabs rax, imm64; call rax; ret — the external address is patched
         // as an absolute operand, like Cranelift's ADDR64 for host symbols.
@@ -553,6 +562,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn relative_data_references_work_in_both_formats() {
         // lea rax, [rip+disp32]; mov eax, [rax]; ret
         let text = [0x48, 0x8D, 0x05, 0, 0, 0, 0, 0x8B, 0x00, 0xC3];
@@ -581,6 +591,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn got_references_load_through_a_synthesized_got() {
         // mov rax, [rip+disp32]; mov eax, [rax]; ret — the addend arrives as
         // the ELF RELA `-4`, exactly like the Cranelift ELF writer emits.
