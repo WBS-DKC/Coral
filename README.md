@@ -6,7 +6,7 @@ Coral 是一门面向高性能计算、人工智能训练与推理、游戏引�
 
 ## 当前阶段
 
-D9（GPU 异构编译）切片 1–9c 已全部落地，`Coral_编译器_D9_review_1.md`（Reject，13 项）已修复并复验，等待 review_2；下一阶段为 D10（工具链、优化与 v1 验收）。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D9 记录，阶段状态总表见 §6。
+D9（GPU 异构编译）切片 1–9c 已全部落地，`Coral_编译器_D9_review_1.md`（Reject，13 项）已修复并复验，等待 review_2；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿，下一阶段为 D10（工具链、优化与 v1 验收）。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D9 记录，阶段状态总表见 §6。
 
 | 阶段 | 范围 | 状态 |
 |---|---|---|
@@ -33,8 +33,9 @@ D9 已交付的能力（按切片归并）：
 
 最新验证结果：
 
-- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：87 套件 588 项 0 失败，`CI checks passed.`
-- Linux 虚拟机（Ubuntu、LLVM 21、lavapipe）：87 套件 585 项 0 失败；差额 3 项为 `coralrt_gpu` 中 `#[cfg(windows)]` 门控的单元测试（NT 句柄与 `vulkan-1.dll` 装载路径）。
+- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：87 套件 588 项 0 失败，`CI checks passed.`（2026-12-14 最终树复验）。
+- Linux 虚拟机（Ubuntu、LLVM 21、lavapipe）：87 套件 585 项 0 失败（2026-12-14 最终树复验）；差额 3 项为 `coralrt_gpu` 中 `#[cfg(windows)]` 门控的单元测试（NT 句柄与 `vulkan-1.dll` 装载路径）。
+- macOS 实机（Apple M5、macOS 27.2.1、rustc 1.97.0、无 LLVM → 桩路径）：78 套件 468 项 0 失败、3 项按平台跳过（arm64-Mach-O 的 JIT 缓存命中用例），`CI checks passed.`（2026-12-14）。
 - GitHub Actions（ubuntu-latest + windows-latest）：run `48967077178` 两作业 success。首轮 ubuntu 失败的根因是运行器装有 Vulkan loader 但无注册 ICD，已以 `VkLoadError::NoDriver` 缺失语义修复；首轮 windows exit 1 未复现，CI 脚本已增加 `::error` 注解诊断通道。
 
 当前二十二个编译器 crate、三个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`、`runtime/coralrt_gpu`）与一个独立运行时包（`runtime/coralrt_core`）：
