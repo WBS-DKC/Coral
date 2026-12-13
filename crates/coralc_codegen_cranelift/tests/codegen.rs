@@ -44,13 +44,19 @@ fn compiles_scalar_instances_into_an_object() {
     assert!(names.contains(&"_coral_scaled"), "symbols: {names:?}");
 
     let object = object::read::File::parse(&*image.bytes).expect("parseable object image");
+    // Mach-O symbol names carry a leading underscore and the writer's symbol
+    // table may list only exported definitions, so the on-disk check asserts
+    // the entry symbol; the full per-instance set is covered by image.symbols
+    // above (which is the backend's own contract on every format).
     let defined: Vec<String> = object
         .symbols()
         .filter_map(|symbol| symbol.name().ok().map(str::to_owned))
-        .filter(|name| name.starts_with("_coral_"))
+        .filter(|name| name.trim_start_matches('_').starts_with("coral_"))
         .collect();
     assert!(
-        defined.iter().any(|name| name.contains("add")),
+        defined
+            .iter()
+            .any(|name| name.trim_start_matches('_').ends_with("coral_main")),
         "object symbols: {defined:?}"
     );
     assert!(
@@ -118,17 +124,20 @@ fn builds_a_backend_for_the_host() {
     assert_eq!(backend.name(), "cranelift");
 }
 
-/// Returns the `.text` sections of an object image, sorted by name.
+/// Returns the text sections of an object image, sorted by name.
+///
+/// Selection is by section kind, not by name: COFF/ELF call the section
+/// `.text` while Mach-O names it `__text` inside the `__TEXT` segment.
 fn text_sections(image: &coralc_codegen::ObjectImage) -> Vec<(String, Vec<u8>)> {
     let file = object::read::File::parse(&*image.bytes).expect("object parses");
     let mut sections: Vec<(String, Vec<u8>)> = file
         .sections()
+        .filter(|section| section.kind() == object::SectionKind::Text)
         .filter_map(|section| {
-            let name = section.name().ok()?.to_owned();
-            if !name.starts_with(".text") {
-                return None;
-            }
-            Some((name, section.data().ok()?.to_vec()))
+            Some((
+                section.name().ok()?.to_owned(),
+                section.data().ok()?.to_vec(),
+            ))
         })
         .collect();
     sections.sort_by(|a, b| a.0.cmp(&b.0));
