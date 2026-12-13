@@ -10,7 +10,7 @@
 
 ## 直接依赖（workspace）
 
-D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库）、`coralc_codegen_gpu`（复用 `llvm-sys`）与 `coralrt_gpu`（动态加载 CUDA 驱动：`libc` 的 `dlopen`/`dlsym`、`windows-sys` 新增 `Win32_System_LibraryLoader` feature，无新增第三方依赖）。
+D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库）、`coralc_codegen_gpu`（复用 `llvm-sys`）与 `coralrt_gpu`（动态加载 CUDA 驱动：`libc` 的 `dlopen`/`dlsym`、`windows-sys` 新增 `Win32_System_LibraryLoader`（Vulkan loader 动态加载）与 `Win32_Security`（跨家族互操作的 NT 句柄安全属性）feature，无新增第三方依赖）。
 
 | crate | 版本 | 许可证 | 获取结果 |
 | --- | --- | --- | --- |
@@ -33,7 +33,7 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | `tracing-subscriber` | `=0.3.19` | MIT | crates.io，已锁定 |
 | `unicode-ident` | `=1.0.18` | (MIT OR Apache-2.0) AND Unicode-3.0 | crates.io，已锁定 |
 | `unicode-normalization` | `=0.1.26` | (MIT OR Apache-2.0) AND Unicode-3.0 | crates.io，已锁定 |
-| `windows-sys`（feature `Win32_System_Memory`/`Win32_System_SystemInformation`/`Win32_System_LibraryLoader`/`Win32_Foundation`） | `=0.59.0` | MIT OR Apache-2.0 | crates.io，已锁定 |
+| `windows-sys`（feature `Win32_System_Memory`/`Win32_System_SystemInformation`/`Win32_System_LibraryLoader`/`Win32_Foundation`/`Win32_Security`） | `=0.59.0` | MIT OR Apache-2.0 | crates.io，已锁定 |
 | `insta`（dev） | `=1.43.1` | Apache-2.0 | crates.io，已锁定 |
 | `tempfile`（dev） | `=3.20.0` | MIT OR Apache-2.0 | crates.io，已锁定 |
 
@@ -121,12 +121,12 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 
 ## 工具链与外部 SDK
 
-| 项 | 冻结版本 | 宿主状态（2026-12-10） | 门禁 |
+| 项 | 冻结版本 | 宿主状态（2026-12-12） | 门禁 |
 | --- | --- | --- | --- |
 | Rust | 1.97.0（edition 2024） | 已安装：rustc/cargo 1.97.0（Windows 与 Linux 测试机一致） | D0 已满足 |
 | LLVM | 21.1.0（`llvm-sys` 211，接受 21.1.x；实测 21.1.8） | Linux 测试机：LLVM 21.1.8 于 `/usr/lib/llvm-21`，静态链接；Windows 宿主：**已部署自建 `/MD` 版 21.1.8** 于 `C:\LLVM-21-md`（方案 C，2026-12-10 实测，全量 CI 通过） | D7 已满足（Windows LLVM 限制已解除，见 《Windows 主机 LLVM 部署指南》（本地文档，不随仓库分发） §6）；设 `LLVM_SYS_211_PREFIX` 启用；D9 设备目标 NVPTX/AMDGPU/SPIRV 已包含在 Windows 自建发行中（Linux 以系统包目标集为准） |
-| CUDA Toolkit | 13.0.1 | `nvcc` 未安装；主机已配备 NVIDIA RTX 5060（CUDA 13.0 驱动，2026-12-09 用户确认），具备安装 Toolkit 后进行 GPU 测试的硬件条件 | D9 前必须就绪 |
-| Vulkan | 1.4.304.0 | 运行时可用（instance 1.4.357，设备 API 1.4.303/1.4.357） | D9 前验证 SDK/验证层 |
+| CUDA Toolkit | 13.0.1 | 已安装（`nvcc` v13.0，安装时取消 Visual Studio Integration）；主机 NVIDIA RTX 5060 Laptop、驱动 621.47、CUDA UMD 13.5 | D9 已满足：PTX 由 LLVM NVPTX 生成，`nvcc` 仅用于对照验证，不在产物路径上 |
+| Vulkan | 1.4.304.0 | 运行时可用（instance 1.4.357，设备 API 1.4.303/1.4.357）；本机 3 个 Vulkan 设备端到端验证通过 | D9 已满足：SPIR-V 由自研发射器产出并以结构断言 + 驱动编译/执行验证，未引入 SDK/验证层；无 loader、loader 无 ICD 或无物理设备时按缺失语义跳过 |
 | Metal SDK | macOS 15.4 SDK / Xcode 16.3（设计附录 D） | 未安装（无 macOS 宿主）；策略 B：`coralc` 生成 MSL 交平台工具链产出 AIR | 非 v1 门槛（P3）；macOS 实机到位后接入 |
 | NPU/TPU SDK | 未选型 | — | 不属 v1 支持计划（`环境支持矩阵.md` §3.3）；设计已定：策略 A 共享 GPU 语法（张量子集），代码生成走策略 B（厂商工具链），不改变语言接口；选型后再冻结版本 |
 | CMake | 3.31.6（设计冻结；宿主实测 4.4.4） | 已安装 4.4.4（Windows 宿主，用于 LLVM 21.1.8 方案 C 构建） | 方案 C 构建已验证；版本偏差按设计 §D.4 记录 |
