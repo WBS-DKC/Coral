@@ -14,6 +14,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use coralc_query::hash::fnv1a;
 use coralrt_jit::{CacheKey, CacheKeyBuilder};
 
 /// File magic of one encoded cache entry.
@@ -25,9 +26,6 @@ const PROFILE: &str = "dev";
 
 /// Header size of an encoded entry: magic, payload length and digest.
 const HEADER: usize = MAGIC.len() + 16;
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// Cache identity of one fixed-tier JIT image.
 pub(crate) fn key(
@@ -177,15 +175,6 @@ fn decode(bytes: &[u8]) -> Result<&[u8], String> {
         return Err("the payload digest does not match".to_owned());
     }
     Ok(payload)
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash = FNV_OFFSET;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash
 }
 
 /// CPU feature tag of the host: the `--target-cpu` component of the key.

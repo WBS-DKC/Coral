@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use coralc_query::hash::fnv1a;
 use tempfile::TempDir;
 
 fn coralc() -> Command {
@@ -2131,15 +2132,6 @@ mod jit_cache {
         files
     }
 
-    fn fnv1a(bytes: &[u8]) -> u64 {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash
-    }
-
     #[test]
     #[cfg_attr(
         all(target_os = "macos", target_arch = "aarch64"),
@@ -3023,6 +3015,122 @@ fn workflow_events_reject_incompatible_modes() {
     ]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("--error-format=json"));
+}
+
+/// Collects `(task, event, input_hash, output_hash)` tuples of a stream,
+/// dropping the durations that vary between runs.
+fn event_hashes(
+    events: &[serde_json::Value],
+) -> Vec<(String, String, Option<String>, Option<String>)> {
+    events
+        .iter()
+        .map(|event| {
+            (
+                event["task"].as_str().expect("task id").to_owned(),
+                event["event"].as_str().expect("event kind").to_owned(),
+                event["input_hash"].as_str().map(str::to_owned),
+                event["output_hash"].as_str().map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn workflow_events_hash_the_frontend_artifacts() {
+    let dir = TempDir::new().expect("temp dir");
+    let source = "fn main() -> i32 { 40 + 2 }\n";
+    let path = write(&dir, "hashes.coral", source);
+    let first = run(&["--check", "--emit-workflow-events", &path]);
+    assert!(first.status.success(), "stderr: {}", stderr(&first));
+    let events = parse_events(&first);
+    let find = |task: &str, kind: &str| {
+        events
+            .iter()
+            .find(|event| event["task"] == task && event["event"] == kind)
+            .unwrap_or_else(|| panic!("`{task}` has a `{kind}` event"))
+    };
+    let expected_parse_input = format!("{:016x}", fnv1a(source.as_bytes()));
+    assert_eq!(
+        find("parse_file:hashes.coral", "started")["input_hash"].as_str(),
+        Some(expected_parse_input.as_str()),
+        "the parse input hash is the content hash of the entry source"
+    );
+    for (task, artifact) in [
+        ("parse_file:hashes.coral", "AST"),
+        ("expand_macros:hashes.coral", "expanded AST"),
+        ("lower_hir", "HIR"),
+        ("build_mir", "MIR"),
+        ("mono_instance", "MonoMIR"),
+    ] {
+        assert!(
+            find(task, "finished")["output_hash"].is_string(),
+            "the {artifact} artifact of `{task}` is hashed"
+        );
+    }
+    assert!(
+        find("cfg_expand:hashes.coral", "started")["input_hash"].is_string(),
+        "the configuration tag set is hashed"
+    );
+    // Equal inputs produce equal hashes: the stream is reproducible modulo
+    // the wall-clock durations.
+    let second = run(&["--check", "--emit-workflow-events", &path]);
+    assert!(second.status.success(), "stderr: {}", stderr(&second));
+    assert_eq!(
+        event_hashes(&events),
+        event_hashes(&parse_events(&second)),
+        "hashes are deterministic across runs"
+    );
+    // A body edit re-keys the front-end artifacts.
+    fs::write(&path, "fn main() -> i32 { 6 * 7 }\n").expect("rewrite the source");
+    let third = run(&["--check", "--emit-workflow-events", &path]);
+    assert!(third.status.success(), "stderr: {}", stderr(&third));
+    let edited = parse_events(&third);
+    let before = event_hashes(&events);
+    assert_ne!(
+        before,
+        event_hashes(&edited),
+        "an edited body changes the recorded hashes"
+    );
+    let parse_input = |stream: &[serde_json::Value]| {
+        stream
+            .iter()
+            .find(|event| event["task"] == "parse_file:hashes.coral" && event["event"] == "started")
+            .and_then(|event| event["input_hash"].as_str())
+            .map(str::to_owned)
+    };
+    assert_ne!(
+        parse_input(&events),
+        parse_input(&edited),
+        "the parse input hash follows the source content"
+    );
+}
+
+#[test]
+fn workflow_events_hash_the_emitted_artifacts() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "emit_hashes.coral", "fn main() -> i32 { 2 + 3 }\n");
+    let output = run(&["--emit=exe", "--emit-workflow-events", &path]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let events = parse_events(&output);
+    let find = |task: &str, kind: &str| {
+        events
+            .iter()
+            .find(|event| event["task"] == task && event["event"] == kind)
+            .unwrap_or_else(|| panic!("`{task}` has a `{kind}` event"))
+    };
+    let codegen_hash = find("codegen_unit", "finished")["output_hash"]
+        .as_str()
+        .expect("the object images are hashed")
+        .to_owned();
+    assert_eq!(
+        find("link", "started")["input_hash"].as_str(),
+        Some(codegen_hash.as_str()),
+        "link consumes exactly the object images codegen produced"
+    );
+    assert!(
+        find("link", "finished")["output_hash"].is_string(),
+        "the linked executable is hashed"
+    );
 }
 
 fn save_events(dir: &TempDir, name: &str, output: &Output) -> String {

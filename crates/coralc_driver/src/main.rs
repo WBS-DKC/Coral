@@ -29,6 +29,7 @@ use coralc_diag::{Diagnostic, Localizer, Severity, messages, sort_diagnostics};
 use coralc_hir::cfg as hir_cfg;
 use coralc_hir::{expand, hir};
 use coralc_lexer::{build_token_trees, lex};
+use coralc_query::hash::{Hasher as ContentHasher, fnv1a};
 use coralc_span::{SourceMap, Span};
 use coralc_workflow::{
     BackendPolicy, BuildParams, CacheMode, Port, PortKind, TargetPattern, Task, TaskId, Workflow,
@@ -242,11 +243,11 @@ fn run(cli: Cli) -> Result<u8> {
         cli.emit == Some(Emit::Exe),
     )?;
 
-    events.start(Role::ParseFile)?;
     let lexed = {
         let Some(source) = sources.file(file) else {
             bail!("source file not registered");
         };
+        events.start_with_input(Role::ParseFile, fnv1a(source.text().as_bytes()))?;
         let mut output = lex(source);
         let trees = build_token_trees(source, &output.tokens);
         output.diagnostics.extend(trees.diagnostics);
@@ -301,7 +302,7 @@ fn run(cli: Cli) -> Result<u8> {
             events.fail(&diagnostics)?;
             return Ok(EXIT_DIAGNOSTICS);
         }
-        events.finish()?;
+        events.finish_with_hash(fnv1a(coralc_ast::dump(&parsed.file).as_bytes()))?;
         match cli.emit {
             Some(Emit::Ast) => {
                 let dump = coralc_ast::dump(&parsed.file);
@@ -474,7 +475,7 @@ fn run(cli: Cli) -> Result<u8> {
                 events.start(Role::CodegenUnit)?;
                 let images = match compile_images(&cli, &mono) {
                     Ok(images) => {
-                        events.finish()?;
+                        events.finish_with_hash(images_digest(&images))?;
                         images
                     }
                     Err(error) => {
@@ -483,12 +484,17 @@ fn run(cli: Cli) -> Result<u8> {
                     }
                 };
                 if cli.emit == Some(Emit::Exe) {
-                    events.start(Role::Link)?;
-                    if let Err(error) = write_executable(&cli, &images) {
-                        events.fail(&[])?;
-                        return Err(error);
-                    }
-                    events.finish()?;
+                    events.start_with_input(Role::Link, images_digest(&images))?;
+                    let executable = match write_executable(&cli, &images) {
+                        Ok(path) => path,
+                        Err(error) => {
+                            events.fail(&[])?;
+                            return Err(error);
+                        }
+                    };
+                    let bytes = fs::read(&executable)
+                        .with_context(|| format!("reading {} for hashing", executable.display()))?;
+                    events.finish_with_hash(fnv1a(&bytes))?;
                 } else {
                     write_object(&cli, &images[0].image)?;
                 }
@@ -579,7 +585,7 @@ fn lower_frontend(
     events: &mut EventSession,
 ) -> Result<Option<hir::HirCrate>> {
     let base = config_tags(cli);
-    events.start(Role::CfgExpand)?;
+    events.start_with_input(Role::CfgExpand, config_digest(&base))?;
     let cfg = {
         let Some(source) = sources.file(file) else {
             bail!("source file not registered");
@@ -611,7 +617,7 @@ fn lower_frontend(
             events.fail(&diagnostics)?;
             return Ok(None);
         }
-        events.finish()?;
+        events.finish_with_hash(fnv1a(coralc_ast::dump(&expanded.file).as_bytes()))?;
         events.start(Role::LowerHir)?;
         let lowered = hir::lower(&expanded.file, &cfg, source);
         let mut diagnostics = lowered.diagnostics;
@@ -653,8 +659,18 @@ fn lower_frontend(
             return Ok(None);
         }
     }
-    events.finish()?;
+    events.finish_with_hash(fnv1a(coralc_hir::dump(&krate).as_bytes()))?;
     Ok(Some(krate))
+}
+
+/// Content hash of the configuration tag set (every tag length-prefixed, so
+/// the digest covers exactly the tags that gate `#[when]` and file tags).
+fn config_digest(cfg: &hir_cfg::CfgSet) -> u64 {
+    let mut hasher = ContentHasher::new();
+    for tag in cfg.iter() {
+        hasher.write_framed(tag.as_bytes());
+    }
+    hasher.finish()
 }
 
 /// Rejects `#[jit]`/`#[hot_reload]` callables in an AOT-only build (§13.6).
@@ -867,7 +883,9 @@ fn check_pipeline(
     events.finish()?;
     events.start(Role::BuildMir)?;
     let bodies = coralc_mir::build(krate, &checked, sources);
-    events.finish()?;
+    events.finish_with_hash(fnv1a(
+        coralc_mir::dump(&bodies, &checked.def_names).as_bytes(),
+    ))?;
     events.start(Role::Borrowck)?;
     let mut diagnostics = coralc_borrowck::check(&bodies, &checked);
     sort_diagnostics(&mut diagnostics);
@@ -915,7 +933,9 @@ fn run_mono(
         events.fail(&diagnostics)?;
         return Ok(None);
     }
-    events.finish()?;
+    events.finish_with_hash(fnv1a(
+        coralc_mono::dump(&mono, &pipeline.checked.def_names).as_bytes(),
+    ))?;
     Ok(Some(mono))
 }
 
@@ -1611,6 +1631,18 @@ fn reload_frontend(
 struct UnitImage {
     unit: String,
     image: coralc_codegen::ObjectImage,
+}
+
+/// Content hash of a codegen image set: every unit name and object byte
+/// string, length-prefixed (this is the `codegen_unit` task output hash and
+/// the `link` task input hash of the event stream).
+fn images_digest(images: &[UnitImage]) -> u64 {
+    let mut hasher = ContentHasher::new();
+    for unit in images {
+        hasher.write_framed(unit.unit.as_bytes());
+        hasher.write_framed(&unit.image.bytes);
+    }
+    hasher.finish()
 }
 
 /// Generates the object images of a monomorphized program: one whole-program

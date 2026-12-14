@@ -178,6 +178,7 @@ dependencies = [
  "anyhow",
  "clap",
  "coralc_lexer",
+ "coralc_query",
  "serde",
  "tempfile",
  "toml",
@@ -322,6 +323,7 @@ dependencies = [
  "coralc_mir",
  "coralc_mono",
  "coralc_parser",
+ "coralc_query",
  "coralc_resolve",
  "coralc_span",
  "coralc_tags",
@@ -410,6 +412,14 @@ dependencies = [
  "coralc_span",
  "insta",
  "serde_json",
+]
+
+[[package]]
+name = "coralc_query"
+version = "0.1.0"
+dependencies = [
+ "coralc_diag",
+ "coralc_span",
 ]
 
 [[package]]

@@ -3,14 +3,14 @@
 本文件记录 D0 冻结、D6/D7/D8/D9/D10 扩充的依赖集合。数据来源：
 
 - `Cargo.lock`（提交）与 `cargo metadata --format-version 1 --locked --all-features`
-- crates.io 注册表清单中的 `license` 字段（2026-12-14 更新，163 个包 = 26 个 workspace 成员 + 137 个注册表包；D9 新增 `coralc_device`、`coralc_codegen_gpu` 与 `coralrt_gpu`，无新增第三方依赖；D10 切片 1 新增 workspace 成员 `coral` 与直接依赖 `toml =0.8.22`——`Cargo.lock` 将 `toml_edit` 锁定为 0.22.26，0.22.27 与 toml 0.8.22 上游 API 不兼容；注册表包 +6：`serde_spanned`、`toml`、`toml_datetime`、`toml_edit`、`toml_write`、`winnow`）
+- crates.io 注册表清单中的 `license` 字段（2026-12-14 更新，164 个包 = 27 个 workspace 成员 + 137 个注册表包；D9 新增 `coralc_device`、`coralc_codegen_gpu` 与 `coralrt_gpu`，无新增第三方依赖；D10 切片 1 新增 workspace 成员 `coral` 与直接依赖 `toml =0.8.22`——`Cargo.lock` 将 `toml_edit` 锁定为 0.22.26，0.22.27 与 toml 0.8.22 上游 API 不兼容；注册表包 +6：`serde_spanned`、`toml`、`toml_datetime`、`toml_edit`、`toml_write`、`winnow`；切片 3e 新增 workspace 成员 `coralc_query`——仅依赖既有 `coralc_diag`，无新增第三方依赖）
 - 设计冻结版本见 `Coral_编译器设计.md` 附录 D
 
 升级依赖时按 `Coral_编译器设计.md` §D.4 执行，并同步更新本文件。
 
 ## 直接依赖（workspace）
 
-D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库）、`coralc_codegen_gpu`（复用 `llvm-sys`）与 `coralrt_gpu`（动态加载 CUDA 驱动：`libc` 的 `dlopen`/`dlsym`、`windows-sys` 新增 `Win32_System_LibraryLoader`（Vulkan loader 动态加载）与 `Win32_Security`（跨家族互操作的 NT 句柄安全属性）feature，无新增第三方依赖）；D10 新增 `toml`（`coral` 构建工具的清单解析，传递依赖 `toml_edit`/`toml_datetime`/`serde_spanned`/`toml_write`/`winnow` 入锁）；`coral` 复用既有 `anyhow`/`clap`/`serde`，`tempfile` 沿用为 dev-dependency。
+D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库）、`coralc_codegen_gpu`（复用 `llvm-sys`）与 `coralrt_gpu`（动态加载 CUDA 驱动：`libc` 的 `dlopen`/`dlsym`、`windows-sys` 新增 `Win32_System_LibraryLoader`（Vulkan loader 动态加载）与 `Win32_Security`（跨家族互操作的 NT 句柄安全属性）feature，无新增第三方依赖）；D10 新增 `toml`（`coral` 构建工具的清单解析，传递依赖 `toml_edit`/`toml_datetime`/`serde_spanned`/`toml_write`/`winnow` 入锁）；`coral` 复用既有 `anyhow`/`clap`/`serde`，`tempfile` 沿用为 dev-dependency；D10 切片 3e 新增 workspace 成员 `coralc_query`（仅依赖既有 `coralc_diag`，无新增第三方依赖）。
 
 | crate | 版本 | 许可证 | 获取结果 |
 | --- | --- | --- | --- |

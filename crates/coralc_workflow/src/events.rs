@@ -72,10 +72,12 @@ pub struct TaskEvent {
     /// Wall-clock duration of a terminal event, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    /// Content hash of the task inputs (set once artifact hashing lands).
+    /// Content hash of the task inputs (hex FNV-1a 64), when the phase
+    /// records one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_hash: Option<String>,
-    /// Content hash of the task outputs (set once artifact hashing lands).
+    /// Content hash of the task outputs (hex FNV-1a 64), when the phase
+    /// records one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_hash: Option<String>,
     /// Error diagnostics of a failed task; omitted when empty.
@@ -160,6 +162,20 @@ impl TaskEvent {
     #[must_use]
     pub fn pruned(task: TaskId, target: impl Into<String>, critical_path: bool) -> Self {
         Self::bare(TaskEventKind::Pruned, task, target, critical_path)
+    }
+
+    /// Attaches the content hash of the task inputs.
+    #[must_use]
+    pub fn with_input_hash(mut self, hash: impl Into<String>) -> Self {
+        self.input_hash = Some(hash.into());
+        self
+    }
+
+    /// Attaches the content hash of the task outputs.
+    #[must_use]
+    pub fn with_output_hash(mut self, hash: impl Into<String>) -> Self {
+        self.output_hash = Some(hash.into());
+        self
     }
 
     /// Serializes the event as one NDJSON line (no trailing newline).

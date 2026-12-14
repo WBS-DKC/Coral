@@ -4,6 +4,7 @@ members = [
     "crates/coral",
     "crates/coralc_span",
     "crates/coralc_diag",
+    "crates/coralc_query",
     "crates/coralc_workflow",
     "crates/coralc_lexer",
     "crates/coralc_ast",

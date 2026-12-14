@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result};
+use coralc_query::hash::fnv1a;
 
 use crate::deps::{self, DepPackage};
 use crate::manifest::Resolved;
@@ -132,7 +133,7 @@ fn compose_key(fields: &[Vec<u8>]) -> String {
         buffer.extend_from_slice(&(field.len() as u64).to_le_bytes());
         buffer.extend_from_slice(field);
     }
-    format!("{:016x}", deps::fnv1a(&buffer))
+    format!("{:016x}", fnv1a(&buffer))
 }
 
 /// Runs `coralc --version` and returns the trimmed first line.

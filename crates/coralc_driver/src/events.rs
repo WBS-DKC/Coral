@@ -137,6 +137,20 @@ impl EventSession {
     ///
     /// Returns an error when writing the event fails.
     pub(crate) fn start(&mut self, role: Role) -> Result<()> {
+        self.start_inner(role, None)
+    }
+
+    /// Emits `started` for `role`, carrying the content hash of the phase
+    /// inputs (design §3.5.7 task input hashes).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when writing the event fails.
+    pub(crate) fn start_with_input(&mut self, role: Role, input: u64) -> Result<()> {
+        self.start_inner(role, Some(input))
+    }
+
+    fn start_inner(&mut self, role: Role, input: Option<u64>) -> Result<()> {
         if !self.enabled {
             return Ok(());
         }
@@ -147,11 +161,11 @@ impl EventSession {
             debug_assert!(false, "role {role:?} was never scheduled");
             return Ok(());
         };
-        emit(&TaskEvent::started(
-            slot.id.clone(),
-            &self.target,
-            slot.critical,
-        ))?;
+        let mut event = TaskEvent::started(slot.id.clone(), &self.target, slot.critical);
+        if let Some(input) = input {
+            event = event.with_input_hash(format!("{input:016x}"));
+        }
+        emit(&event)?;
         self.active = Some((role, Instant::now()));
         Ok(())
     }
@@ -162,6 +176,20 @@ impl EventSession {
     ///
     /// Returns an error when writing the event fails.
     pub(crate) fn finish(&mut self) -> Result<()> {
+        self.finish_inner(None)
+    }
+
+    /// Emits `finished` for the active phase, carrying the content hash of
+    /// the phase outputs (design §3.5.7 task output hashes).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when writing the event fails.
+    pub(crate) fn finish_with_hash(&mut self, output: u64) -> Result<()> {
+        self.finish_inner(Some(output))
+    }
+
+    fn finish_inner(&mut self, output: Option<u64>) -> Result<()> {
         if !self.enabled {
             return Ok(());
         }
@@ -171,12 +199,16 @@ impl EventSession {
         };
         if let Some(slot) = self.slots.get_mut(&role) {
             slot.terminal = true;
-            emit(&TaskEvent::finished(
+            let mut event = TaskEvent::finished(
                 slot.id.clone(),
                 &self.target,
                 slot.critical,
                 started.elapsed(),
-            ))?;
+            );
+            if let Some(output) = output {
+                event = event.with_output_hash(format!("{output:016x}"));
+            }
+            emit(&event)?;
         }
         Ok(())
     }
