@@ -1,0 +1,16 @@
+// Hybrid-tiering gate twin (compiler design §12.5, §18.4): fully AOT
+// baseline of `hot_calls_jit.coral`; the two files differ only in the #[jit]
+// attribute. `step` runs 30 million times, so this pair measures what the
+// function pointer stub costs per call in a layered build.
+fn step(acc: u64, index: u64) -> u64 {
+    (acc * 31 + index) % 1000003
+}
+
+fn main() -> i32 {
+    let mut acc: u64 = 0;
+    for index in 0..30000000 {
+        acc = step(acc, index);
+    }
+    println!("hot_calls done");
+    (acc % 90) as i32
+}

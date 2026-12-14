@@ -4,6 +4,12 @@
 # available backend. Benchmarks never run inside `scripts/ci.sh`; this script
 # prints a markdown table meant to be pasted into the roadmap stage record.
 #
+# The second section is the hybrid tiering gate (compiler design §12.5,
+# §18.4): every `tests/bench/hybrid/*_jit.coral` hybrid executable is
+# compared against its fully AOT twin `*_aot.coral`, and the run-time median
+# regression budget calibrated for the release gates applies. The script
+# exits non-zero when a budget is exceeded, like the CI gate it mirrors.
+#
 # Usage: bash scripts/bench.sh [--runs N]
 set -euo pipefail
 
@@ -33,6 +39,9 @@ fi
 
 echo "==> building coralc (release)"
 cargo build --release -p coralc_driver "${features[@]}" --locked
+# `coralrt_jit` is built too so hybrid executables (§12.5) find their release
+# `staticlib` artifact in the shared target directory.
+cargo build --release -p coralrt_jit --locked
 
 coralc="target/release/coralc"
 if [[ -x "$coralc.exe" ]]; then
@@ -96,3 +105,54 @@ for source in tests/bench/*.coral; do
             "$rss_mib" "$best" "$median"
     done
 done
+
+# Hybrid tiering gate (compiler design §12.5, §18.4): each
+# `tests/bench/hybrid/<kernel>_jit.coral` hybrid executable is compared with
+# its fully AOT twin `<kernel>_aot.coral` — identical source except for the
+# `#[jit]` attributes. The §18.4 cross-layer budget allows the layered build
+# a 10% run-time median regression; exceeding it exits non-zero. Rounds
+# alternate between the twins so thermal drift and background load hit both
+# sides equally instead of penalizing whichever binary runs later.
+budget_pct=10
+echo
+echo "==> hybrid tiering vs full AOT (§18.4, median budget ${budget_pct}%)"
+echo "| kernel | aot median (ms) | hybrid median (ms) | regression | verdict |"
+echo "| --- | --- | --- | --- | --- |"
+gate=0
+for jit_source in tests/bench/hybrid/*_jit.coral; do
+    kernel="$(basename "$jit_source" _jit.coral)"
+    aot_source="tests/bench/hybrid/${kernel}_aot.coral"
+    aot_binary="$workdir/$kernel-aot"
+    hybrid_binary="$workdir/$kernel-hybrid"
+    "$coralc" --emit=exe --backend cranelift --output "$aot_binary" "$aot_source"
+    "$coralc" --emit=exe --backend cranelift --output "$hybrid_binary" "$jit_source"
+    aot_samples=()
+    hybrid_samples=()
+    for _ in $(seq "$runs"); do
+        start="$(time_ns)"
+        "$aot_binary" >/dev/null || true
+        end="$(time_ns)"
+        aot_samples+=($(((end - start) / 1000000)))
+        start="$(time_ns)"
+        "$hybrid_binary" >/dev/null || true
+        end="$(time_ns)"
+        hybrid_samples+=($(((end - start) / 1000000)))
+    done
+    aot_median="$(printf '%s\n' "${aot_samples[@]}" | sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}')"
+    hybrid_median="$(printf '%s\n' "${hybrid_samples[@]}" | sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}')"
+    regression="$(awk -v aot="$aot_median" -v hybrid="$hybrid_median" 'BEGIN {
+        if (aot == 0) { print "0.0" } else { printf "%.1f", (hybrid - aot) * 100 / aot }
+    }')"
+    verdict="PASS"
+    if awk -v regression="$regression" -v budget="$budget_pct" 'BEGIN { exit !(regression > budget) }'; then
+        verdict="FAIL"
+        gate=1
+    fi
+    printf '| %s | %s | %s | %s%% | %s |\n' \
+        "$kernel" "$aot_median" "$hybrid_median" "$regression" "$verdict"
+done
+if ((gate != 0)); then
+    echo >&2
+    echo "hybrid tiering exceeded the §18.4 regression budget" >&2
+    exit 1
+fi

@@ -95,6 +95,28 @@ impl CachedImage {
     pub fn base(&self) -> usize {
         self.mapping.as_ptr() as usize
     }
+
+    /// Copies `len` bytes out of the sealed mapping (tests only).
+    #[cfg(test)]
+    fn bytes_at(&self, offset: usize, len: usize) -> Vec<u8> {
+        assert!(
+            offset.saturating_add(len) <= self.mapping.len(),
+            "read outside the mapping"
+        );
+        let mut raw = vec![0u8; len];
+        // SAFETY: `offset .. offset + len` lies inside the live sealed mapping
+        // that `self` keeps alive; tests only read bytes the loader wrote.
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.mapping.as_ptr().add(offset), raw.as_mut_ptr(), len);
+        }
+        raw
+    }
+
+    /// Reads one little-endian instruction word (tests only).
+    #[cfg(test)]
+    fn word_at(&self, offset: usize) -> u32 {
+        u32::from_le_bytes(self.bytes_at(offset, 4).try_into().expect("four bytes"))
+    }
 }
 
 impl CodeKeeper for CachedImage {
@@ -154,6 +176,15 @@ fn load_object_with_entry(
 ) -> Result<CachedImage, ImageError> {
     let file = object::File::parse(bytes)?;
 
+    // Mach-O arm64 references code and data through instruction-level
+    // relocations (ADR(P)/BL/GOT loads) instead of operand-sized ones, so the
+    // loader patches instruction words for those objects (§12.7).
+    let aarch64_macho = file.format() == object::BinaryFormat::MachO
+        && matches!(
+            file.architecture(),
+            object::Architecture::Aarch64 | object::Architecture::Aarch64_Ilp32
+        );
+
     let mut text_sections = Vec::new();
     let mut data_sections = Vec::new();
     for section in file.sections() {
@@ -205,7 +236,14 @@ fn load_object_with_entry(
     for slot in &slots {
         let section = file.section_by_index(slot.index)?;
         for (_, relocation) in section.relocations() {
-            if relocation.kind() == RelocationKind::GotRelative
+            let wants_got = relocation.kind() == RelocationKind::GotRelative
+                || (aarch64_macho
+                    && matches!(
+                        relocation.flags(),
+                        object::RelocationFlags::MachO { r_type, .. }
+                            if r_type == object::macho::ARM64_RELOC_GOT_LOAD_PAGE21
+                    ));
+            if wants_got
                 && let RelocationTarget::Symbol(symbol) = relocation.target()
                 && !got_symbols.contains(&symbol.0)
             {
@@ -218,7 +256,9 @@ fn load_object_with_entry(
 
     let mut mapping = ExeMapping::new(total)?;
     let base = mapping.as_ptr() as usize;
-    let layout_error = || ImageError::Layout("relocation write exceeds the mapping".to_owned());
+    fn layout_error() -> ImageError {
+        ImageError::Layout("relocation write exceeds the mapping".to_owned())
+    }
 
     let mut offsets = BTreeMap::new();
     for slot in &slots {
@@ -233,6 +273,10 @@ fn load_object_with_entry(
         }
     }
 
+    // Mach-O spells C symbols with a leading underscore (`_coral_main`);
+    // the loader and its resolvers speak the unmangled language names.
+    let macho = file.format() == object::BinaryFormat::MachO;
+
     // Defined symbols resolve to addresses inside this image; absolute symbols
     // keep their constant value. Text symbols also form the export list the
     // session binds through the registry.
@@ -244,7 +288,12 @@ fn load_object_with_entry(
                 let Some(offset) = offsets.get(&index.0) else {
                     continue;
                 };
-                let address = base + offset + usize::try_from(symbol.address()).unwrap_or(0);
+                // ELF/COFF symbol values are section-relative; Mach-O values
+                // include the section's own address, so subtract it to get the
+                // offset inside the section.
+                let section_base = file.section_by_index(index)?.address();
+                let value = symbol.address().saturating_sub(section_base);
+                let address = base + offset + usize::try_from(value).unwrap_or(0);
                 defined.insert(symbol.index().0, address);
                 let in_text = slots.iter().any(|slot| slot.text && slot.index == index);
                 if in_text
@@ -258,6 +307,11 @@ fn load_object_with_entry(
                     && let Ok(name) = symbol.name()
                     && !name.is_empty()
                 {
+                    let name = if macho {
+                        name.strip_prefix('_').unwrap_or(name)
+                    } else {
+                        name
+                    };
                     exports.push((name.to_owned(), address));
                 }
             }
@@ -274,12 +328,20 @@ fn load_object_with_entry(
     let mut got: BTreeMap<usize, usize> = BTreeMap::new();
     for slot in &slots {
         let section = file.section_by_index(slot.index)?;
+        let section_data = section.data()?;
         for (offset, relocation) in section.relocations() {
             let symbol_name = match relocation.target() {
                 RelocationTarget::Symbol(index) => file
                     .symbol_by_index(index)?
                     .name()
-                    .map(str::to_owned)
+                    .map(|name| {
+                        let name = if macho {
+                            name.strip_prefix('_').unwrap_or(name)
+                        } else {
+                            name
+                        };
+                        name.to_owned()
+                    })
                     .unwrap_or_else(|_| format!("<symbol {}>", index.0)),
                 RelocationTarget::Section(index) => format!("<section {}>", index.0),
                 other => format!("<{other:?}>"),
@@ -299,6 +361,77 @@ fn load_object_with_entry(
             let place = base + slot.offset + usize::try_from(offset).unwrap_or(usize::MAX);
             let addend = relocation.addend();
             let size = relocation.size();
+
+            // Mach-O arm64 instruction relocations patch the immediate field
+            // of the instruction at the place; GOT-load pairs target a
+            // synthesized GOT slot holding the resolved address. Anything the
+            // decoder does not understand is rejected so the caller falls
+            // back to a fresh compilation instead of running a bad image.
+            if aarch64_macho
+                && let object::RelocationFlags::MachO { r_type, .. } = relocation.flags()
+                && matches!(
+                    r_type,
+                    object::macho::ARM64_RELOC_BRANCH26
+                        | object::macho::ARM64_RELOC_PAGE21
+                        | object::macho::ARM64_RELOC_PAGEOFF12
+                        | object::macho::ARM64_RELOC_GOT_LOAD_PAGE21
+                        | object::macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12
+                )
+            {
+                let instruction = usize::try_from(offset).unwrap_or(usize::MAX);
+                let raw = section_data
+                    .get(instruction..instruction.saturating_add(4))
+                    .ok_or_else(layout_error)?;
+                let word = u32::from_le_bytes(raw.try_into().map_err(|_| layout_error())?);
+                let target = match r_type {
+                    object::macho::ARM64_RELOC_GOT_LOAD_PAGE21
+                    | object::macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12 => {
+                        let RelocationTarget::Symbol(index) = relocation.target() else {
+                            return Err(ImageError::UnsupportedRelocation {
+                                kind: relocation.kind(),
+                                size,
+                                symbol: symbol_name,
+                            });
+                        };
+                        let slot_offset = match got.get(&index.0) {
+                            Some(slot_offset) => *slot_offset,
+                            None => {
+                                let slot_offset = got_base + 8 * got.len();
+                                got.insert(index.0, slot_offset);
+                                if !mapping.write(slot_offset, &(target as u64).to_le_bytes()) {
+                                    return Err(layout_error());
+                                }
+                                slot_offset
+                            }
+                        };
+                        base + slot_offset
+                    }
+                    _ => target,
+                };
+                let patched = patch_aarch64_relocation(
+                    word,
+                    r_type,
+                    target,
+                    addend,
+                    relocation.has_implicit_addend(),
+                    place,
+                )
+                .map_err(|error| match error {
+                    Aarch64PatchError::Range => {
+                        ImageError::Overflow(format!("{symbol_name}+{addend} at {place:#x}"))
+                    }
+                    Aarch64PatchError::Instruction => ImageError::UnsupportedRelocation {
+                        kind: relocation.kind(),
+                        size,
+                        symbol: symbol_name.clone(),
+                    },
+                })?;
+                if !mapping.write(place - base, &patched.to_le_bytes()) {
+                    return Err(layout_error());
+                }
+                continue;
+            }
+
             let relative = |target_address: usize| -> i128 {
                 let target_signed = i64::try_from(target_address).unwrap_or(i64::MAX);
                 i128::from(target_signed.wrapping_add(addend))
@@ -376,6 +509,97 @@ fn load_object_with_entry(
         token,
         symbols: exports,
     })
+}
+
+/// Why an arm64 instruction relocation cannot be applied.
+enum Aarch64PatchError {
+    /// The relocated value does not fit the instruction's immediate field.
+    Range,
+    /// The instruction at the place is not one of the supported encodings.
+    Instruction,
+}
+
+/// Sign-extends the low `bits` of `value`.
+fn sign_extend(value: u64, bits: u32) -> i64 {
+    let shift = 64 - bits;
+    (i64::try_from(value).unwrap_or(i64::MAX) << shift) >> shift
+}
+
+/// The page addend (in bytes) an ADRP immediate encodes.
+fn adrp_page_addend(word: u32) -> i64 {
+    let immlo = i64::from((word >> 29) & 3);
+    let immhi = i64::from((word >> 5) & 0x7FFFF);
+    sign_extend(u64::try_from((immhi << 2) | immlo).unwrap_or(0), 21) << 12
+}
+
+/// Applies one Mach-O arm64 instruction relocation (§12.7): `BRANCH26`
+/// (BL/B), `PAGE21` (ADRP), `PAGEOFF12` (ADD immediate or scaled load/store
+/// offset) and their GOT-load variants patch the immediate field of the
+/// instruction at `place` instead of writing an operand-sized value. The
+/// operand's current immediate is the addend unless the object supplied a
+/// paired `ARM64_RELOC_ADDEND` (`implicit_addend` false).
+fn patch_aarch64_relocation(
+    word: u32,
+    r_type: u8,
+    target: usize,
+    addend: i64,
+    implicit_addend: bool,
+    place: usize,
+) -> Result<u32, Aarch64PatchError> {
+    let target = i128::try_from(target).map_err(|_| Aarch64PatchError::Range)? + i128::from(addend);
+    let place = i128::try_from(place).map_err(|_| Aarch64PatchError::Range)?;
+    match r_type {
+        object::macho::ARM64_RELOC_BRANCH26 => {
+            let implicit = if implicit_addend {
+                i128::from(sign_extend(u64::from(word & 0x03FF_FFFF), 26) << 2)
+            } else {
+                0
+            };
+            let delta = target + implicit - place;
+            if delta % 4 != 0 {
+                return Err(Aarch64PatchError::Range);
+            }
+            let imm = delta >> 2;
+            if !(-(1 << 25)..(1 << 25)).contains(&imm) {
+                return Err(Aarch64PatchError::Range);
+            }
+            Ok((word & !0x03FF_FFFF) | ((imm as u32) & 0x03FF_FFFF))
+        }
+        object::macho::ARM64_RELOC_PAGE21 | object::macho::ARM64_RELOC_GOT_LOAD_PAGE21 => {
+            let implicit = if implicit_addend {
+                i128::from(adrp_page_addend(word))
+            } else {
+                0
+            };
+            let delta = ((target + implicit) >> 12) - (place >> 12);
+            if !(-(1 << 20)..(1 << 20)).contains(&delta) {
+                return Err(Aarch64PatchError::Range);
+            }
+            let imm = (delta as u32) & 0x1F_FFFF;
+            let immlo = (imm & 3) << 29;
+            let immhi = ((imm >> 2) & 0x7FFFF) << 5;
+            Ok((word & !((3 << 29) | (0x7FFFF << 5))) | immlo | immhi)
+        }
+        object::macho::ARM64_RELOC_PAGEOFF12 | object::macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12 => {
+            // ADD (immediate) keeps the offset unscaled; the load/store
+            // unsigned-offset family scales imm12 by the access size.
+            let (existing, shift) = if (word & 0x7F80_0000) == 0x1100_0000 {
+                (i128::from((word >> 10) & 0xFFF), 0u32)
+            } else if (word & 0x3B00_0000) == 0x3900_0000 {
+                let shift = (word >> 30) & 3;
+                (i128::from(((word >> 10) & 0xFFF) << shift), shift)
+            } else {
+                return Err(Aarch64PatchError::Instruction);
+            };
+            let offset = (target + if implicit_addend { existing } else { 0 }) & 0xFFF;
+            if offset & ((1i128 << shift) - 1) != 0 {
+                return Err(Aarch64PatchError::Range);
+            }
+            let imm = ((offset >> shift) as u32) & 0xFFF;
+            Ok((word & !(0xFFF << 10)) | (imm << 10))
+        }
+        _ => Err(Aarch64PatchError::Instruction),
+    }
 }
 
 #[cfg(test)]
@@ -654,5 +878,269 @@ mod tests {
         assert!(matches!(error, ImageError::MissingEntry(name) if name == "not_there"));
         let error = load_object(b"not an object", "coral_main", |_| None).expect_err("garbage");
         assert!(matches!(error, ImageError::Parse(_)));
+    }
+
+    /// One Mach-O arm64 instruction relocation the fixture writes.
+    struct ArmReloc {
+        offset: u64,
+        r_type: u8,
+        addend: i64,
+        symbol: &'static str,
+    }
+
+    /// Builds a Mach-O arm64 object with a `__text` and a `__data` section
+    /// and raw instruction relocations (`r_pcrel`, 32-bit place), the shape
+    /// Cranelift's Aarch64 writer emits.
+    fn aarch64_fixture(
+        text: &[u8],
+        text_symbols: &[(&'static str, u64)],
+        data: &[u8],
+        data_symbols: &[(&'static str, u64)],
+        relocs: &[ArmReloc],
+    ) -> Vec<u8> {
+        use object::write::{Object, Relocation as WriteReloc, Symbol, SymbolSection};
+        use object::{
+            Architecture, Endianness, RelocationFlags, SymbolFlags, SymbolKind, SymbolScope,
+        };
+
+        let mut object = Object::new(
+            BinaryFormat::MachO,
+            Architecture::Aarch64,
+            Endianness::Little,
+        );
+        let text_id = object.add_section(b"__TEXT".to_vec(), b"__text".to_vec(), SectionKind::Text);
+        object.append_section_data(text_id, text, 4);
+        let data_id = object.add_section(b"__DATA".to_vec(), b"__data".to_vec(), SectionKind::Data);
+        object.append_section_data(data_id, data, 8);
+        let mut symbol_ids = BTreeMap::new();
+        for (name, value) in text_symbols {
+            let id = object.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(),
+                value: *value,
+                size: 0,
+                kind: SymbolKind::Text,
+                scope: SymbolScope::Dynamic,
+                weak: false,
+                section: SymbolSection::Section(text_id),
+                flags: SymbolFlags::None,
+            });
+            symbol_ids.insert(*name, id);
+        }
+        for (name, value) in data_symbols {
+            let id = object.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(),
+                value: *value,
+                size: 0,
+                kind: SymbolKind::Data,
+                scope: SymbolScope::Dynamic,
+                weak: false,
+                section: SymbolSection::Section(data_id),
+                flags: SymbolFlags::None,
+            });
+            symbol_ids.insert(*name, id);
+        }
+        for reloc in relocs {
+            let symbol = *symbol_ids.entry(reloc.symbol).or_insert_with(|| {
+                object.add_symbol(Symbol {
+                    name: reloc.symbol.as_bytes().to_vec(),
+                    value: 0,
+                    size: 0,
+                    kind: SymbolKind::Text,
+                    scope: SymbolScope::Dynamic,
+                    weak: false,
+                    section: SymbolSection::Undefined,
+                    flags: SymbolFlags::None,
+                })
+            });
+            object
+                .add_relocation(
+                    text_id,
+                    WriteReloc {
+                        offset: reloc.offset,
+                        symbol,
+                        addend: reloc.addend,
+                        flags: RelocationFlags::MachO {
+                            r_type: reloc.r_type,
+                            r_pcrel: true,
+                            r_length: 2,
+                        },
+                    },
+                )
+                .expect("fixture relocation");
+        }
+        object.write().expect("fixture object writes")
+    }
+
+    /// Decodes the byte address an (already patched) ADRP immediate selects.
+    fn adrp_address(image: &CachedImage, offset: usize) -> i64 {
+        let word = image.word_at(offset);
+        let immlo = i64::from((word >> 29) & 3);
+        let immhi = i64::from((word >> 5) & 0x7FFFF);
+        let raw = ((immhi << 2) | immlo) << 43 >> 43;
+        let page = i64::try_from((image.base() + offset) & !0xFFF).expect("page fits");
+        page + (raw << 12)
+    }
+
+    #[test]
+    fn aarch64_instruction_relocations_patch_in_place() {
+        // coral_main: bl helper; adrp x1, blob@PAGE; add x1, x1, blob@PAGEOFF
+        // helper:     mov w0, #42; ret
+        let mut text = Vec::new();
+        text.extend_from_slice(&0x9400_0000u32.to_le_bytes());
+        text.extend_from_slice(&0x9000_0001u32.to_le_bytes());
+        text.extend_from_slice(&0x9100_0021u32.to_le_bytes());
+        text.extend_from_slice(&0x5280_0540u32.to_le_bytes());
+        text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+        let bytes = aarch64_fixture(
+            &text,
+            &[("coral_main", 0), ("helper", 12)],
+            &[0u8; 16],
+            &[("blob", 8)],
+            &[
+                ArmReloc {
+                    offset: 0,
+                    r_type: object::macho::ARM64_RELOC_BRANCH26,
+                    addend: 0,
+                    symbol: "helper",
+                },
+                ArmReloc {
+                    offset: 4,
+                    r_type: object::macho::ARM64_RELOC_PAGE21,
+                    addend: 0x120,
+                    symbol: "blob",
+                },
+                ArmReloc {
+                    offset: 8,
+                    r_type: object::macho::ARM64_RELOC_PAGEOFF12,
+                    addend: 0x120,
+                    symbol: "blob",
+                },
+            ],
+        );
+        let image = load_object(&bytes, "coral_main", |name| {
+            panic!("unexpected import `{name}`")
+        })
+        .expect("arm64 object loads");
+        assert_eq!(image.entry(), image.base());
+        let helpers: Vec<usize> = image
+            .symbols()
+            .iter()
+            .filter(|(name, _)| name == "helper")
+            .map(|(_, address)| *address)
+            .collect();
+        assert_eq!(helpers, vec![image.base() + 12]);
+
+        // bl helper: delta 12 bytes → imm26 = 3.
+        assert_eq!(image.word_at(0) & 0xFC00_0000, 0x9400_0000);
+        assert_eq!(image.word_at(0) & 0x03FF_FFFF, 3);
+
+        // adrp + add must reconstruct the data symbol address (blob at data
+        // offset 8 plus the paired addend 0x120).
+        let page = crate::mem::page_size_bytes().expect("page size");
+        let blob = image.base() + page + 8 + 0x120;
+        assert_eq!(
+            adrp_address(&image, 4),
+            i64::try_from(blob & !0xFFF).unwrap()
+        );
+        let add = image.word_at(8);
+        assert_eq!((add >> 10) & 0xFFF, 0x128);
+        assert_eq!(add & 0xFFC0_0000, 0x9100_0000);
+        let reconstructed = u64::try_from(adrp_address(&image, 4)).unwrap() | 0x128;
+        assert_eq!(reconstructed, u64::try_from(blob).unwrap());
+    }
+
+    #[test]
+    fn aarch64_got_pairs_route_through_synthesized_slots() {
+        // coral_main: adrp x2, ext@GOTPAGE; ldr x2, [x2, ext@GOTPAGEOFF]; ret
+        let mut text = Vec::new();
+        text.extend_from_slice(&0x9000_0002u32.to_le_bytes());
+        text.extend_from_slice(&0xF940_0042u32.to_le_bytes());
+        text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+        let bytes = aarch64_fixture(
+            &text,
+            &[("coral_main", 0)],
+            &[0u8; 8],
+            &[("filler", 0)],
+            &[
+                ArmReloc {
+                    offset: 0,
+                    r_type: object::macho::ARM64_RELOC_GOT_LOAD_PAGE21,
+                    addend: 0,
+                    symbol: "external",
+                },
+                ArmReloc {
+                    offset: 4,
+                    r_type: object::macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12,
+                    addend: 0,
+                    symbol: "external",
+                },
+            ],
+        );
+        static EXTERNAL: u64 = 7;
+        let external = &raw const EXTERNAL as usize;
+        let image = load_object(&bytes, "coral_main", |name| {
+            (name == "external").then_some(external)
+        })
+        .expect("arm64 object loads");
+        // The GOT slot directly follows the page-aligned data section and
+        // holds the resolved absolute address.
+        let page = crate::mem::page_size_bytes().expect("page size");
+        let slot_offset = page + 8;
+        let slot = image.bytes_at(slot_offset, 8);
+        assert_eq!(
+            u64::from_le_bytes(slot.try_into().expect("eight bytes")),
+            u64::try_from(external).unwrap()
+        );
+        // adrp page + scaled ldr offset reconstruct the slot address.
+        let ldr = image.word_at(4);
+        let slot_address =
+            u64::try_from(adrp_address(&image, 0)).unwrap() + u64::from(((ldr >> 10) & 0xFFF) << 3);
+        assert_eq!(
+            slot_address,
+            u64::try_from(image.base() + slot_offset).unwrap()
+        );
+    }
+
+    #[test]
+    fn aarch64_rejects_unknown_encodings_and_out_of_range_values() {
+        // PAGEOFF12 against a BL instruction: not an ADD or load/store.
+        let mut text = Vec::new();
+        text.extend_from_slice(&0x9400_0000u32.to_le_bytes());
+        text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+        let bytes = aarch64_fixture(
+            &text,
+            &[("coral_main", 0), ("helper", 4)],
+            &[],
+            &[],
+            &[ArmReloc {
+                offset: 0,
+                r_type: object::macho::ARM64_RELOC_PAGEOFF12,
+                addend: 0,
+                symbol: "helper",
+            }],
+        );
+        let error = load_object(&bytes, "coral_main", |_| None).expect_err("bad encoding");
+        assert!(matches!(error, ImageError::UnsupportedRelocation { .. }));
+
+        // BRANCH26 whose instruction already spells the largest positive
+        // imm26 addend: helper + 0x01FF_FFFF << 2 folds past the ±128 MiB
+        // range.
+        let mut text = Vec::new();
+        text.extend_from_slice(&0x95FF_FFFFu32.to_le_bytes());
+        text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+        let bytes = aarch64_fixture(
+            &text,
+            &[("coral_main", 0), ("helper", 4)],
+            &[],
+            &[],
+            &[ArmReloc {
+                offset: 0,
+                r_type: object::macho::ARM64_RELOC_BRANCH26,
+                addend: 0,
+                symbol: "helper",
+            }],
+        );
+        let error = load_object(&bytes, "coral_main", |_| None).expect_err("range");
+        assert!(matches!(error, ImageError::Overflow(_)));
     }
 }

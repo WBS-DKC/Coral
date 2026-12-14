@@ -181,13 +181,13 @@ impl Emitter {
                     CString::new("").unwrap_or_default(),
                 )
             };
-            // Position-independent objects on Unix, static relocation on
-            // Windows; both are what the platform linkers expect by default.
-            let reloc = if target.triple.contains("windows") {
-                LLVMRelocMode::LLVMRelocStatic
-            } else {
-                LLVMRelocMode::LLVMRelocPIC
-            };
+            // Position-independent objects on every target. PIC matches the
+            // default PIE link on Unix; on Windows the static relocation
+            // model materials global addresses as 32-bit immediates
+            // (`IMAGE_REL_AMD64_ADDR32`), which link.exe only accepts with
+            // `/LARGEADDRESSAWARE:NO`, so data-referencing programs would
+            // fail to link under the default image flags.
+            let reloc = LLVMRelocMode::LLVMRelocPIC;
             let machine = LLVMCreateTargetMachine(
                 target_ref,
                 triple.as_ptr(),

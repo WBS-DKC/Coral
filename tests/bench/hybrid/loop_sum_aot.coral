@@ -1,0 +1,17 @@
+// Hybrid-tiering gate twin (compiler design §12.5, §18.4): fully AOT
+// baseline of `loop_sum_jit.coral`; the two files differ only in the #[jit]
+// attribute. The whole workload sits behind one entry, so this pair measures
+// the boot cost of a layered build against identical loop code.
+fn sum_squares(limit: u64) -> u64 {
+    let mut acc: u64 = 0;
+    for index in 0..limit {
+        acc = acc + (index * index) % 3;
+    }
+    acc
+}
+
+fn main() -> i32 {
+    let total = sum_squares(100000000);
+    println!("loop_sum done");
+    (total % 200) as i32
+}

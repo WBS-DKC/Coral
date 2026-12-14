@@ -1003,6 +1003,54 @@ mod llvm_backend {
         );
     }
 
+    /// Data-referencing LLVM executables must link under the default MSVC
+    /// image flags. Regression: the static relocation model materialized
+    /// global addresses as 32-bit immediates (`IMAGE_REL_AMD64_ADDR32` into
+    /// `.rdata`), which link.exe rejects with LNK2017 unless
+    /// `/LARGEADDRESSAWARE:NO` is set, so any program printing a string
+    /// failed to link.
+    #[test]
+    fn llvm_executables_link_programs_with_string_data() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(
+            &dir,
+            "greet.coral",
+            "fn main() -> i32 {\n    println!(\"hello, coral\");\n    42\n}\n",
+        );
+        let executable = dir
+            .path()
+            .join(Path::new("greet.coral").with_extension(std::env::consts::EXE_EXTENSION));
+        let executable_path = executable.to_str().expect("utf-8 path");
+        let output = run(&[
+            "--emit=exe",
+            "--backend=llvm",
+            "--output",
+            executable_path,
+            &path,
+        ]);
+        if !output.status.success() {
+            let reason = stderr(&output);
+            // Only a missing toolchain skips; a linker that exists but
+            // fails is a regression and must fail the test.
+            let host_cannot_link = reason.contains("was not found")
+                || reason.contains("no C compiler driver")
+                || reason.contains("no Visual Studio installation")
+                || reason.contains("has no x64 linker");
+            assert!(host_cannot_link, "compilation failed: {reason}");
+            eprintln!("skipping the end-to-end run: {reason}");
+            return;
+        }
+        let output = Command::new(&executable)
+            .output()
+            .expect("linked executable runs");
+        assert_eq!(output.status.code(), Some(42), "the program returns 42");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "hello, coral\n",
+            "the string data reaches stdout"
+        );
+    }
+
     /// Dual-backend differential (design §11.2): the same CPU program built by
     /// either backend must produce the same observable result.
     #[test]
@@ -1827,6 +1875,47 @@ mod multi_target {
         );
     }
 
+    /// The JIT cache accepts images from every release target (compiler
+    /// design §12.7): a real Cranelift Mach-O arm64 object — with GOT_LOAD
+    /// page/offset pairs against both a defined blob and the imported
+    /// `coral_write`, plus a BRANCH26 self-reference — loads through the
+    /// loader's instruction patcher on any host.
+    #[test]
+    fn macho_arm64_objects_load_through_the_cache_loader() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(
+            &dir,
+            "cached_arm64.coral",
+            "fn main() -> i32 {\n    println!(\"arm64\");\n    42\n}\n",
+        );
+        let object = dir.path().join("cached_arm64.o");
+        let object_text = object.to_str().expect("utf-8 path");
+        let output = run(&[
+            "--emit=obj",
+            "--backend=cranelift",
+            "--target",
+            "aarch64-apple-darwin",
+            "--output",
+            object_text,
+            &path,
+        ]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let bytes = fs::read(&object).expect("object file was written");
+        let host = coralrt_jit::host::host_symbols();
+        let image = coralrt_jit::image::load_object(&bytes, "coral_main", |name| {
+            host.iter()
+                .find(|(symbol, _)| *symbol == name)
+                .map(|(_, address)| *address)
+        })
+        .unwrap_or_else(|error| panic!("the Mach-O arm64 object loads: {error}"));
+        let names: Vec<&str> = image
+            .symbols()
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert!(names.contains(&"coral_main"), "exports: {names:?}");
+    }
+
     #[test]
     fn refuses_to_link_an_executable_for_a_foreign_target() {
         if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
@@ -2213,10 +2302,6 @@ mod jit_cache {
     }
 
     #[test]
-    #[cfg_attr(
-        all(target_os = "macos", target_arch = "aarch64"),
-        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
-    )]
     fn a_second_run_reuses_the_stored_image() {
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "cached.coral", PROGRAM);
@@ -2303,10 +2388,6 @@ mod jit_cache {
     }
 
     #[test]
-    #[cfg_attr(
-        all(target_os = "macos", target_arch = "aarch64"),
-        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
-    )]
     fn a_failing_entry_is_discarded_and_rebuilt() {
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "repair.coral", PROGRAM);
@@ -2394,10 +2475,6 @@ mod jit_cache {
     }
 
     #[test]
-    #[cfg_attr(
-        all(target_os = "macos", target_arch = "aarch64"),
-        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
-    )]
     fn tiers_keep_distinct_entries() {
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "tiers.coral", PROGRAM);
@@ -2479,10 +2556,6 @@ mod jit_cache {
     }
 
     #[test]
-    #[cfg_attr(
-        all(target_os = "macos", target_arch = "aarch64"),
-        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
-    )]
     fn the_cache_defaults_to_the_entry_directory() {
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "default_cache.coral", PROGRAM);
@@ -2885,10 +2958,6 @@ mod math;
     }
 
     #[test]
-    #[cfg_attr(
-        all(target_os = "macos", target_arch = "aarch64"),
-        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
-    )]
     fn jit_cache_covers_unit_file_contents() {
         let dir = TempDir::new().expect("temp dir");
         write_at(&dir, "math.coral", "pub fn value() -> i32 { 12 }\n");

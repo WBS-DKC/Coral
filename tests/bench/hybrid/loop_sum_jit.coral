@@ -1,0 +1,18 @@
+// Hybrid-tiering gate (compiler design §12.5, §18.4): `sum_squares` lives in
+// the embedded baseline image and AOT callers reach it through a function
+// pointer stub, so this pair measures the boot cost of a layered build
+// against the fully AOT twin `loop_sum_aot.coral`.
+#[jit]
+fn sum_squares(limit: u64) -> u64 {
+    let mut acc: u64 = 0;
+    for index in 0..limit {
+        acc = acc + (index * index) % 3;
+    }
+    acc
+}
+
+fn main() -> i32 {
+    let total = sum_squares(100000000);
+    println!("loop_sum done");
+    (total % 200) as i32
+}
