@@ -15,5 +15,6 @@ mod verify;
 
 pub use build::build;
 pub use dump::{dump, dump_body, render_tag_expr};
+pub use inline::inline_call;
 pub use model::*;
 pub use verify::{VerifyError, verify};

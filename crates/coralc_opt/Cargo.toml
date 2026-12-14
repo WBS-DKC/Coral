@@ -1,0 +1,16 @@
+[package]
+name = "coralc_opt"
+description = "Cross-procedure optimization and optimization reporting for Coral."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+coralc_mir = { path = "../coralc_mir" }
+coralc_mono = { path = "../coralc_mono" }
+coralc_typeck = { path = "../coralc_typeck" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

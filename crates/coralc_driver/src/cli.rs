@@ -21,6 +21,8 @@ pub(crate) enum Emit {
     Mir,
     /// Dump the compile-time tag report (debug format, not stable).
     TagState,
+    /// Emit the cross-procedure optimization report as JSON.
+    OptReport,
     /// Write an object file for the selected target.
     Obj,
     /// Write an object file and link it into a host executable.
@@ -188,6 +190,7 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
                 | Emit::Doc
                 | Emit::Mir
                 | Emit::TagState
+                | Emit::OptReport
                 | Emit::Workflow
                 | Emit::Run
         )
@@ -243,10 +246,14 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
         return Err("`--no-jit-cache` cannot be combined with `--jit-cache-dir`".to_owned());
     }
     if cli.backend != BackendChoice::Cranelift
-        && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe | Emit::Workflow))
+        && !matches!(
+            cli.emit,
+            Some(Emit::Obj | Emit::Exe | Emit::Workflow | Emit::OptReport)
+        )
     {
         return Err(
-            "`--backend` requires `--emit=obj`, `--emit=exe` or `--emit=workflow`".to_owned(),
+            "`--backend` requires `--emit=obj`, `--emit=exe`, `--emit=workflow` or `--emit=opt-report`"
+                .to_owned(),
         );
     }
     if cli.keep_going && cli.emit != Some(Emit::Workflow) {

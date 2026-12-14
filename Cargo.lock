@@ -327,6 +327,7 @@ dependencies = [
  "coralc_lexer",
  "coralc_mir",
  "coralc_mono",
+ "coralc_opt",
  "coralc_parser",
  "coralc_query",
  "coralc_resolve",
@@ -405,6 +406,16 @@ dependencies = [
  "coralc_span",
  "coralc_typeck",
  "insta",
+]
+
+[[package]]
+name = "coralc_opt"
+version = "0.1.0"
+dependencies = [
+ "coralc_mir",
+ "coralc_mono",
+ "coralc_typeck",
+ "serde_json",
 ]
 
 [[package]]

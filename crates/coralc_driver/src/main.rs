@@ -282,6 +282,7 @@ fn run(cli: Cli) -> Result<u8> {
                 | Emit::Doc
                 | Emit::Mir
                 | Emit::TagState
+                | Emit::OptReport
                 | Emit::Obj
                 | Emit::Exe
                 | Emit::Run
@@ -458,6 +459,50 @@ fn run(cli: Cli) -> Result<u8> {
                     .and_then(|()| stdout.flush())
                     .context("writing tag-state report")?;
             }
+            Some(Emit::OptReport) => {
+                let Some(krate) = lower_frontend(
+                    &parsed.file,
+                    file,
+                    &cli,
+                    &mut sources,
+                    &localizer,
+                    &locale,
+                    &mut events,
+                )?
+                else {
+                    return Ok(EXIT_DIAGNOSTICS);
+                };
+                let Some(pipeline) =
+                    check_pipeline(&krate, &cli, &sources, &localizer, &locale, &mut events)?
+                else {
+                    return Ok(EXIT_DIAGNOSTICS);
+                };
+                if run_tags(
+                    &krate,
+                    &pipeline.bodies,
+                    &cli,
+                    &sources,
+                    &localizer,
+                    &locale,
+                    &mut events,
+                )?
+                .is_none()
+                {
+                    return Ok(EXIT_DIAGNOSTICS);
+                }
+                let Some(mut mono) =
+                    run_mono(&pipeline, &cli, &sources, &localizer, &locale, &mut events)?
+                else {
+                    return Ok(EXIT_DIAGNOSTICS);
+                };
+                let report = optimize_mono(&krate, &mut mono, &cli);
+                let json = report.to_json();
+                let mut stdout = io::stdout().lock();
+                stdout
+                    .write_all(json.as_bytes())
+                    .and_then(|()| stdout.flush())
+                    .context("writing the optimization report")?;
+            }
             Some(Emit::Obj | Emit::Exe | Emit::Run) => {
                 let Some(krate) = lower_frontend(
                     &parsed.file,
@@ -489,11 +534,20 @@ fn run(cli: Cli) -> Result<u8> {
                 {
                     return Ok(EXIT_DIAGNOSTICS);
                 }
-                let Some(mono) =
+                let Some(mut mono) =
                     run_mono(&pipeline, &cli, &sources, &localizer, &locale, &mut events)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
+                // Tiered promotion instruments instance call sites and watch
+                // sessions swap versioned instances through stable entries;
+                // both rely on call boundaries, so they keep the unoptimized
+                // MIR.
+                if !(cli.emit == Some(Emit::Run)
+                    && (cli.watch || cli.jit_tier == JitTierChoice::Auto))
+                {
+                    optimize_mono(&krate, &mut mono, &cli);
+                }
                 if cli.emit == Some(Emit::Run) {
                     if cli.watch && sources.files().count() > 1 {
                         eprintln!(
@@ -972,6 +1026,118 @@ fn run_mono(
         coralc_mono::dump(&mono, &pipeline.checked.def_names).as_bytes(),
     ))?;
     Ok(Some(mono))
+}
+
+/// Callables that keep their call boundary during cross-procedure
+/// optimization (design §B barriers): `#[jit]` and `#[hot_reload]` items,
+/// keyed by module path and item name. A module-level attribute applies to
+/// every callable below it; `hot_reload` wins when both apply.
+fn optimization_barriers(krate: &hir::HirCrate) -> BTreeMap<(Vec<String>, String), String> {
+    fn barrier_of(
+        inherited: Option<&'static str>,
+        attrs: &[coralc_ast::attr::Attribute],
+    ) -> Option<&'static str> {
+        if inherited == Some("hot_reload") || attribute_named(attrs, "hot_reload") {
+            Some("hot_reload")
+        } else if inherited == Some("jit") || attribute_named(attrs, "jit") {
+            Some("jit")
+        } else {
+            None
+        }
+    }
+    fn note(
+        barriers: &mut BTreeMap<(Vec<String>, String), String>,
+        module: &[String],
+        name: &str,
+        barrier: Option<&str>,
+    ) {
+        if let Some(barrier) = barrier {
+            barriers.insert((module.to_vec(), name.to_owned()), barrier.to_owned());
+        }
+    }
+    fn walk_items(
+        items: &[hir::HirItem],
+        prefix: &mut Vec<String>,
+        inherited: Option<&'static str>,
+        barriers: &mut BTreeMap<(Vec<String>, String), String>,
+    ) {
+        for item in items {
+            match &item.kind {
+                hir::HirItemKind::Function(function) => note(
+                    barriers,
+                    prefix,
+                    &function.name.kind.name,
+                    barrier_of(inherited, &function.attrs),
+                ),
+                hir::HirItemKind::Proc(proc_item) => note(
+                    barriers,
+                    prefix,
+                    &proc_item.name.kind.name,
+                    barrier_of(inherited, &proc_item.attrs),
+                ),
+                hir::HirItemKind::Trait(trait_item) => {
+                    let inherited = barrier_of(inherited, &trait_item.attrs);
+                    for member in &trait_item.items {
+                        if let hir::HirTraitItemKind::Method(method) = &member.kind {
+                            note(
+                                barriers,
+                                prefix,
+                                &method.name.kind.name,
+                                barrier_of(inherited, &method.attrs),
+                            );
+                        }
+                    }
+                }
+                hir::HirItemKind::Impl(implement) => {
+                    let inherited = barrier_of(inherited, &implement.attrs);
+                    for entry in &implement.items {
+                        if let hir::HirImplItemKind::Method(method) = &entry.kind {
+                            note(
+                                barriers,
+                                prefix,
+                                &method.name.kind.name,
+                                barrier_of(inherited, &method.attrs),
+                            );
+                        }
+                    }
+                }
+                hir::HirItemKind::Module(module) => {
+                    prefix.push(module.name.kind.name.clone());
+                    let inherited = barrier_of(inherited, &module.attrs);
+                    if let hir::HirModuleBody::Inline(children) = &module.body {
+                        walk_items(children, prefix, inherited, barriers);
+                    }
+                    prefix.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut barriers = BTreeMap::new();
+    walk_items(&krate.items, &mut Vec::new(), None, &mut barriers);
+    barriers
+}
+
+/// Runs cross-procedure MIR optimization over the monomorphized instances
+/// (design §7.5) and returns the report backing `--emit=opt-report`.
+fn optimize_mono(
+    krate: &hir::HirCrate,
+    mono: &mut coralc_mono::MonoOutput,
+    cli: &Cli,
+) -> coralc_opt::OptReport {
+    let backend = match cli.backend {
+        BackendChoice::Cranelift => "cranelift",
+        BackendChoice::Llvm => "llvm",
+        BackendChoice::Mixed => "mixed",
+    };
+    let options = coralc_opt::OptOptions {
+        barriers: optimization_barriers(krate),
+        backend: backend.to_owned(),
+        target: cli.target.clone(),
+        aot_only: cli.aot_only,
+        ..coralc_opt::OptOptions::default()
+    };
+    coralc_opt::optimize(mono, &options)
 }
 
 /// Compiles the program with the Cranelift JIT and runs it in this process.

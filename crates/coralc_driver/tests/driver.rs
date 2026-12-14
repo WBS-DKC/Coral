@@ -3311,3 +3311,103 @@ fn doc_title_requires_doc_emit() {
         stderr(&output)
     );
 }
+
+/// Cross-procedure optimization and its report (`--emit=opt-report`,
+/// compiler design §7.5/§12.11).
+mod cross_procedure_optimization {
+    use super::*;
+
+    const PROGRAM: &str = "fn small(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n\
+                           #[jit]\nfn hot(x: i32) -> i32 {\n    x * 2\n}\n\n\
+                           fn fact(n: i32) -> i32 {\n    if n <= 1 {\n        1\n    } else {\n        \
+                           n * fact(n - 1)\n    }\n}\n\n\
+                           fn main() -> i32 {\n    small(1, 2) + hot(3) + fact(4)\n}\n";
+
+    #[test]
+    fn opt_report_records_inline_and_barrier_decisions() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(&dir, "opt.coral", PROGRAM);
+        let output = run(&["--emit=opt-report", &path]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let first = stdout(&output);
+        let again = run(&["--emit=opt-report", &path]);
+        assert!(again.status.success(), "stderr: {}", stderr(&again));
+        assert_eq!(first, stdout(&again), "the report must be deterministic");
+        let report: serde_json::Value =
+            serde_json::from_str(&first).expect("the opt report is JSON");
+        assert_eq!(report["schema"], 1);
+        assert_eq!(report["backend"], "cranelift");
+        let decisions = report["decisions"]
+            .as_array()
+            .expect("decisions is an array");
+        let find = |caller: &str, callee: &str, action: &str| {
+            decisions.iter().find(|decision| {
+                decision["caller"] == caller
+                    && decision["callee"] == callee
+                    && decision["action"] == action
+            })
+        };
+        let inlined = find("main", "small", "inline").expect("main inlines `small`");
+        assert!(inlined["reason"].is_null(), "{inlined}");
+        let refused = find("main", "hot", "refuse").expect("`hot` keeps its call boundary");
+        assert_eq!(refused["reason"], "barrier");
+        assert_eq!(refused["barrier"], "jit");
+        assert_eq!(refused["side"], "callee");
+        let suggestion = refused["suggestion"].as_str().expect("a suggestion");
+        assert!(suggestion.contains("#[auto]"), "{suggestion}");
+        let recursive = find("fact", "fact", "refuse").expect("recursion is a refusal");
+        assert_eq!(recursive["reason"], "recursive");
+        let hot_edges = report["opaque_hot_edges"]
+            .as_array()
+            .expect("opaque_hot_edges is an array");
+        assert!(
+            hot_edges
+                .iter()
+                .any(|edge| edge["caller"] == "main" && edge["callee"] == "hot"),
+            "{hot_edges:?}"
+        );
+        let symbols: Vec<&str> = report["instances"]
+            .as_array()
+            .expect("instances is an array")
+            .iter()
+            .filter_map(|instance| instance["symbol"].as_str())
+            .collect();
+        for expected in ["main", "small", "hot", "fact"] {
+            assert!(
+                symbols.contains(&expected),
+                "missing `{expected}`: {symbols:?}"
+            );
+        }
+        let conflict = run(&["--emit=opt-report", "--error-format=json", &path]);
+        assert_eq!(conflict.status.code(), Some(2));
+        assert!(
+            stderr(&conflict).contains("both write stdout"),
+            "stderr: {}",
+            stderr(&conflict)
+        );
+    }
+
+    #[test]
+    fn opt_inlining_preserves_behavior() {
+        let dir = TempDir::new().expect("temp dir");
+        let source = "fn greater(left: i32, right: i32) -> bool {\n    left > right\n}\n\n\
+                      fn answer() -> i32 {\n    if greater(43, 41) {\n        42\n    } else {\n        \
+                      0\n    }\n}\n\n\
+                      fn main() -> i32 {\n    answer()\n}\n";
+        let path = write(&dir, "inline.coral", source);
+        let output = run(&["--emit=run", &path]);
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "stderr: {}",
+            stderr(&output)
+        );
+        // The same optimized MIR feeds the AOT path, so the executable must
+        // agree with the JIT (design §12.11: optimization never changes
+        // observable behavior).
+        let Some(code) = compile_and_run(&dir, "inlined.coral", source) else {
+            return;
+        };
+        assert_eq!(code, 42);
+    }
+}

@@ -131,7 +131,14 @@ fn find_call(body: &Body, pool: &BTreeMap<ProcKey, Body>) -> Option<(BlockId, Pr
     None
 }
 
-fn inline_call(body: &mut Body, block: BlockId, template: &Body) {
+/// Splices a copy of `template` over the call terminator of `block`.
+///
+/// The call's continuation becomes the destination of every callee `Return`,
+/// and the call site's argument operands initialize the callee's parameter
+/// locals. Locals, blocks and drop flags of the template are renamed into
+/// fresh ranges. The caller's unwind edge, when present, is left without a
+/// source; callers that need cleanup semantics must keep the call.
+pub fn inline_call(body: &mut Body, block: BlockId, template: &Body) {
     let Some(Terminator {
         kind:
             TerminatorKind::Call {
