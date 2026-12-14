@@ -2775,3 +2775,169 @@ mod math;
         );
     }
 }
+
+fn parse_events(output: &Output) -> Vec<serde_json::Value> {
+    stdout(output)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("event line is JSON"))
+        .collect()
+}
+
+#[test]
+fn workflow_events_stream_the_check_tasks() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "events.coral", "fn main() -> i32 { 0 }\n");
+    let output = run(&["--check", "--emit-workflow-events", &path]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let events = parse_events(&output);
+    let chain = [
+        "parse_file:events.coral",
+        "cfg_expand:events.coral",
+        "expand_macros:events.coral",
+        "lower_hir",
+        "typeck",
+        "build_mir",
+        "borrowck",
+        "tag_check",
+        "mono_instance",
+    ];
+    let scheduled = events
+        .iter()
+        .filter(|event| event["event"] == "scheduled")
+        .map(|event| event["task"].as_str().expect("task id"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        scheduled, chain,
+        "the check stream schedules exactly the front-end chain in plan order"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event["target"] == "host" && event["critical_path"] == true),
+        "every event names the target and the critical-path flag"
+    );
+    for id in chain {
+        let started = events
+            .iter()
+            .filter(|event| event["task"] == id && event["event"] == "started")
+            .count();
+        let finished = events
+            .iter()
+            .filter(|event| event["task"] == id && event["event"] == "finished")
+            .count();
+        assert_eq!((started, finished), (1, 1), "task `{id}` pairs its events");
+    }
+    let last = events.last().expect("events are not empty");
+    assert_eq!(last["event"], "finished");
+    assert_eq!(last["task"], "mono_instance");
+    assert!(
+        events
+            .iter()
+            .all(|event| event.get("diagnostics").is_none()),
+        "a clean build carries no diagnostics"
+    );
+}
+
+#[test]
+fn workflow_events_cover_codegen_and_link_for_executables() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "exe_events.coral", "fn main() -> i32 { 0 }\n");
+    let exe = dir.path().join("exe_events.exe");
+    let output = run(&[
+        "--emit=exe",
+        "--emit-workflow-events",
+        "-o",
+        exe.to_str().expect("utf-8 path"),
+        &path,
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let events = parse_events(&output);
+    let scheduled = events
+        .iter()
+        .filter(|event| event["event"] == "scheduled")
+        .count();
+    assert_eq!(scheduled, 11, "an executable build schedules all stages");
+    let link = events
+        .iter()
+        .find(|event| event["task"] == "link" && event["event"] == "finished")
+        .unwrap_or_else(|| panic!("missing the finished link event: {events:?}"));
+    assert!(
+        link["duration_ms"].is_u64(),
+        "the link event records its duration"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["task"] == "codegen_unit" && event["event"] == "finished"),
+        "codegen reports its own stage"
+    );
+    let status = Command::new(&exe)
+        .status()
+        .expect("the built executable should run");
+    assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn workflow_events_fail_and_block_downstream_tasks() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "events_bad.coral", "fn main() -> i32 { true }\n");
+    let output = run(&["--check", "--emit-workflow-events", &path]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "diagnostics exit with code 1: {}",
+        stderr(&output)
+    );
+    let events = parse_events(&output);
+    let failed = events
+        .iter()
+        .filter(|event| event["event"] == "failed")
+        .collect::<Vec<_>>();
+    assert_eq!(failed.len(), 1, "one phase fails: {events:?}");
+    assert_eq!(failed[0]["task"], "typeck");
+    assert_eq!(failed[0]["diagnostics"][0]["code"], "E-TY-002");
+    assert_eq!(
+        failed[0]["diagnostics"][0]["args"]["expected"], "i32",
+        "diagnostic arguments stay structured"
+    );
+    for id in ["build_mir", "borrowck", "tag_check", "mono_instance"] {
+        assert!(
+            events
+                .iter()
+                .any(|event| event["task"] == id && event["event"] == "blocked"),
+            "`{id}` is blocked after the failure: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| event["task"] == id && event["event"] == "started"),
+            "`{id}` never starts"
+        );
+    }
+}
+
+#[test]
+fn workflow_events_reject_incompatible_modes() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "events_usage.coral", "fn main() -> i32 { 0 }\n");
+    for args in [
+        vec!["--emit=run", "--emit-workflow-events", &path],
+        vec!["--emit=workflow", "--emit-workflow-events", &path],
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("--emit-workflow-events"),
+            "stderr: {}",
+            stderr(&output)
+        );
+    }
+    let output = run(&[
+        "--check",
+        "--emit-workflow-events",
+        "--error-format=json",
+        &path,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--error-format=json"));
+}

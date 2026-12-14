@@ -1,6 +1,7 @@
 //! `coralc` command-line driver.
 
 mod cli;
+mod events;
 mod jit_cache;
 mod link;
 mod loader;
@@ -32,6 +33,7 @@ use coralc_span::{SourceMap, Span};
 use coralc_workflow::{
     BackendPolicy, BuildParams, CacheMode, Port, PortKind, TargetPattern, Task, TaskId, Workflow,
 };
+use events::{EventSession, Role};
 use tracing_subscriber::filter::LevelFilter;
 
 const EXIT_SUCCESS: u8 = 0;
@@ -184,6 +186,19 @@ fn run(cli: Cli) -> Result<u8> {
         return Ok(EXIT_SUCCESS);
     }
 
+    let file_name = cli
+        .input
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("source");
+    let mut events = EventSession::new(
+        cli.emit_workflow_events,
+        file_name,
+        cli.target.as_deref(),
+        cli.emit == Some(Emit::Exe),
+    )?;
+
+    events.start(Role::ParseFile)?;
     let lexed = {
         let Some(source) = sources.file(file) else {
             bail!("source file not registered");
@@ -206,6 +221,7 @@ fn run(cli: Cli) -> Result<u8> {
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error);
     if has_errors {
+        events.fail(&diagnostics)?;
         return Ok(EXIT_DIAGNOSTICS);
     }
 
@@ -238,8 +254,10 @@ fn run(cli: Cli) -> Result<u8> {
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error)
         {
+            events.fail(&diagnostics)?;
             return Ok(EXIT_DIAGNOSTICS);
         }
+        events.finish()?;
         match cli.emit {
             Some(Emit::Ast) => {
                 let dump = coralc_ast::dump(&parsed.file);
@@ -250,8 +268,15 @@ fn run(cli: Cli) -> Result<u8> {
                     .context("writing AST dump")?;
             }
             Some(Emit::Hir) => {
-                let Some(krate) =
-                    lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
+                let Some(krate) = lower_frontend(
+                    &parsed.file,
+                    file,
+                    &cli,
+                    &mut sources,
+                    &localizer,
+                    &locale,
+                    &mut events,
+                )?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
@@ -263,12 +288,20 @@ fn run(cli: Cli) -> Result<u8> {
                     .context("writing HIR dump")?;
             }
             Some(Emit::Mir) => {
-                let Some(krate) =
-                    lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
+                let Some(krate) = lower_frontend(
+                    &parsed.file,
+                    file,
+                    &cli,
+                    &mut sources,
+                    &localizer,
+                    &locale,
+                    &mut events,
+                )?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
-                let Some(pipeline) = check_pipeline(&krate, &cli, &sources, &localizer, &locale)?
+                let Some(pipeline) =
+                    check_pipeline(&krate, &cli, &sources, &localizer, &locale, &mut events)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
@@ -279,12 +312,15 @@ fn run(cli: Cli) -> Result<u8> {
                     &sources,
                     &localizer,
                     &locale,
+                    &mut events,
                 )?
                 .is_none()
                 {
                     return Ok(EXIT_DIAGNOSTICS);
                 }
-                let Some(mono) = run_mono(&pipeline, &cli, &sources, &localizer, &locale)? else {
+                let Some(mono) =
+                    run_mono(&pipeline, &cli, &sources, &localizer, &locale, &mut events)?
+                else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
                 let mut dump = coralc_mir::dump(&pipeline.bodies, &pipeline.checked.def_names);
@@ -297,12 +333,20 @@ fn run(cli: Cli) -> Result<u8> {
                     .context("writing MIR dump")?;
             }
             Some(Emit::TagState) => {
-                let Some(krate) =
-                    lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
+                let Some(krate) = lower_frontend(
+                    &parsed.file,
+                    file,
+                    &cli,
+                    &mut sources,
+                    &localizer,
+                    &locale,
+                    &mut events,
+                )?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
-                let Some(pipeline) = check_pipeline(&krate, &cli, &sources, &localizer, &locale)?
+                let Some(pipeline) =
+                    check_pipeline(&krate, &cli, &sources, &localizer, &locale, &mut events)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
@@ -313,6 +357,7 @@ fn run(cli: Cli) -> Result<u8> {
                     &sources,
                     &localizer,
                     &locale,
+                    &mut events,
                 )?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
@@ -334,12 +379,20 @@ fn run(cli: Cli) -> Result<u8> {
                     .context("writing tag-state report")?;
             }
             Some(Emit::Obj | Emit::Exe | Emit::Run) => {
-                let Some(krate) =
-                    lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
+                let Some(krate) = lower_frontend(
+                    &parsed.file,
+                    file,
+                    &cli,
+                    &mut sources,
+                    &localizer,
+                    &locale,
+                    &mut events,
+                )?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
-                let Some(pipeline) = check_pipeline(&krate, &cli, &sources, &localizer, &locale)?
+                let Some(pipeline) =
+                    check_pipeline(&krate, &cli, &sources, &localizer, &locale, &mut events)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
@@ -350,12 +403,15 @@ fn run(cli: Cli) -> Result<u8> {
                     &sources,
                     &localizer,
                     &locale,
+                    &mut events,
                 )?
                 .is_none()
                 {
                     return Ok(EXIT_DIAGNOSTICS);
                 }
-                let Some(mono) = run_mono(&pipeline, &cli, &sources, &localizer, &locale)? else {
+                let Some(mono) =
+                    run_mono(&pipeline, &cli, &sources, &localizer, &locale, &mut events)?
+                else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
                 if cli.emit == Some(Emit::Run) {
@@ -371,9 +427,24 @@ fn run(cli: Cli) -> Result<u8> {
                     let cache_input = source_bundle(&sources);
                     return run_jit_program(&cli, mono, &bytes, &cache_input, &scope, &locale);
                 }
-                let images = compile_images(&cli, &mono)?;
+                events.start(Role::CodegenUnit)?;
+                let images = match compile_images(&cli, &mono) {
+                    Ok(images) => {
+                        events.finish()?;
+                        images
+                    }
+                    Err(error) => {
+                        events.fail(&[])?;
+                        return Err(error);
+                    }
+                };
                 if cli.emit == Some(Emit::Exe) {
-                    write_executable(&cli, &images)?;
+                    events.start(Role::Link)?;
+                    if let Err(error) = write_executable(&cli, &images) {
+                        events.fail(&[])?;
+                        return Err(error);
+                    }
+                    events.finish()?;
                 } else {
                     write_object(&cli, &images[0].image)?;
                 }
@@ -381,12 +452,20 @@ fn run(cli: Cli) -> Result<u8> {
             _ => {}
         }
         if check_only {
-            let Some(krate) =
-                lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
+            let Some(krate) = lower_frontend(
+                &parsed.file,
+                file,
+                &cli,
+                &mut sources,
+                &localizer,
+                &locale,
+                &mut events,
+            )?
             else {
                 return Ok(EXIT_DIAGNOSTICS);
             };
-            let Some(pipeline) = check_pipeline(&krate, &cli, &sources, &localizer, &locale)?
+            let Some(pipeline) =
+                check_pipeline(&krate, &cli, &sources, &localizer, &locale, &mut events)?
             else {
                 return Ok(EXIT_DIAGNOSTICS);
             };
@@ -397,12 +476,13 @@ fn run(cli: Cli) -> Result<u8> {
                 &sources,
                 &localizer,
                 &locale,
+                &mut events,
             )?
             .is_none()
             {
                 return Ok(EXIT_DIAGNOSTICS);
             }
-            if run_mono(&pipeline, &cli, &sources, &localizer, &locale)?.is_none() {
+            if run_mono(&pipeline, &cli, &sources, &localizer, &locale, &mut events)?.is_none() {
                 return Ok(EXIT_DIAGNOSTICS);
             }
         }
@@ -452,8 +532,10 @@ fn lower_frontend(
     sources: &mut SourceMap,
     localizer: &Localizer,
     locale: &str,
+    events: &mut EventSession,
 ) -> Result<Option<hir::HirCrate>> {
     let base = config_tags(cli);
+    events.start(Role::CfgExpand)?;
     let cfg = {
         let Some(source) = sources.file(file) else {
             bail!("source file not registered");
@@ -463,14 +545,17 @@ fn lower_frontend(
             Err(mut diagnostics) => {
                 sort_diagnostics(&mut diagnostics);
                 write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
+                events.fail(&diagnostics)?;
                 return Ok(None);
             }
         }
     };
+    events.finish()?;
     let krate = {
         let Some(source) = sources.file(file) else {
             bail!("source file not registered");
         };
+        events.start(Role::ExpandMacros)?;
         let expanded = expand::expand(parsed, &cfg, source);
         let mut diagnostics = expanded.diagnostics;
         sort_diagnostics(&mut diagnostics);
@@ -479,8 +564,11 @@ fn lower_frontend(
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error)
         {
+            events.fail(&diagnostics)?;
             return Ok(None);
         }
+        events.finish()?;
+        events.start(Role::LowerHir)?;
         let lowered = hir::lower(&expanded.file, &cfg, source);
         let mut diagnostics = lowered.diagnostics;
         sort_diagnostics(&mut diagnostics);
@@ -489,6 +577,7 @@ fn lower_frontend(
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error)
         {
+            events.fail(&diagnostics)?;
             return Ok(None);
         }
         (lowered.krate, lowered.node_count)
@@ -505,6 +594,7 @@ fn lower_frontend(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        events.fail(&diagnostics)?;
         return Ok(None);
     }
     if cli.aot_only {
@@ -515,9 +605,11 @@ fn lower_frontend(
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error)
         {
+            events.fail(&diagnostics)?;
             return Ok(None);
         }
     }
+    events.finish()?;
     Ok(Some(krate))
 }
 
@@ -703,7 +795,9 @@ fn check_pipeline(
     sources: &SourceMap,
     localizer: &Localizer,
     locale: &str,
+    events: &mut EventSession,
 ) -> Result<Option<CheckedPipeline>> {
+    events.start(Role::Typeck)?;
     let resolved = coralc_resolve::resolve(krate, &[]);
     let mut diagnostics = resolved.diagnostics;
     sort_diagnostics(&mut diagnostics);
@@ -712,6 +806,7 @@ fn check_pipeline(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        events.fail(&diagnostics)?;
         return Ok(None);
     }
     let checked = coralc_typeck::check_crate(krate, sources);
@@ -722,9 +817,14 @@ fn check_pipeline(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        events.fail(&diagnostics)?;
         return Ok(None);
     }
+    events.finish()?;
+    events.start(Role::BuildMir)?;
     let bodies = coralc_mir::build(krate, &checked, sources);
+    events.finish()?;
+    events.start(Role::Borrowck)?;
     let mut diagnostics = coralc_borrowck::check(&bodies, &checked);
     sort_diagnostics(&mut diagnostics);
     write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
@@ -732,8 +832,10 @@ fn check_pipeline(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        events.fail(&diagnostics)?;
         return Ok(None);
     }
+    events.finish()?;
     // The verifier's move checks cross-check the borrow checker (§7.4), so it
     // runs once borrow checking has accepted the bodies; a failure afterwards
     // is a compiler bug, not a user error.
@@ -755,7 +857,9 @@ fn run_mono(
     sources: &SourceMap,
     localizer: &Localizer,
     locale: &str,
+    events: &mut EventSession,
 ) -> Result<Option<coralc_mono::MonoOutput>> {
+    events.start(Role::MonoInstance)?;
     let mono = coralc_mono::monomorphize(&pipeline.bodies, &pipeline.checked);
     let mut diagnostics = mono.diagnostics.clone();
     sort_diagnostics(&mut diagnostics);
@@ -764,8 +868,10 @@ fn run_mono(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        events.fail(&diagnostics)?;
         return Ok(None);
     }
+    events.finish()?;
     Ok(Some(mono))
 }
 
@@ -1354,6 +1460,7 @@ fn reload_frontend(
     bytes: &[u8],
 ) -> Result<Option<(coralc_mono::MonoOutput, HotScope)>> {
     let localizer = Localizer::builtin().context("loading built-in diagnostics")?;
+    let mut events = EventSession::disabled();
     let mut sources = SourceMap::new();
     let Ok(file) = sources.add_bytes(cli.input.clone(), bytes) else {
         tracing::debug!("hot reload rejected: the source is not valid UTF-8");
@@ -1392,18 +1499,40 @@ fn reload_frontend(
     {
         return Ok(None);
     }
-    let Some(krate) = lower_frontend(&parsed.file, file, cli, &mut sources, &localizer, locale)?
+    let Some(krate) = lower_frontend(
+        &parsed.file,
+        file,
+        cli,
+        &mut sources,
+        &localizer,
+        locale,
+        &mut events,
+    )?
     else {
         return Ok(None);
     };
-    let Some(pipeline) = check_pipeline(&krate, cli, &sources, &localizer, locale)? else {
+    let Some(pipeline) = check_pipeline(&krate, cli, &sources, &localizer, locale, &mut events)?
+    else {
         return Ok(None);
     };
-    if run_tags(&krate, &pipeline.bodies, cli, &sources, &localizer, locale)?.is_none() {
+    if run_tags(
+        &krate,
+        &pipeline.bodies,
+        cli,
+        &sources,
+        &localizer,
+        locale,
+        &mut events,
+    )?
+    .is_none()
+    {
         return Ok(None);
     }
     let scope = hot_reload_scope(&krate);
-    Ok(run_mono(&pipeline, cli, &sources, &localizer, locale)?.map(|mono| (mono, scope)))
+    Ok(
+        run_mono(&pipeline, cli, &sources, &localizer, locale, &mut events)?
+            .map(|mono| (mono, scope)),
+    )
 }
 
 /// One object image tagged with the codegen unit it was compiled from
@@ -1647,7 +1776,9 @@ fn run_tags(
     sources: &SourceMap,
     localizer: &Localizer,
     locale: &str,
+    events: &mut EventSession,
 ) -> Result<Option<coralc_tags::TagOutput>> {
+    events.start(Role::TagCheck)?;
     let output = coralc_tags::check(krate, bodies, sources);
     let mut diagnostics = output.diagnostics.clone();
     sort_diagnostics(&mut diagnostics);
@@ -1656,8 +1787,10 @@ fn run_tags(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        events.fail(&diagnostics)?;
         return Ok(None);
     }
+    events.finish()?;
     Ok(Some(output))
 }
 

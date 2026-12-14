@@ -131,6 +131,10 @@ pub(crate) struct Cli {
     /// (`--emit=workflow`).
     #[arg(long, value_name = "COUNT")]
     pub(crate) max_parallel: Option<u32>,
+    /// Stream Workflow task events as NDJSON on stdout (`--check` and
+    /// `--emit=exe`, design §3.5.7).
+    #[arg(long)]
+    pub(crate) emit_workflow_events: bool,
     /// Persist fixed-tier JIT images under this directory and reuse them on
     /// later runs with identical inputs.
     #[arg(long, value_name = "PATH")]
@@ -225,6 +229,15 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     }
     if cli.max_parallel.is_some() && cli.emit != Some(Emit::Workflow) {
         return Err("`--max-parallel` requires `--emit=workflow`".to_owned());
+    }
+    if cli.emit_workflow_events && !matches!(cli.emit, None | Some(Emit::Exe)) {
+        return Err("`--emit-workflow-events` requires `--check` or `--emit=exe`".to_owned());
+    }
+    if cli.emit_workflow_events && cli.error_format == ErrorFormat::Json {
+        return Err(
+            "`--emit-workflow-events` cannot be combined with `--error-format=json`; both write stdout"
+                .to_owned(),
+        );
     }
     if cli.backend == BackendChoice::Mixed && cli.emit != Some(Emit::Exe) {
         return Err(
