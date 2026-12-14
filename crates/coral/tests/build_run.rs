@@ -844,3 +844,118 @@ fn doc_generates_html_for_the_package() {
     assert!(output.status.success(), "custom output dir");
     assert!(dir.path().join("docs/hello/index.html").is_file());
 }
+
+#[test]
+fn lsp_serves_diagnostics_over_stdio() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    fn write_lsp_message(stdin: &mut impl Write, message: &serde_json::Value) {
+        let body = serde_json::to_string(message).expect("serialize");
+        write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("write message");
+        stdin.flush().expect("flush message");
+    }
+
+    fn read_lsp_message(stdout: &mut impl BufRead) -> serde_json::Value {
+        let mut length = 0_usize;
+        loop {
+            let mut line = String::new();
+            let read = stdout.read_line(&mut line).expect("header line");
+            assert!(read > 0, "the server closed its output");
+            let header = line.trim_end_matches(['\r', '\n']);
+            if header.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().expect("content length");
+            }
+        }
+        let mut body = vec![0_u8; length];
+        stdout.read_exact(&mut body).expect("body");
+        serde_json::from_slice(&body).expect("json body")
+    }
+
+    let dir = TempDir::new().expect("temp dir");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_coral"))
+        .arg("lsp")
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn coral lsp");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    write_lsp_message(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+    );
+    let response = read_lsp_message(&mut stdout);
+    assert_eq!(response["result"]["capabilities"]["textDocumentSync"], 1);
+    write_lsp_message(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+    );
+    write_lsp_message(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {"textDocument": {
+                "uri": "file:///bad.coral",
+                "languageId": "coral",
+                "version": 1,
+                "text": "fn main() -> i32 { let }\n",
+            }},
+        }),
+    );
+    let published = read_lsp_message(&mut stdout);
+    assert_eq!(published["method"], "textDocument/publishDiagnostics");
+    assert_eq!(published["params"]["uri"], "file:///bad.coral");
+    let diagnostics = published["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics array");
+    assert!(!diagnostics.is_empty(), "{published}");
+    assert_eq!(diagnostics[0]["severity"], 1);
+    assert!(
+        diagnostics[0]["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("E-")),
+        "{published}"
+    );
+    write_lsp_message(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": "file:///bad.coral", "version": 2},
+                "contentChanges": [{"text": "fn main() -> i32 { 0 }\n"}],
+            },
+        }),
+    );
+    let published = read_lsp_message(&mut stdout);
+    assert_eq!(
+        published["params"]["diagnostics"]
+            .as_array()
+            .expect("diagnostics array")
+            .len(),
+        0,
+        "{published}"
+    );
+    write_lsp_message(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null}),
+    );
+    let response = read_lsp_message(&mut stdout);
+    assert!(response["result"].is_null());
+    write_lsp_message(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+    );
+    drop(stdin);
+    let status = child.wait().expect("wait for the server");
+    assert_eq!(status.code(), Some(0));
+}

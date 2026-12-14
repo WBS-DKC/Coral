@@ -4,6 +4,7 @@ mod cache;
 mod deps;
 mod doctor;
 mod fmt;
+mod lsp;
 mod manifest;
 mod pipeline;
 
@@ -41,6 +42,8 @@ enum Command {
     Run(RunArgs),
     /// Generate an HTML API document from doc comments.
     Doc(DocArgs),
+    /// Serve the language protocol on stdin/stdout.
+    Lsp,
     /// Format package sources canonically.
     Fmt(FmtArgs),
     /// Check the toolchain, host target and locale packs.
@@ -167,6 +170,7 @@ fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Doctor => doctor::run(),
         Command::Doc(args) => run_doc(args),
+        Command::Lsp => lsp::run(),
         Command::Fmt(args) => run_fmt(args),
         Command::Build(args) => run_build(args, Vec::new(), false),
         Command::Run(args) => run_build(args.build, args.args, true),
