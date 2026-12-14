@@ -6,6 +6,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::cache::{self, BuildCache};
 use crate::deps::DepPackage;
 use crate::manifest::{Backend, Resolved};
 
@@ -45,11 +46,30 @@ pub(crate) fn build(
     packages: &[DepPackage],
     workflow: bool,
 ) -> Result<BuildOutcome> {
+    let coralc = coralc_command();
+    let cache = BuildCache::new(&resolved.cache_dir());
+    let cache_key = if workflow {
+        None
+    } else {
+        cache::key(&coralc, resolved, packages)?
+    };
+    if let Some(key) = &cache_key {
+        match cache.restore(key, &resolved.output) {
+            Ok(true) => {
+                cache_log(&format!("hit {key}"));
+                return Ok(BuildOutcome::Success);
+            }
+            Ok(false) => cache_log(&format!("miss {key}")),
+            Err(error) => {
+                eprintln!("coral: warning: {error:#}");
+                cache_log(&format!("miss {key} (restore failed)"));
+            }
+        }
+    }
     if !workflow && let Some(parent) = resolved.output.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create `{}`", parent.display()))?;
     }
-    let coralc = coralc_command();
     let mut command = Command::new(&coralc);
     command.arg(&resolved.entry);
     if workflow {
@@ -102,6 +122,12 @@ pub(crate) fn build(
         )
     })?;
     if status.success() {
+        if let Some(key) = &cache_key {
+            match cache.store(key, &resolved.output) {
+                Ok(()) => cache_log(&format!("stored {key}")),
+                Err(error) => eprintln!("coral: warning: {error:#}"),
+            }
+        }
         Ok(BuildOutcome::Success)
     } else {
         match status.code() {
@@ -123,4 +149,11 @@ pub(crate) fn execute(exe: &Path, args: &[String]) -> Result<u8> {
         Some(code) => u8::try_from(code).unwrap_or(1),
         None => 1,
     })
+}
+
+/// Emits cache activity on stderr when `CORAL_LOG` is set.
+fn cache_log(message: &str) {
+    if std::env::var_os("CORAL_LOG").is_some() {
+        eprintln!("coral: cache: {message}");
+    }
 }

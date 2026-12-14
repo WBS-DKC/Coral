@@ -102,8 +102,12 @@ pub(crate) struct WorkflowSection {
     pub(crate) max_parallel: u32,
 }
 
+/// Default `[workflow] cache-dir` (design §14.2); also hosts the
+/// content-addressed build cache.
+pub(crate) const DEFAULT_WORKFLOW_CACHE_DIR: &str = ".coral/workflow";
+
 fn default_workflow_cache_dir() -> String {
-    ".coral/workflow".to_owned()
+    DEFAULT_WORKFLOW_CACHE_DIR.to_owned()
 }
 
 fn default_workflow_distribute() -> String {
@@ -166,6 +170,8 @@ pub(crate) struct Overrides<'a> {
 /// A fully resolved build request.
 #[derive(Debug)]
 pub(crate) struct Resolved {
+    /// Package root (the directory holding `Coral.toml`).
+    pub(crate) root: PathBuf,
     pub(crate) entry: PathBuf,
     pub(crate) backend: Backend,
     pub(crate) jit: bool,
@@ -185,6 +191,19 @@ pub(crate) struct Resolved {
     /// `[workflow]` policy values for `--emit-workflow` (`None` when the
     /// table is absent).
     pub(crate) workflow: Option<WorkflowSection>,
+}
+
+impl Resolved {
+    /// Resolved cache directory for content-addressed build artifacts:
+    /// `[workflow] cache-dir`, defaulting to `.coral/workflow`.
+    pub(crate) fn cache_dir(&self) -> PathBuf {
+        self.root.join(
+            self.workflow
+                .as_ref()
+                .map(|workflow| workflow.cache_dir.clone())
+                .unwrap_or_else(default_workflow_cache_dir),
+        )
+    }
 }
 
 impl Manifest {
@@ -296,6 +315,7 @@ impl Manifest {
         }
         let release = overrides.profile == "release";
         Ok(Resolved {
+            root: root.to_path_buf(),
             entry,
             backend,
             jit,

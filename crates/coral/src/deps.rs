@@ -213,7 +213,7 @@ pub(crate) fn sync_lock(root: &Path, packages: &[DepPackage], locked: bool) -> R
 ///
 /// The lock stores this FNV-1a 64 digest so `--locked` detects edited
 /// dependency sources; cryptographic checksums arrive with registry support.
-fn fingerprint(src: &Path) -> Result<String> {
+pub(crate) fn fingerprint(src: &Path) -> Result<String> {
     let mut files = Vec::new();
     collect_coral_files(src, &mut files)?;
     let mut tagged: Vec<(String, Vec<u8>)> = Vec::new();
@@ -256,7 +256,7 @@ fn collect_coral_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in bytes {
         hash ^= u64::from(*byte);

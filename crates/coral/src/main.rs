@@ -1,5 +1,6 @@
 //! `coral` build tool: manifest-driven orchestration of `coralc`.
 
+mod cache;
 mod deps;
 mod manifest;
 mod pipeline;

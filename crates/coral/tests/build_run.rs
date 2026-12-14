@@ -113,6 +113,28 @@ fn default_build_dir(root: &Path, profile: &str) -> PathBuf {
     root.join(".coral").join("build").join(profile).join("host")
 }
 
+/// Like [`coral`], with additional environment variables (e.g. `CORAL_LOG`).
+fn coral_with_env(args: &[&str], cwd: &Path, envs: &[(&str, &str)]) -> std::process::Output {
+    ensure_coralc();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_coral"));
+    command.args(args).current_dir(cwd);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("spawn coral")
+}
+
+/// Number of stored entries under `<cache>/build/`.
+fn cache_entries(cache_build: &Path) -> usize {
+    match fs::read_dir(cache_build) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .count(),
+        Err(_) => 0,
+    }
+}
+
 #[test]
 fn build_produces_an_executable() {
     let dir = TempDir::new().expect("temp dir");
@@ -595,4 +617,91 @@ fn device_families_enable_family_tags() {
     .expect("entry");
     let output = coral(&["run"], root);
     assert_eq!(output.status.code(), Some(9));
+}
+
+#[test]
+fn content_addressed_cache_reuses_builds() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    write_package(root, "", "", HELLO);
+    let output = coral(&["build"], root);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cache_build = root.join(".coral").join("workflow").join("build");
+    assert_eq!(
+        cache_entries(&cache_build),
+        1,
+        "the first build stores one entry"
+    );
+    let exe = default_build_dir(root, "dev").join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    fs::remove_file(&exe).expect("drop the executable");
+    let output = coral_with_env(&["build"], root, &[("CORAL_LOG", "1")]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("coral: cache: hit"), "stderr: {stderr}");
+    assert!(exe.is_file(), "the cache must restore the executable");
+    let status = Command::new(&exe).status().expect("run restored exe");
+    assert_eq!(status.code(), Some(42));
+    fs::write(
+        root.join("src/main.coral"),
+        "fn main() -> i32 { 43 }
+",
+    )
+    .expect("edit source");
+    let output = coral_with_env(&["build"], root, &[("CORAL_LOG", "1")]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("coral: cache: miss"), "stderr: {stderr}");
+    assert_eq!(
+        cache_entries(&cache_build),
+        2,
+        "a source change stores a new entry"
+    );
+    let status = Command::new(&exe).status().expect("run rebuilt exe");
+    assert_eq!(status.code(), Some(43));
+}
+
+#[test]
+fn custom_cache_dir_from_the_workflow_table() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).expect("src dir");
+    fs::write(
+        root.join("Coral.toml"),
+        "[package]
+name = \"hello\"
+version = \"0.1.0\"
+
+[workflow]
+cache-dir = \"artifacts-cache\"
+",
+    )
+    .expect("manifest");
+    fs::write(root.join("src/main.coral"), HELLO).expect("entry");
+    let output = coral(&["build"], root);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        cache_entries(&root.join("artifacts-cache").join("build")),
+        1,
+        "the configured cache dir receives the entry"
+    );
+    assert!(
+        !root.join(".coral").join("workflow").exists(),
+        "the default cache location must stay unused"
+    );
 }
