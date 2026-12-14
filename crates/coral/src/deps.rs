@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use coralc_lexer::is_module_identifier;
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::Manifest;
@@ -263,13 +264,4 @@ pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
-}
-
-/// Whether `name` is spellable as a single module identifier.
-fn is_module_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_alphabetic() || first == '_')
-        && chars.all(|rest| rest.is_alphanumeric() || rest == '_')
 }

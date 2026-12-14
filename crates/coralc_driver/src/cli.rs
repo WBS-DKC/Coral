@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, ValueEnum};
+use coralc_lexer::is_module_identifier;
 
 /// Output selected by `--emit`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -312,16 +313,6 @@ pub(crate) fn backend_map_pairs(cli: &Cli) -> Vec<(String, String)> {
         })
         .collect()
 }
-
-/// Whether `name` is spellable as a single module identifier.
-fn is_module_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first.is_alphabetic() || first == '_')
-        && chars.all(|rest| rest.is_alphanumeric() || rest == '_')
-}
-
 /// Whether `path` is a `::`-separated module path.
 fn is_module_path(path: &str) -> bool {
     !path.is_empty() && path.split("::").all(is_module_identifier)

@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+coralc_lexer = { path = "../coralc_lexer" }
 serde.workspace = true
 toml.workspace = true
 

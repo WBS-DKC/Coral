@@ -8,5 +8,5 @@ pub mod lexer;
 pub mod token;
 pub mod tree;
 
-pub use lexer::{LexOutput, lex};
+pub use lexer::{LexOutput, is_module_identifier, lex};
 pub use tree::{TreeOutput, build_token_trees};

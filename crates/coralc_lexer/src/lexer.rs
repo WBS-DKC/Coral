@@ -925,3 +925,14 @@ impl<'a> Lexer<'a> {
         }
     }
 }
+
+/// Whether `name` is spellable as a single module identifier: a non-empty
+/// spelling that starts with a letter or `_` and continues with letters,
+/// digits or `_`.
+pub fn is_module_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|rest| rest.is_alphanumeric() || rest == '_')
+}

@@ -381,8 +381,8 @@ mod tests {
 
     fn root_with_entry() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("temp dir");
-        std::fs::create_dir_all(dir.path().join("src")).expect("src dir");
-        std::fs::write(
+        fs::create_dir_all(dir.path().join("src")).expect("src dir");
+        fs::write(
             dir.path().join("src/main.coral"),
             "fn main() -> i32 { 0 }\n",
         )
@@ -390,7 +390,7 @@ mod tests {
         dir
     }
 
-    fn overrides<'a>(profile: &'a str) -> Overrides<'a> {
+    fn overrides(profile: &str) -> Overrides<'_> {
         Overrides {
             profile,
             target: None,

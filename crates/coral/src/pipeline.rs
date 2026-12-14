@@ -153,7 +153,7 @@ pub(crate) fn execute(exe: &Path, args: &[String]) -> Result<u8> {
 
 /// Emits cache activity on stderr when `CORAL_LOG` is set.
 fn cache_log(message: &str) {
-    if std::env::var_os("CORAL_LOG").is_some() {
+    if env::var_os("CORAL_LOG").is_some() {
         eprintln!("coral: cache: {message}");
     }
 }
