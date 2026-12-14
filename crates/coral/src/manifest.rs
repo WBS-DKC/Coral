@@ -84,9 +84,48 @@ pub(crate) struct Profile {
     pub(crate) opt_level: Option<u8>,
 }
 
+/// The `[workflow]` table (design §14.2): Workflow plan and execution
+/// policy. `keep-going`/`max-parallel` shape the emitted plan;
+/// `distribute` only accepts `off` until distributed execution lands;
+/// `cache-dir` names the executor cache location (wired with the workflow
+/// cache slice).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkflowSection {
+    #[serde(default = "default_workflow_cache_dir", rename = "cache-dir")]
+    pub(crate) cache_dir: String,
+    #[serde(default, rename = "keep-going")]
+    pub(crate) keep_going: bool,
+    #[serde(default = "default_workflow_distribute")]
+    pub(crate) distribute: String,
+    #[serde(default, rename = "max-parallel")]
+    pub(crate) max_parallel: u32,
+}
+
+fn default_workflow_cache_dir() -> String {
+    ".coral/workflow".to_owned()
+}
+
+fn default_workflow_distribute() -> String {
+    "off".to_owned()
+}
+
+/// The `[device]` table (design §10.5): device families included in this
+/// deployment. Each family enables its `gpu_<family>` configuration tag
+/// (the tags are deployment facts, not backend selection).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeviceSection {
+    #[serde(default)]
+    pub(crate) families: Vec<String>,
+}
+
+/// GPU backend families of v1 (design §10.5; NPU/TPU is explicitly out).
+const DEVICE_FAMILIES: [&str; 4] = ["cuda", "metal", "rocm", "vulkan"];
+
 /// Parsed manifest root. Unknown top-level tables are tolerated so that
-/// declared-but-not-yet-wired tables such as `[workflow]` or `[device]` do
-/// not reject an otherwise valid manifest.
+/// declared-but-not-yet-wired tables do not reject an otherwise valid
+/// manifest.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Manifest {
     pub(crate) package: Package,
@@ -103,6 +142,13 @@ pub(crate) struct Manifest {
     /// dependency's items live under (draft §9.2).
     #[serde(default)]
     pub(crate) dependencies: BTreeMap<String, Dependency>,
+    /// `[workflow]`: Workflow plan and execution policy (design §14.2).
+    #[serde(default)]
+    pub(crate) workflow: Option<WorkflowSection>,
+    /// `[device]`: device families included in this deployment (design
+    /// §10.5).
+    #[serde(default)]
+    pub(crate) device: DeviceSection,
 }
 
 /// Command-line overrides applied on top of a manifest.
@@ -136,6 +182,9 @@ pub(crate) struct Resolved {
     /// Validated `[build.backend-map]` entries, passed to `coralc` as
     /// `--backend-map MODULE=BACKEND` for `backend = "mixed"`.
     pub(crate) backend_map: BTreeMap<String, String>,
+    /// `[workflow]` policy values for `--emit-workflow` (`None` when the
+    /// table is absent).
+    pub(crate) workflow: Option<WorkflowSection>,
 }
 
 impl Manifest {
@@ -170,6 +219,24 @@ impl Manifest {
         for name in self.tags.keys() {
             if !is_tag_identifier(name) {
                 bail!("`[tags]` key `{name}` must be a simple identifier");
+            }
+        }
+        if let Some(workflow) = &self.workflow {
+            if workflow.cache_dir.trim().is_empty() {
+                bail!("`[workflow] cache-dir` must not be empty");
+            }
+            if workflow.distribute != "off" {
+                bail!(
+                    "`[workflow] distribute` only supports `off` until distributed execution lands; got `{}`",
+                    workflow.distribute
+                );
+            }
+        }
+        for family in &self.device.families {
+            if !DEVICE_FAMILIES.contains(&family.as_str()) {
+                bail!(
+                    "`[device] families` entry `{family}` must be one of cuda, metal, rocm, vulkan"
+                );
             }
         }
         let backend = overrides
@@ -220,6 +287,13 @@ impl Manifest {
         if overrides.tags.iter().any(|tag| tag.trim().is_empty()) {
             bail!("`--tag` must not be empty");
         }
+        let mut tags = overrides.tags.to_vec();
+        for family in &self.device.families {
+            let tag = format!("gpu_{family}");
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
         let release = overrides.profile == "release";
         Ok(Resolved {
             entry,
@@ -227,11 +301,12 @@ impl Manifest {
             jit,
             target,
             output,
-            tags: overrides.tags.to_vec(),
+            tags,
             release,
             locked: overrides.locked,
             offline: overrides.offline,
             backend_map: self.build.backend_map.clone(),
+            workflow: self.workflow.clone(),
         })
     }
 
@@ -407,6 +482,86 @@ mod tests {
         ));
         let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
         assert!(error.to_string().contains("`::`"), "{error}");
+    }
+
+    #[test]
+    fn workflow_table_resolves_with_its_defaults() {
+        let dir = root_with_entry();
+        let manifest = parse(&manifest_text("", ""));
+        let resolved = manifest
+            .resolve(dir.path(), &overrides("dev"))
+            .expect("resolves");
+        assert!(resolved.workflow.is_none());
+        let manifest = parse(&format!("{}[workflow]\n", manifest_text("", "")));
+        let resolved = manifest
+            .resolve(dir.path(), &overrides("dev"))
+            .expect("resolves");
+        let workflow = resolved.workflow.expect("workflow table");
+        assert_eq!(workflow.cache_dir, ".coral/workflow");
+        assert!(!workflow.keep_going);
+        assert_eq!(workflow.distribute, "off");
+        assert_eq!(workflow.max_parallel, 0);
+        let manifest = parse(&format!(
+            "{}[workflow]\nkeep-going = true\nmax-parallel = 4\n",
+            manifest_text("", "")
+        ));
+        let resolved = manifest
+            .resolve(dir.path(), &overrides("dev"))
+            .expect("resolves");
+        let workflow = resolved.workflow.expect("workflow table");
+        assert!(workflow.keep_going);
+        assert_eq!(workflow.max_parallel, 4);
+    }
+
+    #[test]
+    fn workflow_table_is_validated() {
+        let dir = root_with_entry();
+        let manifest = parse(&format!(
+            "{}[workflow]\ndistribute = \"auto\"\n",
+            manifest_text("", "")
+        ));
+        let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
+        assert!(error.to_string().contains("only supports `off`"), "{error}");
+        let manifest = parse(&format!(
+            "{}[workflow]\ncache-dir = \"\"\n",
+            manifest_text("", "")
+        ));
+        let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
+        assert!(error.to_string().contains("cache-dir"), "{error}");
+        let text = format!("{}[workflow]\nsandbox = true\n", manifest_text("", ""));
+        assert!(toml::from_str::<Manifest>(&text).is_err());
+    }
+
+    #[test]
+    fn device_families_extend_the_config_tags() {
+        let dir = root_with_entry();
+        let manifest = parse(&format!(
+            "{}[device]\nfamilies = [\"cuda\", \"vulkan\"]\n",
+            manifest_text("", "")
+        ));
+        let tags = vec!["experimental".to_owned()];
+        let mut cli = overrides("dev");
+        cli.tags = &tags;
+        let resolved = manifest.resolve(dir.path(), &cli).expect("resolves");
+        assert_eq!(resolved.tags, ["experimental", "gpu_cuda", "gpu_vulkan"]);
+        let manifest = parse(&format!(
+            "{}[device]\nfamilies = [\"cuda\", \"cuda\"]\n",
+            manifest_text("", "")
+        ));
+        let tags = vec!["gpu_cuda".to_owned()];
+        let mut cli = overrides("dev");
+        cli.tags = &tags;
+        let resolved = manifest.resolve(dir.path(), &cli).expect("resolves");
+        assert_eq!(resolved.tags, ["gpu_cuda"], "duplicates collapse");
+        let manifest = parse(&format!(
+            "{}[device]\nfamilies = [\"tpu\"]\n",
+            manifest_text("", "")
+        ));
+        let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
+        assert!(
+            error.to_string().contains("cuda, metal, rocm, vulkan"),
+            "{error}"
+        );
     }
 
     #[test]

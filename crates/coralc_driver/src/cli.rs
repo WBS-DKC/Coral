@@ -122,6 +122,14 @@ pub(crate) struct Cli {
     /// Reject `#[jit]`/`#[hot_reload]` items and keep the product JIT-free.
     #[arg(long)]
     pub(crate) aot_only: bool,
+    /// Continue independent branches after a failed task; recorded in the
+    /// Workflow plan policy (`--emit=workflow`, design §14.2).
+    #[arg(long)]
+    pub(crate) keep_going: bool,
+    /// Maximum parallel tasks recorded in the Workflow plan; `0` means auto
+    /// (`--emit=workflow`).
+    #[arg(long, value_name = "COUNT")]
+    pub(crate) max_parallel: Option<u32>,
     /// Persist fixed-tier JIT images under this directory and reuse them on
     /// later runs with identical inputs.
     #[arg(long, value_name = "PATH")]
@@ -204,8 +212,18 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
                 .to_owned(),
         );
     }
-    if cli.backend != BackendChoice::Cranelift && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe)) {
-        return Err("`--backend` requires `--emit=obj` or `--emit=exe`".to_owned());
+    if cli.backend != BackendChoice::Cranelift
+        && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe | Emit::Workflow))
+    {
+        return Err(
+            "`--backend` requires `--emit=obj`, `--emit=exe` or `--emit=workflow`".to_owned(),
+        );
+    }
+    if cli.keep_going && cli.emit != Some(Emit::Workflow) {
+        return Err("`--keep-going` requires `--emit=workflow`".to_owned());
+    }
+    if cli.max_parallel.is_some() && cli.emit != Some(Emit::Workflow) {
+        return Err("`--max-parallel` requires `--emit=workflow`".to_owned());
     }
     if cli.backend == BackendChoice::Mixed && cli.emit != Some(Emit::Exe) {
         return Err(

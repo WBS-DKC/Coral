@@ -351,7 +351,8 @@ pub struct Policies {
     pub retry: RetryPolicy,
     /// Whether independent branches continue after a failure.
     pub keep_going: bool,
-    /// Maximum parallel tasks; D0 executes sequentially.
+    /// Maximum parallel tasks; `0` means auto (the executor decides). The
+    /// bundled D0 executor runs sequentially.
     pub max_parallel: u32,
 }
 

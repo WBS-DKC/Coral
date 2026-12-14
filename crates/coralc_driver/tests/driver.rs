@@ -261,6 +261,56 @@ fn emit_workflow_is_deterministic_json() {
 }
 
 #[test]
+fn workflow_plan_records_policy_overrides() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "policy.coral", "fn main() {}\n");
+    let output = run(&[
+        "--emit=workflow",
+        "--keep-going",
+        "--max-parallel",
+        "4",
+        "--backend",
+        "llvm",
+        &path,
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("valid JSON");
+    assert_eq!(value["policies"]["keep_going"], true);
+    assert_eq!(value["policies"]["max_parallel"], 4);
+    assert_eq!(value["params"]["backend"], "llvm");
+    let plain = run(&["--emit=workflow", &path]);
+    assert!(plain.status.success(), "stderr: {}", stderr(&plain));
+    let value: serde_json::Value = serde_json::from_str(stdout(&plain).trim()).expect("valid JSON");
+    assert_eq!(value["policies"]["keep_going"], false);
+    assert_eq!(
+        value["policies"]["max_parallel"], 1,
+        "the D0 default stays sequential"
+    );
+    assert_eq!(value["params"]["backend"], "cranelift");
+}
+
+#[test]
+fn workflow_policy_flags_are_validated() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "ok.coral", "fn main() {}\n");
+    let keep = run(&["--emit=exe", "--keep-going", &path]);
+    assert_eq!(keep.status.code(), Some(2));
+    assert!(
+        stderr(&keep).contains("`--keep-going` requires `--emit=workflow`"),
+        "stderr: {}",
+        stderr(&keep)
+    );
+    let parallel = run(&["--emit=tokens", "--max-parallel", "2", &path]);
+    assert_eq!(parallel.status.code(), Some(2));
+    assert!(
+        stderr(&parallel).contains("`--max-parallel` requires `--emit=workflow`"),
+        "stderr: {}",
+        stderr(&parallel)
+    );
+}
+
+#[test]
 fn emit_ast_is_reproducible() {
     let dir = TempDir::new().expect("temp dir");
     let path = write(

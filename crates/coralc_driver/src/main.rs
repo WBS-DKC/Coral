@@ -1731,6 +1731,12 @@ fn workflow_plan(cli: &Cli) -> Workflow {
         BackendChoice::Mixed => BackendPolicy::Auto,
     };
     let mut workflow = Workflow::new(params);
+    if cli.keep_going {
+        workflow.policies.keep_going = true;
+    }
+    if let Some(max_parallel) = cli.max_parallel {
+        workflow.policies.max_parallel = max_parallel;
+    }
     let name = cli
         .input
         .file_name()

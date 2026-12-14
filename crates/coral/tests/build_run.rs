@@ -545,3 +545,54 @@ fn unsupported_or_broken_dependencies_are_usage_errors() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn workflow_plan_reflects_manifest_policies() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).expect("src dir");
+    fs::write(
+        root.join("Coral.toml"),
+        "[package]\nname = \"hello\"\nversion = \"0.1.0\"\n\n[workflow]\nkeep-going = true\nmax-parallel = 4\n",
+    )
+    .expect("manifest");
+    fs::write(root.join("src/main.coral"), HELLO).expect("entry");
+    let output = coral(&["build", "--emit-workflow"], root);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan = String::from_utf8_lossy(&output.stdout);
+    assert!(plan.contains("\"schema_version\": 1"), "plan: {plan}");
+    assert!(plan.contains("\"keep_going\": true"), "plan: {plan}");
+    assert!(plan.contains("\"max_parallel\": 4"), "plan: {plan}");
+    let output = coral(&["build", "--emit-workflow", "yaml"], root);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("only supports `json`"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = coral(&["run", "--emit-workflow"], root);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn device_families_enable_family_tags() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).expect("src dir");
+    fs::write(
+        root.join("Coral.toml"),
+        "[package]\nname = \"hello\"\nversion = \"0.1.0\"\n\n[device]\nfamilies = [\"cuda\"]\n",
+    )
+    .expect("manifest");
+    fs::write(
+        root.join("src/main.coral"),
+        "#[when(gpu_cuda)]\nfn value() -> i32 {\n    9\n}\n\n#[when(!gpu_cuda)]\nfn value() -> i32 {\n    1\n}\n\nfn main() -> i32 {\n    value()\n}\n",
+    )
+    .expect("entry");
+    let output = coral(&["run"], root);
+    assert_eq!(output.status.code(), Some(9));
+}

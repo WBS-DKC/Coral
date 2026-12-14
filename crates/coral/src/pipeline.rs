@@ -7,7 +7,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::deps::DepPackage;
-use crate::manifest::Resolved;
+use crate::manifest::{Backend, Resolved};
 
 /// Outcome of a compiler invocation.
 pub(crate) enum BuildOutcome {
@@ -38,25 +38,45 @@ pub(crate) fn coralc_command() -> PathBuf {
 }
 
 /// Compiles the addressed package into its executable, splicing every
-/// resolved dependency in as a crate-level `--extern` module.
-pub(crate) fn build(resolved: &Resolved, packages: &[DepPackage]) -> Result<BuildOutcome> {
-    if let Some(parent) = resolved.output.parent() {
+/// resolved dependency in as a crate-level `--extern` module. With
+/// `workflow` set, emits the Workflow plan as JSON instead of linking.
+pub(crate) fn build(
+    resolved: &Resolved,
+    packages: &[DepPackage],
+    workflow: bool,
+) -> Result<BuildOutcome> {
+    if !workflow && let Some(parent) = resolved.output.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create `{}`", parent.display()))?;
     }
     let coralc = coralc_command();
     let mut command = Command::new(&coralc);
-    command
-        .arg(&resolved.entry)
-        .arg("--emit=exe")
-        .arg("--backend")
-        .arg(resolved.backend.as_str())
-        .arg("-o")
-        .arg(&resolved.output);
-    for (module, backend) in &resolved.backend_map {
+    command.arg(&resolved.entry);
+    if workflow {
+        command.arg("--emit=workflow");
+        if resolved.backend != Backend::Mixed {
+            command.arg("--backend").arg(resolved.backend.as_str());
+        }
+        if let Some(policy) = &resolved.workflow {
+            if policy.keep_going {
+                command.arg("--keep-going");
+            }
+            command
+                .arg("--max-parallel")
+                .arg(policy.max_parallel.to_string());
+        }
+    } else {
         command
-            .arg("--backend-map")
-            .arg(format!("{module}={backend}"));
+            .arg("--emit=exe")
+            .arg("--backend")
+            .arg(resolved.backend.as_str())
+            .arg("-o")
+            .arg(&resolved.output);
+        for (module, backend) in &resolved.backend_map {
+            command
+                .arg("--backend-map")
+                .arg(format!("{module}={backend}"));
+        }
     }
     if let Some(target) = &resolved.target {
         command.arg("--target").arg(target);

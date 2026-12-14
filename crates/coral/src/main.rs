@@ -64,6 +64,15 @@ struct BuildArgs {
     /// Resolve dependencies without network access.
     #[arg(long)]
     offline: bool,
+    /// Emit the Workflow plan as JSON instead of building an executable
+    /// (`--emit-workflow` is short for `--emit-workflow=json`).
+    #[arg(
+        long = "emit-workflow",
+        value_name = "FORMAT",
+        num_args = 0..=1,
+        default_missing_value = "json"
+    )]
+    emit_workflow: Option<String>,
     /// Path to `Coral.toml` (defaults to `./Coral.toml`).
     #[arg(long, value_name = "PATH")]
     manifest_path: Option<PathBuf>,
@@ -126,6 +135,18 @@ fn run(cli: Cli) -> Result<u8> {
         Command::Build(args) => (args, Vec::new(), false),
         Command::Run(args) => (args.build, args.args, true),
     };
+    if let Some(format) = &args.emit_workflow {
+        if format != "json" {
+            anyhow::bail!("`--emit-workflow` only supports `json`, got `{format}`");
+        }
+        if execute {
+            anyhow::bail!("`--emit-workflow` cannot be combined with `run`");
+        }
+        if args.output.is_some() {
+            anyhow::bail!("`--output` cannot be combined with `--emit-workflow`");
+        }
+    }
+    let workflow = args.emit_workflow.is_some();
     let manifest_path = args
         .manifest_path
         .clone()
@@ -148,9 +169,10 @@ fn run(cli: Cli) -> Result<u8> {
     let resolved = manifest.resolve(&root, &overrides)?;
     let packages = deps::plan(&root, &manifest, resolved.offline)?;
     deps::sync_lock(&root, &packages, resolved.locked)?;
-    match pipeline::build(&resolved, &packages)? {
+    match pipeline::build(&resolved, &packages, workflow)? {
         BuildOutcome::Failed(code) => Ok(code),
         BuildOutcome::Success if execute => pipeline::execute(&resolved.output, &program_args),
+        BuildOutcome::Success if workflow => Ok(EXIT_SUCCESS),
         BuildOutcome::Success => {
             if let Some(path) = resolved.output.to_str() {
                 println!("{path}");
