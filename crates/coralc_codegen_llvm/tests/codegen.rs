@@ -118,7 +118,8 @@ fn compiles_scalar_instances_into_an_object() {
     let defined: Vec<String> = object
         .symbols()
         .filter_map(|symbol| symbol.name().ok().map(str::to_owned))
-        .filter(|name| name.starts_with("_coral_"))
+        // Mach-O prepends `_`, so the ABI prefix carries one more underscore.
+        .filter(|name| name.trim_start_matches('_').starts_with("coral_"))
         .collect();
     assert!(
         defined.iter().any(|name| name.contains("add")),
@@ -189,14 +190,20 @@ fn builds_a_backend_for_the_host() {
     assert_eq!(backend.name(), "llvm");
 }
 
-/// Returns the `.text` sections of an object image, sorted by name.
+/// Matches a section name across object formats: ELF and COFF spell it
+/// `.text`, Mach-O `__text`.
+fn section_named(name: &str, expected: &str) -> bool {
+    name.trim_start_matches(['.', '_']).starts_with(expected)
+}
+
+/// Returns the text sections of an object image, sorted by name.
 fn text_sections(image: &ObjectImage) -> Vec<(String, Vec<u8>)> {
     let file = File::parse(&*image.bytes).expect("object parses");
     let mut sections: Vec<(String, Vec<u8>)> = file
         .sections()
         .filter_map(|section| {
             let name = section.name().ok()?.to_owned();
-            if !name.starts_with(".text") {
+            if !section_named(&name, "text") {
                 return None;
             }
             Some((name, section.data().ok()?.to_vec()))
@@ -218,7 +225,7 @@ fn tag_checks_and_trust_lower_to_no_code() {
     let (plain, _) = compile(PLAIN_PROGRAM);
     let (tagged, _) = compile(TAGGED_PROGRAM);
     let plain_text = text_sections(&plain);
-    assert!(!plain_text.is_empty(), "no .text section in the object");
+    assert!(!plain_text.is_empty(), "no text section in the object");
     assert_eq!(
         plain_text,
         text_sections(&tagged),
@@ -242,7 +249,7 @@ fn debug_information_basis_reaches_the_object() {
         .filter_map(|section| section.name().ok().map(str::to_owned))
         .collect();
     assert!(
-        names.iter().any(|name| name.starts_with(".debug_info")),
+        names.iter().any(|name| section_named(name, "debug_info")),
         "sections: {names:?}"
     );
 }
