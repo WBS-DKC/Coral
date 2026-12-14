@@ -38,7 +38,7 @@ mod llvm;
 mod nvptx;
 mod spirv;
 
-use coralc_codegen::CodegenError;
+use coralc_codegen::{CodegenError, unsupported_mir};
 use coralc_device::Family;
 use coralc_mono::{Instance, MonoOutput};
 use coralc_typeck::{CheckOutput, DeviceKind};
@@ -167,6 +167,24 @@ pub(crate) fn select<'a>(
         });
     }
     Ok(Selected { instances, kernels })
+}
+
+/// Parses and range-checks the axis immediate of a `thread::*` builtin.
+pub(crate) fn parse_axis<'a>(
+    parts: &mut impl Iterator<Item = &'a str>,
+    intrinsic: &str,
+    instance: &str,
+) -> Result<usize, CodegenError> {
+    parts
+        .next()
+        .and_then(|axis| axis.parse::<usize>().ok())
+        .filter(|axis| *axis < 3)
+        .ok_or_else(|| {
+            unsupported_mir(
+                instance,
+                format!("intrinsic `{intrinsic}` has no valid axis"),
+            )
+        })
 }
 
 #[cfg(feature = "llvm")]

@@ -794,20 +794,7 @@ impl<'a> Flow<'a> {
         let resolved = self.resolved_state(state, place);
         if let Some(slot) = resolved {
             for (name, info) in self.index.atoms() {
-                let symbol = match info.class {
-                    TagClass::Guarantee => match slot.truth(name) {
-                        Truth::Yes => "+",
-                        Truth::No => "-",
-                        Truth::Unknown => "?",
-                    },
-                    TagClass::Taint => {
-                        if slot.taint(name) {
-                            "+"
-                        } else {
-                            "-"
-                        }
-                    }
-                };
+                let symbol = atom_symbol(slot, name, info.class);
                 atoms.insert(name.to_owned(), serde_json::Value::from(symbol));
             }
             if let Some(local) = self.resolved_local(place) {
@@ -890,20 +877,7 @@ impl<'a> Flow<'a> {
             .index
             .atoms()
             .map(|(name, info)| {
-                let value = match info.class {
-                    TagClass::Guarantee => match slot.truth(name) {
-                        Truth::Yes => "+",
-                        Truth::No => "-",
-                        Truth::Unknown => "?",
-                    },
-                    TagClass::Taint => {
-                        if slot.taint(name) {
-                            "+"
-                        } else {
-                            "-"
-                        }
-                    }
-                };
+                let value = atom_symbol(slot, name, info.class);
                 format!("{name}={value}")
             })
             .collect();
@@ -1150,19 +1124,15 @@ impl<'a> Flow<'a> {
                 };
                 if let Some(summary) = summary {
                     self.contract_call(state, summary, args, dest, span, diagnostics, extern_like);
-                } else if let Some(kind) = known_function(name) {
-                    self.known_function_call(state, kind, name, args, dest, span, diagnostics);
                 } else {
-                    self.fallback_call(state, args, dest, span, name);
+                    self.known_or_fallback(state, name, args, dest, span, diagnostics);
                 }
             }
             Callee::External(path) => {
                 if let Some(summary) = self.summaries.external(path) {
                     self.contract_call(state, summary, args, dest, span, diagnostics, true);
-                } else if let Some(kind) = known_function(path) {
-                    self.known_function_call(state, kind, path, args, dest, span, diagnostics);
                 } else {
-                    self.fallback_call(state, args, dest, span, path);
+                    self.known_or_fallback(state, path, args, dest, span, diagnostics);
                 }
             }
             Callee::Method(name) => {
@@ -1219,34 +1189,22 @@ impl<'a> Flow<'a> {
             let argument = self.argument_name(operand, position);
             match verdict {
                 Verdict::True => {}
-                Verdict::False => {
-                    let mut diagnostic = Diagnostic::error(
-                        messages::TAG_REQUIREMENT_FALSE_CODE,
-                        messages::TAG_REQUIREMENT_FALSE,
-                        span,
-                    )
-                    .with_arg("callable", summary.name.clone())
-                    .with_arg("argument", argument)
-                    .with_arg("tag", requirement.text.clone());
-                    if let Some(place) = self.operand_place(operand) {
-                        diagnostic.provenance =
-                            Some(self.provenance(state, place, &requirement.formula));
-                        diagnostic = self.explain(diagnostic, state, place, &requirement.formula);
+                Verdict::False | Verdict::Unknown => {
+                    let (code, message) = if matches!(verdict, Verdict::False) {
+                        (
+                            messages::TAG_REQUIREMENT_FALSE_CODE,
+                            messages::TAG_REQUIREMENT_FALSE,
+                        )
                     } else {
-                        diagnostic =
-                            diagnostic.with_note(messages::TAG_HELP_REPAIR, BTreeMap::new());
-                    }
-                    diagnostics.push(diagnostic);
-                }
-                Verdict::Unknown => {
-                    let mut diagnostic = Diagnostic::error(
-                        messages::TAG_REQUIREMENT_UNKNOWN_CODE,
-                        messages::TAG_REQUIREMENT_UNKNOWN,
-                        span,
-                    )
-                    .with_arg("callable", summary.name.clone())
-                    .with_arg("argument", argument)
-                    .with_arg("tag", requirement.text.clone());
+                        (
+                            messages::TAG_REQUIREMENT_UNKNOWN_CODE,
+                            messages::TAG_REQUIREMENT_UNKNOWN,
+                        )
+                    };
+                    let mut diagnostic = Diagnostic::error(code, message, span)
+                        .with_arg("callable", summary.name.clone())
+                        .with_arg("argument", argument)
+                        .with_arg("tag", requirement.text.clone());
                     if let Some(place) = self.operand_place(operand) {
                         diagnostic.provenance =
                             Some(self.provenance(state, place, &requirement.formula));
@@ -1348,14 +1306,11 @@ impl<'a> Flow<'a> {
         match kind {
             KnownMethod::EnsuresAscending => {
                 if let Some(receiver) = args.first()
-                    && let Some(target) = self.effect_target(state, receiver)
-                    && target.projections.is_empty()
-                    && let Some(slot) = state.locals.get_mut(target.local)
+                    && let Some((target_local, slot)) = self.effect_slot(state, receiver)
                 {
                     let before = slot.clone();
                     slot.apply_mut_default(self.index);
                     slot.apply_ensures(&Formula::atom("ascending"), self.index);
-                    let target_local = target.local;
                     self.note_invalidations(
                         state,
                         target_local,
@@ -1370,13 +1325,10 @@ impl<'a> Flow<'a> {
             KnownMethod::MutateJoinTaints => {
                 let source = self.join_operand_states(state, args);
                 if let Some(receiver) = args.first()
-                    && let Some(target) = self.effect_target(state, receiver)
-                    && target.projections.is_empty()
-                    && let Some(slot) = state.locals.get_mut(target.local)
+                    && let Some((target_local, slot)) = self.effect_slot(state, receiver)
                 {
                     let before = slot.clone();
                     slot.apply_write(&source, self.index);
-                    let target_local = target.local;
                     self.note_invalidations(
                         state,
                         target_local,
@@ -1392,26 +1344,24 @@ impl<'a> Flow<'a> {
                 // §8: length-like queries return clean derived values.
                 self.write_dest(state, dest, TagState::fresh(self.index));
             }
-            KnownMethod::DeepCopy => {
-                let copied = args
-                    .first()
-                    .and_then(|arg| self.operand_state(state, arg))
-                    .map(|source| source.deep_copy(self.index))
-                    .unwrap_or_else(|| TagState::fresh(self.index));
-                self.write_dest(state, dest, copied);
-                if dest.projections.is_empty() {
-                    let source_local = args
-                        .first()
-                        .and_then(|arg| self.operand_place(arg))
-                        .and_then(|place| self.resolved_local(place));
-                    self.record_unknown_causes(
-                        state,
-                        dest.local,
-                        Cause::Invalidated { span },
-                        source_local,
-                    );
-                }
-            }
+            KnownMethod::DeepCopy => self.deep_copy_call(state, args, dest, span),
+        }
+    }
+
+    /// Dispatches a summary-less call to the §8 whitelist or the fallback.
+    fn known_or_fallback(
+        &self,
+        state: &mut StateMap,
+        name: &str,
+        args: &[Operand],
+        dest: &Place,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        if let Some(kind) = known_function(name) {
+            self.known_function_call(state, kind, name, args, dest, span, diagnostics);
+        } else {
+            self.fallback_call(state, args, dest, span, name);
         }
     }
 
@@ -1435,26 +1385,7 @@ impl<'a> Flow<'a> {
             KnownFunction::CleanString => {
                 self.write_dest(state, dest, TagState::fresh(self.index));
             }
-            KnownFunction::StringFrom => {
-                let copied = args
-                    .first()
-                    .and_then(|arg| self.operand_state(state, arg))
-                    .map(|source| source.deep_copy(self.index))
-                    .unwrap_or_else(|| TagState::fresh(self.index));
-                self.write_dest(state, dest, copied);
-                if dest.projections.is_empty() {
-                    let source_local = args
-                        .first()
-                        .and_then(|arg| self.operand_place(arg))
-                        .and_then(|place| self.resolved_local(place));
-                    self.record_unknown_causes(
-                        state,
-                        dest.local,
-                        Cause::Invalidated { span },
-                        source_local,
-                    );
-                }
-            }
+            KnownFunction::StringFrom => self.deep_copy_call(state, args, dest, span),
             KnownFunction::EnumConstruct => {
                 let mut dest_state = TagState::fresh(self.index);
                 dest_state.join_taints(&self.join_operand_states(state, args), self.index);
@@ -1464,15 +1395,9 @@ impl<'a> Flow<'a> {
                 self.write_dest(state, dest, TagState::fresh(self.index));
             }
             KnownFunction::MemTake => {
-                let moved = args
-                    .first()
-                    .and_then(|arg| self.operand_state(state, arg))
-                    .map(|source| source.moved())
-                    .unwrap_or_else(|| TagState::fresh(self.index));
+                let moved = self.moved_first_arg(state, args);
                 if let Some(arg) = args.first()
-                    && let Some(target) = self.effect_target(state, arg)
-                    && target.projections.is_empty()
-                    && let Some(slot) = state.locals.get_mut(target.local)
+                    && let Some((_, slot)) = self.effect_slot(state, arg)
                 {
                     *slot = TagState::fresh(self.index);
                 }
@@ -1486,19 +1411,13 @@ impl<'a> Flow<'a> {
                 }
             }
             KnownFunction::MemReplace => {
-                let moved = args
-                    .first()
-                    .and_then(|arg| self.operand_state(state, arg))
-                    .map(|source| source.moved())
-                    .unwrap_or_else(|| TagState::fresh(self.index));
+                let moved = self.moved_first_arg(state, args);
                 let replacement = args
                     .get(1)
                     .and_then(|arg| self.operand_state(state, arg))
                     .unwrap_or_else(|| TagState::fresh(self.index));
                 if let Some(arg) = args.first()
-                    && let Some(target) = self.effect_target(state, arg)
-                    && target.projections.is_empty()
-                    && let Some(slot) = state.locals.get_mut(target.local)
+                    && let Some((_, slot)) = self.effect_slot(state, arg)
                 {
                     *slot = replacement;
                 }
@@ -1627,6 +1546,53 @@ impl<'a> Flow<'a> {
         None
     }
 
+    /// Resolves the mutable slot of the place an argument's effect reaches.
+    fn effect_slot<'s>(
+        &self,
+        state: &'s mut StateMap,
+        arg: &Operand,
+    ) -> Option<(Local, &'s mut TagState)> {
+        let target = self.effect_target(state, arg)?;
+        if !target.projections.is_empty() {
+            return None;
+        }
+        state
+            .locals
+            .get_mut(target.local)
+            .map(|slot| (target.local, slot))
+    }
+
+    /// Shared effect of copy-like callables (§8): the destination receives a
+    /// deep copy of the first argument's state and its `?` origins.
+    fn deep_copy_call(&self, state: &mut StateMap, args: &[Operand], dest: &Place, span: Span) {
+        let copied = args
+            .first()
+            .and_then(|arg| self.operand_state(state, arg))
+            .map(|source| source.deep_copy(self.index))
+            .unwrap_or_else(|| TagState::fresh(self.index));
+        self.write_dest(state, dest, copied);
+        if dest.projections.is_empty() {
+            let source_local = args
+                .first()
+                .and_then(|arg| self.operand_place(arg))
+                .and_then(|place| self.resolved_local(place));
+            self.record_unknown_causes(
+                state,
+                dest.local,
+                Cause::Invalidated { span },
+                source_local,
+            );
+        }
+    }
+
+    /// State a moved first argument leaves behind, fresh when it has none.
+    fn moved_first_arg(&self, state: &StateMap, args: &[Operand]) -> TagState {
+        args.first()
+            .and_then(|arg| self.operand_state(state, arg))
+            .map(|source| source.moved())
+            .unwrap_or_else(|| TagState::fresh(self.index))
+    }
+
     // ----- return obligations ----------------------------------------------
 
     fn check_return_obligations(
@@ -1670,34 +1636,17 @@ impl<'a> Flow<'a> {
                 projections: Vec::new(),
             };
             match item.modifier {
-                ClauseModifier::Ensures => {
+                ClauseModifier::Ensures | ClauseModifier::Preserves => {
+                    let message = if matches!(item.modifier, ClauseModifier::Ensures) {
+                        messages::TAG_ENSURES_UNPROVEN
+                    } else {
+                        messages::TAG_PRESERVES_UNPROVEN
+                    };
                     if target.verdict(&item.tag.formula, self.index) != Verdict::True {
-                        let mut diagnostic = Diagnostic::error(
-                            messages::TAG_CONTRACT_CODE,
-                            messages::TAG_ENSURES_UNPROVEN,
-                            span,
-                        )
-                        .with_arg("parameter", parameter)
-                        .with_arg("tag", item.tag.text.clone());
-                        diagnostic.provenance =
-                            Some(self.provenance(state, &place, &item.tag.formula));
-                        diagnostics.push(self.explain(
-                            diagnostic,
-                            state,
-                            &place,
-                            &item.tag.formula,
-                        ));
-                    }
-                }
-                ClauseModifier::Preserves => {
-                    if target.verdict(&item.tag.formula, self.index) != Verdict::True {
-                        let mut diagnostic = Diagnostic::error(
-                            messages::TAG_CONTRACT_CODE,
-                            messages::TAG_PRESERVES_UNPROVEN,
-                            span,
-                        )
-                        .with_arg("parameter", parameter)
-                        .with_arg("tag", item.tag.text.clone());
+                        let mut diagnostic =
+                            Diagnostic::error(messages::TAG_CONTRACT_CODE, message, span)
+                                .with_arg("parameter", parameter)
+                                .with_arg("tag", item.tag.text.clone());
                         diagnostic.provenance =
                             Some(self.provenance(state, &place, &item.tag.formula));
                         diagnostics.push(self.explain(
@@ -1767,6 +1716,24 @@ impl<'a> Flow<'a> {
                 self.place_name(place)
             }
             Operand::Constant(_) | Operand::FnRef(_) => format!("arg{position}"),
+        }
+    }
+}
+
+/// Renders one atom's state symbol for provenance and explanations.
+fn atom_symbol(slot: &TagState, name: &str, class: TagClass) -> &'static str {
+    match class {
+        TagClass::Guarantee => match slot.truth(name) {
+            Truth::Yes => "+",
+            Truth::No => "-",
+            Truth::Unknown => "?",
+        },
+        TagClass::Taint => {
+            if slot.taint(name) {
+                "+"
+            } else {
+                "-"
+            }
         }
     }
 }

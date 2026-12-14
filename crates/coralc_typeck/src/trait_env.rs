@@ -8,13 +8,13 @@ use std::collections::BTreeSet;
 
 use coralc_ast::generics::{Bound, GenericParamKind};
 use coralc_ast::items::ParamKind;
-use coralc_ast::path::{PathIdentKind, TypePath, TypePathKind};
+use coralc_ast::path::{TypePath, TypePathKind};
 use coralc_diag::{Diagnostic, messages};
 use coralc_hir::hir::{HirCrate, HirItem, HirItemKind, HirModuleBody, HirTraitItemKind};
 use coralc_span::Span;
 use coralc_trait::{ImplDef, MethodInfo, ObjectSafetyIssue, TraitDef, TraitEnv, TypeShape};
 
-use crate::env::{ItemTable, Lookup};
+use crate::env::{ItemTable, Lookup, path_ident_name};
 use crate::ty::{FloatTy, GenericArgTy, IntTy, Ty, UintTy};
 
 /// Crate-local traits and impls.
@@ -136,7 +136,7 @@ impl TraitRegistry {
         }
         let names: Vec<String> = segments
             .iter()
-            .map(|segment| segment_name(&segment.kind.ident.kind))
+            .map(|segment| path_ident_name(&segment.kind.ident.kind))
             .collect();
         if matches!(names.first().map(String::as_str), Some("Self")) {
             return None;
@@ -294,16 +294,6 @@ fn type_args(args: &[GenericArgTy]) -> Vec<TypeShape> {
             _ => None,
         })
         .collect()
-}
-
-fn segment_name(ident: &PathIdentKind) -> String {
-    match ident {
-        PathIdentKind::Ident(name) => name.clone(),
-        PathIdentKind::SelfValue => "self".to_owned(),
-        PathIdentKind::SelfType => "Self".to_owned(),
-        PathIdentKind::Crate => "crate".to_owned(),
-        PathIdentKind::Super => "super".to_owned(),
-    }
 }
 
 fn int_name(int: IntTy) -> &'static str {

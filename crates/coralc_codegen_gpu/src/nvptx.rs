@@ -19,12 +19,14 @@ use coralc_codegen::literals::{
 };
 use coralc_codegen::symbols::mangle;
 use coralc_codegen::{
-    BodyLocals, CodegenError, parameter_types, unsupported_mir as unsupported, unsupported_type,
+    BodyLocals, CodegenError, StatementAction, binary_operand_ty, block_ref, classify_statement,
+    no_register_storage, parameter_types, resolve_instance, unsupported_mir as unsupported,
+    unsupported_type, untyped_constant,
 };
 use coralc_device::Family;
 use coralc_mir::{
     BlockId, Body, Callee, DropKind, Local, Operand, Place, Projection, Rvalue, Statement,
-    StatementKind, Terminator, TerminatorKind,
+    Terminator, TerminatorKind,
 };
 use coralc_mono::{Instance, MonoOutput};
 use coralc_typeck::{CheckOutput, FloatTy, GenericArgTy, IntTy, Ty, UintTy};
@@ -32,7 +34,7 @@ use llvm_sys::prelude::{LLVMBasicBlockRef, LLVMTypeRef, LLVMValueRef};
 use llvm_sys::{LLVMIntPredicate, LLVMRealPredicate};
 
 use crate::llvm::{Emitter, Opcode, backend_error};
-use crate::{DeviceFormat, DeviceImage, PtxOptions, select};
+use crate::{DeviceFormat, DeviceImage, PtxOptions, parse_axis, select};
 
 /// Compiles the device instances into one PTX image.
 ///
@@ -412,13 +414,9 @@ fn lower_instance(
 
 impl Lower<'_> {
     fn statement(&mut self, statement: &Statement) -> Result<(), CodegenError> {
-        match &statement.kind {
-            StatementKind::StorageLive(_)
-            | StatementKind::StorageDead(_)
-            | StatementKind::Nop
-            | StatementKind::TagCheck { .. }
-            | StatementKind::Trust { .. } => Ok(()),
-            StatementKind::SetDropFlag(flag, _) => {
+        match classify_statement(statement) {
+            StatementAction::Inert => Ok(()),
+            StatementAction::DropFlag { flag } => {
                 if self.needs_drop_glue() {
                     return Err(unsupported(self.name, format!("drop flag {flag}")));
                 }
@@ -426,10 +424,10 @@ impl Lower<'_> {
                 // enable a destructor and its update has no machine meaning.
                 Ok(())
             }
-            StatementKind::Await(state) => {
+            StatementAction::Suspension { state } => {
                 Err(unsupported(self.name, format!("suspension point {state}")))
             }
-            StatementKind::Assign(place, rvalue) => self.assign(place, rvalue),
+            StatementAction::Assign { place, rvalue } => self.assign(place, rvalue),
         }
     }
 
@@ -623,20 +621,10 @@ impl Lower<'_> {
 
     /// Finds the device instance a `Callee::Function` refers to.
     fn resolve(&self, callee: &Callee) -> Result<Option<&Instance>, CodegenError> {
-        let Callee::Function {
-            module,
-            name,
-            type_args,
-            ..
-        } = callee
-        else {
+        if !matches!(callee, Callee::Function { .. }) {
             return Err(unsupported(self.name, "callee is not a function item"));
-        };
-        Ok(self.instances.iter().copied().find(|instance| {
-            &instance.body.module == module
-                && &instance.body.name == name
-                && (type_args.is_empty() || instance.key.types == *type_args)
-        }))
+        }
+        Ok(resolve_instance(self.instances, callee).copied())
     }
 
     /// Lowers an intrinsic encoded by MIR: execution-model builtins as
@@ -693,13 +681,7 @@ impl Lower<'_> {
                 self.intrinsic_call(intrinsic, void)?;
             }
             "global_id" | "local_id" | "block_id" | "block_dim" | "grid_dim" => {
-                let axis = parts
-                    .next()
-                    .and_then(|axis| axis.parse::<usize>().ok())
-                    .filter(|axis| *axis < 3)
-                    .ok_or_else(|| {
-                        unsupported(self.name, format!("intrinsic `{name}` has no valid axis"))
-                    })?;
+                let axis = parse_axis(&mut parts, name, self.name)?;
                 let suffix = ["x", "y", "z"][axis];
                 let value = match builtin {
                     "local_id" => self.read_sreg(&format!("tid.{suffix}"))?,
@@ -835,10 +817,7 @@ impl Lower<'_> {
     }
 
     fn block(&self, index: BlockId) -> Result<LLVMBasicBlockRef, CodegenError> {
-        self.blocks
-            .get(index)
-            .copied()
-            .ok_or_else(|| unsupported(self.name, format!("missing block {index}")))
+        block_ref(self.blocks, index, self.name)
     }
 
     fn rvalue(
@@ -850,11 +829,13 @@ impl Lower<'_> {
             Rvalue::Use(operand) => self.operand(operand, hint).map(Some),
             Rvalue::Copy(place) | Rvalue::Move(place) => self.place(place).map(Some),
             Rvalue::BinaryOp(op, lhs, rhs) => {
-                let ty = self
-                    .operand_type(lhs)
-                    .or_else(|| self.operand_type(rhs))
-                    .or_else(|| hint.cloned())
-                    .ok_or_else(|| unsupported(self.name, format!("untyped binary {op:?}")))?;
+                let ty = binary_operand_ty(
+                    self.operand_type(lhs),
+                    self.operand_type(rhs),
+                    hint,
+                    self.name,
+                    op,
+                )?;
                 let left = self.operand(lhs, Some(&ty))?;
                 let right = self.operand(rhs, Some(&ty))?;
                 self.binary(*op, left, right, &ty).map(Some)
@@ -936,11 +917,7 @@ impl Lower<'_> {
             Operand::Copy(place) | Operand::Move(place) => self.place(place),
             Operand::Constant(text) => {
                 let Some(ty) = hint else {
-                    return Err(CodegenError::InvalidConstant {
-                        instance: self.name.to_owned(),
-                        text: text.clone(),
-                        ty: "unknown".to_owned(),
-                    });
+                    return Err(untyped_constant(self.name, text));
                 };
                 constant(self.emitter, text, ty, self.name)
             }
@@ -979,10 +956,7 @@ impl Lower<'_> {
         }
         self.reject_projections(place, "operand")?;
         let Some((ty, slot)) = self.locals.slot(place.local) else {
-            return Err(unsupported(
-                self.name,
-                format!("local {} has no register storage", place.local),
-            ));
+            return Err(no_register_storage(self.name, place.local));
         };
         Ok(self.emitter.load(ty, slot))
     }

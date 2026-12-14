@@ -149,26 +149,21 @@ impl Expander<'_> {
         }
     }
 
-    fn register(&mut self, definition: &MacroDef, module: &[String]) {
-        let name = &definition.name.kind.name;
-        if BUILTIN_MACROS.contains(&name.as_str()) {
+    /// Rejects a definition shadowing a built-in macro; returns true when rejected.
+    fn reject_builtin_shadow(&mut self, definition: &MacroDef) -> bool {
+        if BUILTIN_MACROS.contains(&definition.name.kind.name.as_str()) {
             self.diagnostics.push(Diagnostic::error(
                 coralc_diag::messages::PARSE_CODE,
                 coralc_diag::messages::MACRO_BUILTIN_SHADOW,
                 definition.name.span,
             ));
-            return;
+            return true;
         }
-        if definition.arms.is_empty() {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    coralc_diag::messages::PARSE_CODE,
-                    coralc_diag::messages::MACRO_INVALID_MATCHER,
-                    definition.name.span,
-                )
-                .with_arg("detail", "macro has no rules"),
-            );
-        }
+        false
+    }
+
+    /// Diagnoses every arm whose matcher fails structural validation.
+    fn validate_arms(&mut self, definition: &MacroDef) {
         for arm in &definition.arms {
             if let Err(detail) = validate_matcher(&arm.kind.matcher) {
                 self.diagnostics.push(
@@ -181,6 +176,24 @@ impl Expander<'_> {
                 );
             }
         }
+    }
+
+    fn register(&mut self, definition: &MacroDef, module: &[String]) {
+        let name = &definition.name.kind.name;
+        if self.reject_builtin_shadow(definition) {
+            return;
+        }
+        if definition.arms.is_empty() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    coralc_diag::messages::PARSE_CODE,
+                    coralc_diag::messages::MACRO_INVALID_MATCHER,
+                    definition.name.span,
+                )
+                .with_arg("detail", "macro has no rules"),
+            );
+        }
+        self.validate_arms(definition);
         let scope = self.env.modules.entry(module.to_vec()).or_default();
         if scope.contains_key(name) {
             self.diagnostics.push(Diagnostic::error(
@@ -199,12 +212,7 @@ impl Expander<'_> {
         scope: &mut HashMap<String, MacroDef>,
     ) {
         let name = &definition.name.kind.name;
-        if BUILTIN_MACROS.contains(&name.as_str()) {
-            self.diagnostics.push(Diagnostic::error(
-                coralc_diag::messages::PARSE_CODE,
-                coralc_diag::messages::MACRO_BUILTIN_SHADOW,
-                definition.name.span,
-            ));
+        if self.reject_builtin_shadow(definition) {
             return;
         }
         if scope.contains_key(name) {
@@ -215,18 +223,7 @@ impl Expander<'_> {
             ));
             return;
         }
-        for arm in &definition.arms {
-            if let Err(detail) = validate_matcher(&arm.kind.matcher) {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        coralc_diag::messages::PARSE_CODE,
-                        coralc_diag::messages::MACRO_INVALID_MATCHER,
-                        arm.kind.matcher.span(),
-                    )
-                    .with_arg("detail", detail),
-                );
-            }
-        }
+        self.validate_arms(definition);
         scope.insert(name.clone(), definition.clone());
     }
 

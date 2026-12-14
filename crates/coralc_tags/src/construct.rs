@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use coralc_ast::expressions::MacroName;
 use coralc_ast::path::{ExprPath, ExprPathKind, PathIdentKind};
 use coralc_hir::hir::{
-    HirBlock, HirClosureBody, HirCrate, HirElseBranchKind, HirExpr, HirExprKind, HirImplItemKind,
-    HirItem, HirItemKind, HirMatchArmKind, HirModuleBody, HirStmtKind, HirStructExprFieldValue,
-    HirTraitItemKind,
+    HirBlock, HirClosureBody, HirCrate, HirElseBranch, HirElseBranchKind, HirExpr, HirExprKind,
+    HirImplItemKind, HirItem, HirItemKind, HirMatchArmKind, HirModuleBody, HirStmtKind,
+    HirStructExprFieldValue, HirTraitItemKind,
 };
 use coralc_lexer::token::{LiteralKind, Punct, TokenKind, TokenTree};
 use coralc_span::{Sources, Span};
@@ -188,11 +188,7 @@ impl Walker<'_> {
             } => {
                 self.expr(condition);
                 self.block(then_branch);
-                match else_branch.as_ref().map(|branch| &branch.kind) {
-                    Some(HirElseBranchKind::If(inner)) => self.expr(inner),
-                    Some(HirElseBranchKind::Block(block)) => self.block(block),
-                    None => {}
-                }
+                self.walk_else(else_branch);
             }
             HirExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
@@ -300,6 +296,33 @@ impl Walker<'_> {
             }
             _ => {}
         }
+    }
+}
+
+/// Shared HIR child walk for the crate's expression visitors.
+pub(crate) trait HirWalk {
+    /// Walks one expression.
+    fn walk_expr(&mut self, expr: &HirExpr);
+    /// Walks one block.
+    fn walk_block(&mut self, block: &HirBlock);
+
+    /// Walks an `if`'s `else` branch when present.
+    fn walk_else(&mut self, else_branch: &Option<HirElseBranch>) {
+        match else_branch.as_ref().map(|branch| &branch.kind) {
+            Some(HirElseBranchKind::If(inner)) => self.walk_expr(inner),
+            Some(HirElseBranchKind::Block(block)) => self.walk_block(block),
+            None => {}
+        }
+    }
+}
+
+impl HirWalk for Walker<'_> {
+    fn walk_expr(&mut self, expr: &HirExpr) {
+        self.expr(expr);
+    }
+
+    fn walk_block(&mut self, block: &HirBlock) {
+        self.block(block);
     }
 }
 

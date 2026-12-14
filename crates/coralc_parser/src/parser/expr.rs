@@ -724,14 +724,7 @@ impl Parser<'_> {
             );
         }
         let mut items = vec![first];
-        let mut trailing_comma = true;
-        while !self.at_punct(Punct::RParen) && !self.at_eof() {
-            items.push(self.parse_expr());
-            trailing_comma = self.eat_punct(Punct::Comma);
-            if !trailing_comma {
-                break;
-            }
-        }
+        let trailing_comma = self.parse_expr_list_rest(&mut items, Punct::RParen);
         let close = self.current().span;
         self.expect_punct(Punct::RParen, "`)`");
         self.node(
@@ -741,6 +734,19 @@ impl Parser<'_> {
                 trailing_comma,
             },
         )
+    }
+
+    /// Parses the rest of a comma-separated expression list; returns the trailing-comma flag.
+    fn parse_expr_list_rest(&mut self, items: &mut Vec<Expr>, close: Punct) -> bool {
+        let mut trailing_comma = true;
+        while !self.at_punct(close) && !self.at_eof() {
+            items.push(self.parse_expr());
+            trailing_comma = self.eat_punct(Punct::Comma);
+            if !trailing_comma {
+                break;
+            }
+        }
+        trailing_comma
     }
 
     fn parse_array(&mut self, start: Span) -> Expr {
@@ -771,14 +777,7 @@ impl Parser<'_> {
         let mut items = vec![first];
         let mut trailing_comma = false;
         if self.eat_punct(Punct::Comma) {
-            trailing_comma = true;
-            while !self.at_punct(Punct::RBracket) && !self.at_eof() {
-                items.push(self.parse_expr());
-                trailing_comma = self.eat_punct(Punct::Comma);
-                if !trailing_comma {
-                    break;
-                }
-            }
+            trailing_comma = self.parse_expr_list_rest(&mut items, Punct::RBracket);
         }
         let close = self.current().span;
         self.expect_punct(Punct::RBracket, "`]`");
@@ -868,11 +867,8 @@ impl Parser<'_> {
                     comma,
                 },
             ));
-            if (self.position, self.pending.is_some()) == before {
-                if self.at_punct(Punct::RBrace) || self.at_eof() {
-                    break;
-                }
-                self.bump();
+            if self.recover_stall(before) {
+                break;
             }
         }
         let close = self.current().span;

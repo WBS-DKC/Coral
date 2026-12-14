@@ -132,6 +132,30 @@ struct Slot {
     text: bool,
 }
 
+fn layout_error() -> ImageError {
+    ImageError::Layout("relocation write exceeds the mapping".to_owned())
+}
+
+/// GOT slot of the symbol `index`, synthesized on first use: the slot offset
+/// is recorded and the resolved address `target` written into the mapping.
+fn got_slot(
+    got: &mut BTreeMap<usize, usize>,
+    mapping: &mut ExeMapping,
+    got_base: usize,
+    index: usize,
+    target: usize,
+) -> Result<usize, ImageError> {
+    if let Some(slot_offset) = got.get(&index) {
+        return Ok(*slot_offset);
+    }
+    let slot_offset = got_base + 8 * got.len();
+    got.insert(index, slot_offset);
+    if !mapping.write(slot_offset, &(target as u64).to_le_bytes()) {
+        return Err(layout_error());
+    }
+    Ok(slot_offset)
+}
+
 /// Loads `bytes` into executable memory and resolves `entry_symbol`.
 ///
 /// `resolve` provides the addresses of symbols the image imports (`coral_write`
@@ -256,9 +280,6 @@ fn load_object_with_entry(
 
     let mut mapping = ExeMapping::new(total)?;
     let base = mapping.as_ptr() as usize;
-    fn layout_error() -> ImageError {
-        ImageError::Layout("relocation write exceeds the mapping".to_owned())
-    }
 
     let mut offsets = BTreeMap::new();
     for slot in &slots {
@@ -393,17 +414,8 @@ fn load_object_with_entry(
                                 symbol: symbol_name,
                             });
                         };
-                        let slot_offset = match got.get(&index.0) {
-                            Some(slot_offset) => *slot_offset,
-                            None => {
-                                let slot_offset = got_base + 8 * got.len();
-                                got.insert(index.0, slot_offset);
-                                if !mapping.write(slot_offset, &(target as u64).to_le_bytes()) {
-                                    return Err(layout_error());
-                                }
-                                slot_offset
-                            }
-                        };
+                        let slot_offset =
+                            got_slot(&mut got, &mut mapping, got_base, index.0, target)?;
                         base + slot_offset
                     }
                     _ => target,
@@ -450,17 +462,7 @@ fn load_object_with_entry(
                             symbol: symbol_name,
                         });
                     };
-                    let slot_offset = match got.get(&index.0) {
-                        Some(slot_offset) => *slot_offset,
-                        None => {
-                            let slot_offset = got_base + 8 * got.len();
-                            got.insert(index.0, slot_offset);
-                            if !mapping.write(slot_offset, &(target as u64).to_le_bytes()) {
-                                return Err(layout_error());
-                            }
-                            slot_offset
-                        }
-                    };
+                    let slot_offset = got_slot(&mut got, &mut mapping, got_base, index.0, target)?;
                     relative(slot_offset.saturating_add(base))
                 }
                 kind => {
@@ -616,6 +618,53 @@ mod tests {
         symbol: &'static str,
     }
 
+    /// Adds `symbols` to the writer's `section` and records their ids.
+    fn add_fixture_symbols(
+        object: &mut object::write::Object<'_>,
+        section: object::write::SymbolSection,
+        kind: object::SymbolKind,
+        symbols: &[(&'static str, u64)],
+        ids: &mut BTreeMap<&'static str, object::write::SymbolId>,
+    ) {
+        use object::write::Symbol;
+        use object::{SymbolFlags, SymbolScope};
+        for (name, value) in symbols {
+            let id = object.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(),
+                value: *value,
+                size: 0,
+                kind,
+                scope: SymbolScope::Dynamic,
+                weak: false,
+                section,
+                flags: SymbolFlags::None,
+            });
+            ids.insert(*name, id);
+        }
+    }
+
+    /// Id of the symbol `name`, added as an undefined external on first use.
+    fn fixture_symbol_id(
+        object: &mut object::write::Object<'_>,
+        ids: &mut BTreeMap<&'static str, object::write::SymbolId>,
+        name: &'static str,
+    ) -> object::write::SymbolId {
+        use object::write::{Symbol, SymbolSection};
+        use object::{SymbolFlags, SymbolKind, SymbolScope};
+        *ids.entry(name).or_insert_with(|| {
+            object.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(),
+                value: 0,
+                size: 0,
+                kind: SymbolKind::Text,
+                scope: SymbolScope::Dynamic,
+                weak: false,
+                section: SymbolSection::Undefined,
+                flags: SymbolFlags::None,
+            })
+        })
+    }
+
     /// Builds a two-section object: `text` (with the named text symbols) and
     /// `rodata` (with the named byte-offset data symbols).
     fn fixture(
@@ -626,10 +675,8 @@ mod tests {
         data_symbols: &[(&'static str, u64)],
         relocs: &[Reloc],
     ) -> Vec<u8> {
-        use object::write::{Object, Relocation as WriteReloc, Symbol, SymbolSection};
-        use object::{
-            Architecture, Endianness, RelocationEncoding, SymbolFlags, SymbolKind, SymbolScope,
-        };
+        use object::write::{Object, Relocation as WriteReloc, SymbolSection};
+        use object::{Architecture, Endianness, RelocationEncoding, SymbolKind};
 
         let mut object = Object::new(format, Architecture::X86_64, Endianness::Little);
         let text_id = object.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
@@ -638,45 +685,22 @@ mod tests {
             object.add_section(Vec::new(), b".rodata".to_vec(), SectionKind::ReadOnlyData);
         object.append_section_data(data_id, rodata, 1);
         let mut symbol_ids = BTreeMap::new();
-        for (name, value) in text_symbols {
-            let id = object.add_symbol(Symbol {
-                name: name.as_bytes().to_vec(),
-                value: *value,
-                size: 0,
-                kind: SymbolKind::Text,
-                scope: SymbolScope::Dynamic,
-                weak: false,
-                section: SymbolSection::Section(text_id),
-                flags: SymbolFlags::None,
-            });
-            symbol_ids.insert(*name, id);
-        }
-        for (name, value) in data_symbols {
-            let id = object.add_symbol(Symbol {
-                name: name.as_bytes().to_vec(),
-                value: *value,
-                size: 0,
-                kind: SymbolKind::Data,
-                scope: SymbolScope::Dynamic,
-                weak: false,
-                section: SymbolSection::Section(data_id),
-                flags: SymbolFlags::None,
-            });
-            symbol_ids.insert(*name, id);
-        }
+        add_fixture_symbols(
+            &mut object,
+            SymbolSection::Section(text_id),
+            SymbolKind::Text,
+            text_symbols,
+            &mut symbol_ids,
+        );
+        add_fixture_symbols(
+            &mut object,
+            SymbolSection::Section(data_id),
+            SymbolKind::Data,
+            data_symbols,
+            &mut symbol_ids,
+        );
         for reloc in relocs {
-            let symbol = *symbol_ids.entry(reloc.symbol).or_insert_with(|| {
-                object.add_symbol(Symbol {
-                    name: reloc.symbol.as_bytes().to_vec(),
-                    value: 0,
-                    size: 0,
-                    kind: SymbolKind::Text,
-                    scope: SymbolScope::Dynamic,
-                    weak: false,
-                    section: SymbolSection::Undefined,
-                    flags: SymbolFlags::None,
-                })
-            });
+            let symbol = fixture_symbol_id(&mut object, &mut symbol_ids, reloc.symbol);
             object
                 .add_relocation(
                     text_id,
@@ -898,10 +922,8 @@ mod tests {
         data_symbols: &[(&'static str, u64)],
         relocs: &[ArmReloc],
     ) -> Vec<u8> {
-        use object::write::{Object, Relocation as WriteReloc, Symbol, SymbolSection};
-        use object::{
-            Architecture, Endianness, RelocationFlags, SymbolFlags, SymbolKind, SymbolScope,
-        };
+        use object::write::{Object, Relocation as WriteReloc, SymbolSection};
+        use object::{Architecture, Endianness, RelocationFlags, SymbolKind};
 
         let mut object = Object::new(
             BinaryFormat::MachO,
@@ -913,45 +935,22 @@ mod tests {
         let data_id = object.add_section(b"__DATA".to_vec(), b"__data".to_vec(), SectionKind::Data);
         object.append_section_data(data_id, data, 8);
         let mut symbol_ids = BTreeMap::new();
-        for (name, value) in text_symbols {
-            let id = object.add_symbol(Symbol {
-                name: name.as_bytes().to_vec(),
-                value: *value,
-                size: 0,
-                kind: SymbolKind::Text,
-                scope: SymbolScope::Dynamic,
-                weak: false,
-                section: SymbolSection::Section(text_id),
-                flags: SymbolFlags::None,
-            });
-            symbol_ids.insert(*name, id);
-        }
-        for (name, value) in data_symbols {
-            let id = object.add_symbol(Symbol {
-                name: name.as_bytes().to_vec(),
-                value: *value,
-                size: 0,
-                kind: SymbolKind::Data,
-                scope: SymbolScope::Dynamic,
-                weak: false,
-                section: SymbolSection::Section(data_id),
-                flags: SymbolFlags::None,
-            });
-            symbol_ids.insert(*name, id);
-        }
+        add_fixture_symbols(
+            &mut object,
+            SymbolSection::Section(text_id),
+            SymbolKind::Text,
+            text_symbols,
+            &mut symbol_ids,
+        );
+        add_fixture_symbols(
+            &mut object,
+            SymbolSection::Section(data_id),
+            SymbolKind::Data,
+            data_symbols,
+            &mut symbol_ids,
+        );
         for reloc in relocs {
-            let symbol = *symbol_ids.entry(reloc.symbol).or_insert_with(|| {
-                object.add_symbol(Symbol {
-                    name: reloc.symbol.as_bytes().to_vec(),
-                    value: 0,
-                    size: 0,
-                    kind: SymbolKind::Text,
-                    scope: SymbolScope::Dynamic,
-                    weak: false,
-                    section: SymbolSection::Undefined,
-                    flags: SymbolFlags::None,
-                })
-            });
+            let symbol = fixture_symbol_id(&mut object, &mut symbol_ids, reloc.symbol);
             object
                 .add_relocation(
                     text_id,
@@ -1103,43 +1102,35 @@ mod tests {
 
     #[test]
     fn aarch64_rejects_unknown_encodings_and_out_of_range_values() {
+        // Each case relocates a two-instruction `coral_main` whose first word
+        // and relocation type form the combination under test.
+        let fixture_with = |word: u32, r_type: u8| {
+            let mut text = Vec::new();
+            text.extend_from_slice(&word.to_le_bytes());
+            text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
+            aarch64_fixture(
+                &text,
+                &[("coral_main", 0), ("helper", 4)],
+                &[],
+                &[],
+                &[ArmReloc {
+                    offset: 0,
+                    r_type,
+                    addend: 0,
+                    symbol: "helper",
+                }],
+            )
+        };
+
         // PAGEOFF12 against a BL instruction: not an ADD or load/store.
-        let mut text = Vec::new();
-        text.extend_from_slice(&0x9400_0000u32.to_le_bytes());
-        text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
-        let bytes = aarch64_fixture(
-            &text,
-            &[("coral_main", 0), ("helper", 4)],
-            &[],
-            &[],
-            &[ArmReloc {
-                offset: 0,
-                r_type: object::macho::ARM64_RELOC_PAGEOFF12,
-                addend: 0,
-                symbol: "helper",
-            }],
-        );
+        let bytes = fixture_with(0x9400_0000, object::macho::ARM64_RELOC_PAGEOFF12);
         let error = load_object(&bytes, "coral_main", |_| None).expect_err("bad encoding");
         assert!(matches!(error, ImageError::UnsupportedRelocation { .. }));
 
         // BRANCH26 whose instruction already spells the largest positive
         // imm26 addend: helper + 0x01FF_FFFF << 2 folds past the ±128 MiB
         // range.
-        let mut text = Vec::new();
-        text.extend_from_slice(&0x95FF_FFFFu32.to_le_bytes());
-        text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
-        let bytes = aarch64_fixture(
-            &text,
-            &[("coral_main", 0), ("helper", 4)],
-            &[],
-            &[],
-            &[ArmReloc {
-                offset: 0,
-                r_type: object::macho::ARM64_RELOC_BRANCH26,
-                addend: 0,
-                symbol: "helper",
-            }],
-        );
+        let bytes = fixture_with(0x95FF_FFFF, object::macho::ARM64_RELOC_BRANCH26);
         let error = load_object(&bytes, "coral_main", |_| None).expect_err("range");
         assert!(matches!(error, ImageError::Overflow(_)));
     }

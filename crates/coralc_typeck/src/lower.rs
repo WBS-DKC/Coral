@@ -11,7 +11,7 @@ use coralc_ast::types::{BaseType, Type};
 use coralc_diag::{Diagnostic, messages};
 use coralc_span::Span;
 
-use crate::env::{ItemTable, Lookup};
+use crate::env::{ItemTable, Lookup, path_ident_name};
 use crate::infer::Inference;
 use crate::trait_env::TraitRegistry;
 use crate::ty::{ConstArgTy, FloatTy, GenericArgTy, GenericParams, IntTy, Region, Ty, UintTy};
@@ -208,13 +208,7 @@ impl<'a> Lowerer<'a> {
         };
         let names: Vec<String> = segments
             .iter()
-            .map(|segment| match &segment.kind.ident.kind {
-                PathIdentKind::Ident(name) => name.clone(),
-                PathIdentKind::SelfValue => "self".to_owned(),
-                PathIdentKind::SelfType => "Self".to_owned(),
-                PathIdentKind::Crate => "crate".to_owned(),
-                PathIdentKind::Super => "super".to_owned(),
-            })
+            .map(|segment| path_ident_name(&segment.kind.ident.kind))
             .collect();
         if let [name] = names.as_slice()
             && let Some(index) = self.generics.const_index(name)
@@ -592,11 +586,5 @@ impl<'a> Lowerer<'a> {
 }
 
 fn segment_name(ident: &PathIdent) -> String {
-    match &ident.kind {
-        PathIdentKind::Ident(name) => name.clone(),
-        PathIdentKind::SelfValue => "self".to_owned(),
-        PathIdentKind::SelfType => "Self".to_owned(),
-        PathIdentKind::Crate => "crate".to_owned(),
-        PathIdentKind::Super => "super".to_owned(),
-    }
+    path_ident_name(&ident.kind)
 }

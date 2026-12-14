@@ -3,7 +3,7 @@
 use coralc_diag::{Diagnostic, messages};
 use coralc_span::{SourceFile, Span};
 
-use crate::emit::PendingDiagnostic;
+use crate::emit::ErrorEmitter;
 use crate::token::{
     Delimiter, FragmentKind, Keyword, MacroFragment, MacroRepetition, Punct, RepeatOp, Token,
     TokenKind, TokenTree,
@@ -43,6 +43,12 @@ struct TreeBuilder<'a> {
     diagnostics: Vec<Diagnostic>,
 }
 
+impl ErrorEmitter for TreeBuilder<'_> {
+    fn diagnostics_mut(&mut self) -> &mut Vec<Diagnostic> {
+        &mut self.diagnostics
+    }
+}
+
 impl<'a> TreeBuilder<'a> {
     fn run(mut self) -> TreeOutput {
         while let Some(token) = self.peek() {
@@ -79,13 +85,6 @@ impl<'a> TreeBuilder<'a> {
 
     fn peek(&self) -> Option<Token> {
         self.tokens.get(self.position).copied()
-    }
-
-    fn error(&mut self, message_id: &'static str, span: Span) -> PendingDiagnostic<'_> {
-        PendingDiagnostic::new(
-            &mut self.diagnostics,
-            Diagnostic::error(messages::LEX_CODE, message_id, span),
-        )
     }
 
     fn text(&self, token: Token) -> &'a str {

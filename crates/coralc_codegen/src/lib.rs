@@ -18,6 +18,7 @@ mod backend;
 pub mod body;
 mod error;
 pub mod literals;
+pub mod lower_helpers;
 pub mod symbols;
 mod target;
 
@@ -25,4 +26,9 @@ pub use backend::{Backend, Linkage, ObjectFormat, ObjectImage, Symbol, SymbolKin
 pub use body::{BodyLocals, parameter_types};
 pub use coralc_mono::{CodegenUnit, Instance, MonoOutput};
 pub use error::{CodegenError, unsupported_mir, unsupported_type};
+pub use lower_helpers::{
+    BlockSink, StatementAction, binary_operand_ty, block_ref, classify_statement,
+    lower_body_blocks, no_register_storage, opaque_argument_constant, reject_projections,
+    resolve_instance, untyped_constant,
+};
 pub use target::{Endianness, Target};

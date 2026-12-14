@@ -51,7 +51,7 @@ pub fn mangle(symbol: &str) -> String {
 
 /// Import symbol of an opaque callee: the written name of external, method and
 /// intrinsic callees, or the `module::name` path of a program function that has
-/// no mono instance (such as a bodyless declaration).
+/// no mono instance (such as a bodiless declaration).
 #[must_use]
 pub fn external_symbol(callee: &Callee) -> String {
     match callee {

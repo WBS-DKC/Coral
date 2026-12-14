@@ -14,6 +14,8 @@
 //! is removed and the build recomputes it (compiler design §16.2 T6, §16.8).
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -95,6 +97,11 @@ impl BuildCache {
                 output.display()
             )
         })?;
+        // The stored artifact carries no execute bit, and `fs::copy` inherits
+        // the source mode, so the restored executable would not run on Unix.
+        #[cfg(unix)]
+        fs::set_permissions(output, fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("cannot make `{}` executable", output.display()))?;
         Ok(Restore::Hit)
     }
 

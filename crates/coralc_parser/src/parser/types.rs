@@ -243,17 +243,23 @@ impl Parser<'_> {
         )
     }
 
-    fn parse_function_type_params(&mut self) -> (Vec<Type>, Span) {
+    /// Parses comma-separated types up to a closing `)`.
+    pub(super) fn parse_type_list(&mut self) -> Vec<Type> {
         let mut params = Vec::new();
-        if !self.expect_punct(Punct::LParen, "`(`") {
-            return (params, self.current().span);
-        }
         while !self.at_punct(Punct::RParen) && !self.at_eof() {
             params.push(self.parse_type());
             if !self.eat_punct(Punct::Comma) {
                 break;
             }
         }
+        params
+    }
+
+    fn parse_function_type_params(&mut self) -> (Vec<Type>, Span) {
+        if !self.expect_punct(Punct::LParen, "`(`") {
+            return (Vec::new(), self.current().span);
+        }
+        let params = self.parse_type_list();
         let close = self.current().span;
         self.expect_punct(Punct::RParen, "`)`");
         (params, close)

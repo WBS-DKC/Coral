@@ -468,6 +468,47 @@ impl DeviceInner {
         }
         fallback
     }
+
+    /// Allocates `allocate` and binds it to `buffer`, which the caller
+    /// created and which owns no memory yet.
+    ///
+    /// On failure the caller's objects are released before returning: the
+    /// buffer is destroyed when the allocation fails, and both the memory and
+    /// the buffer are released when the bind fails.
+    ///
+    /// # Safety
+    ///
+    /// `buffer` must be a live buffer of this device without a memory
+    /// binding, and `allocate` a valid allocation info for it.
+    unsafe fn allocate_and_bind(
+        &self,
+        allocate: &VkMemoryAllocateInfo,
+        buffer: VkBuffer,
+    ) -> Result<VkDeviceMemory, VkError> {
+        let mut memory: VkDeviceMemory = NULL_HANDLE;
+        // SAFETY: the caller guarantees `allocate` is valid and `memory` is a
+        // live out-pointer.
+        if let Err(error) =
+            check(unsafe { (self.api.allocate_memory)(self.device, allocate, null(), &mut memory) })
+        {
+            // SAFETY: the buffer was created by the caller and owns no memory.
+            unsafe { (self.api.destroy_buffer)(self.device, buffer, null()) };
+            return Err(error);
+        }
+        // SAFETY: both handles are live and the memory is unbound.
+        if let Err(error) =
+            check(unsafe { (self.api.bind_buffer_memory)(self.device, buffer, memory, 0) })
+        {
+            // SAFETY: both objects were created above and nothing else
+            // references them.
+            unsafe {
+                (self.api.free_memory)(self.device, memory, null());
+                (self.api.destroy_buffer)(self.device, buffer, null());
+            }
+            return Err(error);
+        }
+        Ok(memory)
+    }
 }
 
 impl VulkanDevice {
@@ -550,25 +591,9 @@ impl VulkanDevice {
             memory_type_index: memory_type,
             ..Default::default()
         };
-        let mut memory: VkDeviceMemory = NULL_HANDLE;
-        if let Err(error) =
-            check(unsafe { (api.allocate_memory)(inner.device, &allocate, null(), &mut memory) })
-        {
-            // SAFETY: the buffer was created above and owns no memory yet.
-            unsafe { (api.destroy_buffer)(inner.device, buffer, null()) };
-            return Err(error);
-        }
-        if let Err(error) =
-            check(unsafe { (api.bind_buffer_memory)(inner.device, buffer, memory, 0) })
-        {
-            // SAFETY: both objects were created above and nothing else
-            // references them.
-            unsafe {
-                (api.destroy_buffer)(inner.device, buffer, null());
-                (api.free_memory)(inner.device, memory, null());
-            }
-            return Err(error);
-        }
+        // SAFETY: the buffer was created above and owns no memory yet, and
+        // `allocate` is a valid allocation info for it.
+        let memory = unsafe { inner.allocate_and_bind(&allocate, buffer) }?;
         Ok(VulkanBuffer {
             device: Rc::clone(&self.inner),
             buffer,
@@ -663,25 +688,9 @@ impl VulkanDevice {
             allocation_size: external.len() as u64,
             memory_type_index: memory_type,
         };
-        let mut memory: VkDeviceMemory = NULL_HANDLE;
-        if let Err(error) =
-            check(unsafe { (api.allocate_memory)(inner.device, &allocate, null(), &mut memory) })
-        {
-            // SAFETY: the buffer was created above and owns no memory yet.
-            unsafe { (api.destroy_buffer)(inner.device, buffer, null()) };
-            return Err(error);
-        }
-        if let Err(error) =
-            check(unsafe { (api.bind_buffer_memory)(inner.device, buffer, memory, 0) })
-        {
-            // SAFETY: both objects were created above and nothing else
-            // references them.
-            unsafe {
-                (api.free_memory)(inner.device, memory, null());
-                (api.destroy_buffer)(inner.device, buffer, null());
-            }
-            return Err(error);
-        }
+        // SAFETY: the buffer was created above and owns no memory yet, and
+        // `allocate` is a valid allocation info for it.
+        let memory = unsafe { inner.allocate_and_bind(&allocate, buffer) }?;
         Ok(VulkanBuffer {
             device: Rc::clone(&self.inner),
             buffer,
@@ -1571,7 +1580,7 @@ fn timeline_features(
         ..Default::default()
     };
     // SAFETY: the `p_next` chain references the live `timeline` local.
-    unsafe { (get_features)(physical, &mut features) };
+    unsafe { get_features(physical, &mut features) };
     if timeline.timeline_semaphore == 0 {
         return None;
     }

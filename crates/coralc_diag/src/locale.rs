@@ -340,27 +340,31 @@ fn display_arg(value: &DiagnosticArg) -> String {
     }
 }
 
+/// Scans the body of one `{name}` placeholder, consuming its closing `}`.
+fn placeholder_name<I>(characters: &mut I) -> Result<String, String>
+where
+    I: Iterator<Item = (usize, char)>,
+{
+    let mut name = String::new();
+    for (_, inner) in characters.by_ref() {
+        if inner == '}' {
+            return Ok(name);
+        }
+        if inner == '{' {
+            return Err("nested `{` in placeholder".to_owned());
+        }
+        name.push(inner);
+    }
+    Err("unclosed `{` in placeholder".to_owned())
+}
+
 fn placeholders(template: &str) -> Result<BTreeSet<String>, String> {
     let mut result = BTreeSet::new();
     let mut characters = template.char_indices().peekable();
     while let Some((_, character)) = characters.next() {
         match character {
             '{' => {
-                let mut name = String::new();
-                let mut closed = false;
-                for (_, inner) in characters.by_ref() {
-                    if inner == '}' {
-                        closed = true;
-                        break;
-                    }
-                    if inner == '{' {
-                        return Err("nested `{` in placeholder".to_owned());
-                    }
-                    name.push(inner);
-                }
-                if !closed {
-                    return Err("unclosed `{` in placeholder".to_owned());
-                }
+                let name = placeholder_name(&mut characters)?;
                 if !is_placeholder_name(&name) {
                     return Err(format!("invalid placeholder `{{{name}}}`"));
                 }
@@ -382,21 +386,7 @@ fn render_template(
     while let Some((_, character)) = characters.next() {
         match character {
             '{' => {
-                let mut name = String::new();
-                let mut closed = false;
-                for (_, inner) in characters.by_ref() {
-                    if inner == '}' {
-                        closed = true;
-                        break;
-                    }
-                    if inner == '{' {
-                        return Err("nested `{` in placeholder".to_owned());
-                    }
-                    name.push(inner);
-                }
-                if !closed {
-                    return Err("unclosed `{` in placeholder".to_owned());
-                }
+                let name = placeholder_name(&mut characters)?;
                 let Some(value) = args.get(&name) else {
                     return Err(format!("missing argument `{name}`"));
                 };

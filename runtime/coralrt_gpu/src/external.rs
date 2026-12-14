@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use std::fmt;
 
 use crate::device::Device;
-use crate::error::GpuError;
+use crate::error::{GpuError, check_len};
 use crate::stream::Stream;
 #[cfg(windows)]
 use crate::sys::{
@@ -63,7 +63,7 @@ impl SharedBuffer {
     /// Returns [`GpuError::BufferOverrun`] when `bytes` exceeds the capacity
     /// and the driver error when the copy fails.
     pub fn copy_from_host(&self, bytes: &[u8]) -> Result<(), GpuError> {
-        self.check_len(bytes.len())?;
+        check_len(bytes.len(), self.len)?;
         if bytes.is_empty() {
             return Ok(());
         }
@@ -84,7 +84,7 @@ impl SharedBuffer {
     /// Returns [`GpuError::BufferOverrun`] when `bytes` exceeds the capacity
     /// and the driver error when the copy fails.
     pub fn copy_to_host(&self, bytes: &mut [u8]) -> Result<(), GpuError> {
-        self.check_len(bytes.len())?;
+        check_len(bytes.len(), self.len)?;
         if bytes.is_empty() {
             return Ok(());
         }
@@ -134,16 +134,6 @@ impl SharedBuffer {
             handle: handle as usize as u64,
             len: self.len,
         })
-    }
-
-    fn check_len(&self, requested: usize) -> Result<(), GpuError> {
-        if requested > self.len {
-            return Err(GpuError::BufferOverrun {
-                requested,
-                available: self.len,
-            });
-        }
-        Ok(())
     }
 }
 

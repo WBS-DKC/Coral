@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::device::Device;
-use crate::error::GpuError;
+use crate::error::{GpuError, check_len};
 use crate::sys::CUdeviceptr;
 
 /// Where a buffer's memory lives.
@@ -70,7 +70,7 @@ impl Buffer {
     /// Returns [`GpuError::BufferOverrun`] when `bytes` is longer than the
     /// allocation and the driver error when the copy fails.
     pub fn copy_from_host(&self, bytes: &[u8]) -> Result<(), GpuError> {
-        self.check_len(bytes.len())?;
+        check_len(bytes.len(), self.len)?;
         if bytes.is_empty() {
             return Ok(());
         }
@@ -91,7 +91,7 @@ impl Buffer {
     /// Returns [`GpuError::BufferOverrun`] when `bytes` is longer than the
     /// allocation and the driver error when the copy fails.
     pub fn copy_to_host(&self, bytes: &mut [u8]) -> Result<(), GpuError> {
-        self.check_len(bytes.len())?;
+        check_len(bytes.len(), self.len)?;
         if bytes.is_empty() {
             return Ok(());
         }
@@ -102,16 +102,6 @@ impl Buffer {
         driver.check(unsafe {
             (driver.api.cu_memcpy_d_to_h)(bytes.as_mut_ptr().cast(), self.pointer, bytes.len())
         })?;
-        Ok(())
-    }
-
-    fn check_len(&self, requested: usize) -> Result<(), GpuError> {
-        if requested > self.len {
-            return Err(GpuError::BufferOverrun {
-                requested,
-                available: self.len,
-            });
-        }
         Ok(())
     }
 

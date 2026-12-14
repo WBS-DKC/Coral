@@ -4,7 +4,7 @@ use coralc_diag::{Diagnostic, messages};
 use coralc_span::{SourceFile, Span};
 use unicode_ident::{is_xid_continue, is_xid_start};
 
-use crate::emit::PendingDiagnostic;
+use crate::emit::ErrorEmitter;
 use crate::token::{
     FloatSuffix, ImaginarySuffix, IntSuffix, Keyword, LiteralKind, Punct, Radix, Token, TokenKind,
 };
@@ -48,6 +48,12 @@ struct Lexer<'a> {
     position: usize,
     tokens: Vec<Token>,
     diagnostics: Vec<Diagnostic>,
+}
+
+impl ErrorEmitter for Lexer<'_> {
+    fn diagnostics_mut(&mut self) -> &mut Vec<Diagnostic> {
+        &mut self.diagnostics
+    }
 }
 
 impl<'a> Lexer<'a> {
@@ -124,13 +130,6 @@ impl<'a> Lexer<'a> {
 
     fn span(&self, start: usize, end: usize) -> Span {
         Span::new(self.file.id(), self.offset(start), self.offset(end))
-    }
-
-    fn error(&mut self, message_id: &'static str, span: Span) -> PendingDiagnostic<'_> {
-        PendingDiagnostic::new(
-            &mut self.diagnostics,
-            Diagnostic::error(messages::LEX_CODE, message_id, span),
-        )
     }
 
     fn push(&mut self, kind: TokenKind, start: usize) {
@@ -558,6 +557,16 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Consumes the closing quote of a char or byte literal, or reports `message_id`.
+    fn closing_quote(&mut self, kind: LiteralKind, start: usize, message_id: &'static str) {
+        if self.peek() == Some('\'') {
+            self.bump();
+            self.push(TokenKind::Literal(kind), start);
+        } else {
+            self.error(message_id, self.span(start, self.position));
+        }
+    }
+
     fn byte_literal(&mut self, start: usize) {
         self.bump();
         match self.peek() {
@@ -577,15 +586,7 @@ impl<'a> Lexer<'a> {
             }
             Some('\\') => {
                 self.escape(EscapeContext::Byte);
-                if self.peek() == Some('\'') {
-                    self.bump();
-                    self.push(TokenKind::Literal(LiteralKind::Byte), start);
-                } else {
-                    self.error(
-                        messages::LEX_UNTERMINATED_CHAR,
-                        self.span(start, self.position),
-                    );
-                }
+                self.closing_quote(LiteralKind::Byte, start, messages::LEX_UNTERMINATED_CHAR);
             }
             Some(character) => {
                 if !character.is_ascii() {
@@ -595,15 +596,7 @@ impl<'a> Lexer<'a> {
                     );
                 }
                 self.bump();
-                if self.peek() == Some('\'') {
-                    self.bump();
-                    self.push(TokenKind::Literal(LiteralKind::Byte), start);
-                } else {
-                    self.error(
-                        messages::LEX_INVALID_CHAR_LITERAL,
-                        self.span(start, self.position),
-                    );
-                }
+                self.closing_quote(LiteralKind::Byte, start, messages::LEX_INVALID_CHAR_LITERAL);
             }
         }
     }
@@ -628,15 +621,7 @@ impl<'a> Lexer<'a> {
             }
             Some('\\') => {
                 self.escape(EscapeContext::Char);
-                if self.peek() == Some('\'') {
-                    self.bump();
-                    self.push(TokenKind::Literal(LiteralKind::Char), start);
-                } else {
-                    self.error(
-                        messages::LEX_UNTERMINATED_CHAR,
-                        self.span(start, self.position),
-                    );
-                }
+                self.closing_quote(LiteralKind::Char, start, messages::LEX_UNTERMINATED_CHAR);
             }
             Some(character) => {
                 self.bump();

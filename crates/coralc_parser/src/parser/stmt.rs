@@ -79,11 +79,8 @@ impl Parser<'_> {
                     statements.push(*statement);
                 }
             }
-            if (self.position, self.pending.is_some()) == before {
-                if self.at_eof() || self.at_punct(Punct::RBrace) {
-                    break;
-                }
-                self.bump();
+            if self.recover_stall(before) {
+                break;
             }
         }
         let close = self.current().span;

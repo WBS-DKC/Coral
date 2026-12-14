@@ -449,17 +449,11 @@ impl Checker<'_> {
                     }
                     let mut reads = BTreeSet::new();
                     rvalue_carried_locals(rvalue, &mut reads);
-                    for loan in &mut self.loans {
-                        if loan.block == block_index && loan.statement == statement_index {
-                            continue;
-                        }
-                        if reads.iter().any(|local| loan.carriers.contains(local))
-                            && !loan.carriers.contains(&dest.local)
-                        {
-                            loan.carriers.insert(dest.local);
-                            changed = true;
-                        }
-                    }
+                    changed |= self.spread_carriers(
+                        dest.local,
+                        &reads,
+                        Some((block_index, statement_index)),
+                    );
                 }
                 if let Some(terminator) = &block.terminator
                     && let TerminatorKind::Call { args, dest, .. } = &terminator.kind
@@ -471,20 +465,36 @@ impl Checker<'_> {
                             reads.insert(place.local);
                         }
                     }
-                    for loan in &mut self.loans {
-                        if reads.iter().any(|local| loan.carriers.contains(local))
-                            && !loan.carriers.contains(&dest.local)
-                        {
-                            loan.carriers.insert(dest.local);
-                            changed = true;
-                        }
-                    }
+                    changed |= self.spread_carriers(dest.local, &reads, None);
                 }
             }
             if !changed {
                 break;
             }
         }
+    }
+
+    /// Adds `dest` to the carriers of every loan that may alias a read local,
+    /// skipping the loan introduced at `skip`. Returns whether anything grew.
+    fn spread_carriers(
+        &mut self,
+        dest: Local,
+        reads: &BTreeSet<Local>,
+        skip: Option<(usize, usize)>,
+    ) -> bool {
+        let mut changed = false;
+        for loan in &mut self.loans {
+            if Some((loan.block, loan.statement)) == skip {
+                continue;
+            }
+            if reads.iter().any(|local| loan.carriers.contains(local))
+                && !loan.carriers.contains(&dest)
+            {
+                loan.carriers.insert(dest);
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn analyze_moves(&mut self) {

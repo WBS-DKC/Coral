@@ -24,7 +24,7 @@ use coralc_hir::hir::{
 use coralc_lexer::token::{FloatSuffix, ImaginarySuffix, LiteralKind as LexicalKind, TokenTree};
 use coralc_span::{Sources, Span};
 
-use crate::env::{ItemTable, ModuleLookup};
+use crate::env::{ItemTable, ModuleLookup, path_ident_name};
 use crate::infer::{Inference, float_suffix_ty, int_suffix_ty, is_integer, is_numeric};
 use crate::lower::Lowerer;
 use crate::sig::{
@@ -3271,7 +3271,7 @@ impl BodyChecker<'_> {
         }
         let names: Vec<String> = segments
             .iter()
-            .map(|segment| segment_name(&segment.kind.ident.kind))
+            .map(|segment| path_ident_name(&segment.kind.ident.kind))
             .collect();
         let generics = last_generics(path).cloned();
         if names.len() == 1 {
@@ -3558,16 +3558,6 @@ fn resolved_value(value: &ValueDef) -> Resolved {
     }
 }
 
-fn segment_name(ident: &PathIdentKind) -> String {
-    match ident {
-        PathIdentKind::Ident(name) => name.clone(),
-        PathIdentKind::SelfValue => "self".to_owned(),
-        PathIdentKind::SelfType => "Self".to_owned(),
-        PathIdentKind::Crate => "crate".to_owned(),
-        PathIdentKind::Super => "super".to_owned(),
-    }
-}
-
 fn type_map(generics: &GenericParams, args: &[GenericArgTy]) -> BTreeMap<String, Ty> {
     let mut types = BTreeMap::new();
     for (index, param) in generics.types.iter().enumerate() {
@@ -3587,7 +3577,7 @@ fn path_names(path: &ExprPath) -> Option<Vec<String>> {
     Some(
         segments
             .iter()
-            .map(|segment| segment_name(&segment.kind.ident.kind))
+            .map(|segment| path_ident_name(&segment.kind.ident.kind))
             .collect(),
     )
 }
@@ -3599,7 +3589,7 @@ fn type_path_names(path: &coralc_ast::path::TypePath) -> Option<Vec<String>> {
     Some(
         segments
             .iter()
-            .map(|segment| segment_name(&segment.kind.ident.kind))
+            .map(|segment| path_ident_name(&segment.kind.ident.kind))
             .collect(),
     )
 }
@@ -3609,7 +3599,7 @@ fn path_pattern_names(path: &PathPattern) -> Option<Vec<String>> {
         path.kind
             .segments
             .iter()
-            .map(|segment| segment_name(&segment.kind))
+            .map(|segment| path_ident_name(&segment.kind))
             .collect(),
     )
 }

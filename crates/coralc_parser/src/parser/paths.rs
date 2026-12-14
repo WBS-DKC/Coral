@@ -159,13 +159,7 @@ impl Parser<'_> {
         Span,
     ) {
         self.expect_punct(Punct::LParen, "`(`");
-        let mut params = Vec::new();
-        while !self.at_punct(Punct::RParen) && !self.at_eof() {
-            params.push(self.parse_type());
-            if !self.eat_punct(Punct::Comma) {
-                break;
-            }
-        }
+        let params = self.parse_type_list();
         let mut end = self.current().span;
         self.expect_punct(Punct::RParen, "`)`");
         let ret = if self.eat_punct(Punct::Arrow) {

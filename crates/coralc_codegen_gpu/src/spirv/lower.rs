@@ -33,7 +33,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use coralc_ast::expressions::{BinaryOpKind, UnaryOpKind};
 use coralc_codegen::literals::{fits_signed, fits_unsigned, parse_float, parse_int, parse_uint};
 use coralc_codegen::symbols::mangle;
-use coralc_codegen::{BodyLocals, CodegenError, unsupported_mir as unsupported, unsupported_type};
+use coralc_codegen::{
+    BodyLocals, CodegenError, StatementAction, classify_statement, resolve_instance,
+    unsupported_mir as unsupported, unsupported_type,
+};
 use coralc_mir::{
     AggregateKind, BlockId, Body, Callee, DropKind, Local, Operand, Place, Projection, Rvalue,
     Statement, StatementKind, Terminator, TerminatorKind,
@@ -43,6 +46,7 @@ use coralc_typeck::{ConstArgTy, FloatTy, GenericArgTy, IntTy, Ty, UintTy};
 
 use super::FnUsage;
 use super::asm::{Module, builtin, decoration, op, storage};
+use crate::parse_axis;
 
 /// Machine shape of a scalar Coral type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,18 +347,8 @@ fn call_slot(
             }
         }
         Callee::Intrinsic(name) if name == "f32::is_finite" => Ok(Some(Slot::Scalar(Shape::Bool))),
-        Callee::Function {
-            module,
-            name,
-            type_args,
-            ..
-        } => {
-            let found = instances.iter().copied().find(|instance| {
-                &instance.body.module == module
-                    && &instance.body.name == name
-                    && (type_args.is_empty() || instance.key.types == *type_args)
-            });
-            let Some(instance) = found else {
+        Callee::Function { .. } => {
+            let Some(instance) = resolve_instance(instances, callee).copied() else {
                 return Ok(None);
             };
             let ret = match instance.body.locals.first() {
@@ -1205,22 +1199,18 @@ impl<'a> Lowerer<'a> {
     }
 
     fn statement(&mut self, statement: &Statement) -> Result<(), CodegenError> {
-        match &statement.kind {
-            StatementKind::StorageLive(_)
-            | StatementKind::StorageDead(_)
-            | StatementKind::Nop
-            | StatementKind::TagCheck { .. }
-            | StatementKind::Trust { .. } => Ok(()),
-            StatementKind::SetDropFlag(flag, _) => {
+        match classify_statement(statement) {
+            StatementAction::Inert => Ok(()),
+            StatementAction::DropFlag { flag } => {
                 if self.needs_drop_glue() {
                     return Err(unsupported(self.name, format!("drop flag {flag}")));
                 }
                 Ok(())
             }
-            StatementKind::Await(state) => {
+            StatementAction::Suspension { state } => {
                 Err(unsupported(self.name, format!("suspension point {state}")))
             }
-            StatementKind::Assign(place, rvalue) => self.assign(place, rvalue),
+            StatementAction::Assign { place, rvalue } => self.assign(place, rvalue),
         }
     }
 
@@ -1744,20 +1734,10 @@ impl<'a> Lowerer<'a> {
 
     /// Finds the device instance a `Callee::Function` refers to.
     fn resolve(&self, callee: &Callee) -> Result<Option<&'a Instance>, CodegenError> {
-        let Callee::Function {
-            module,
-            name,
-            type_args,
-            ..
-        } = callee
-        else {
+        if !matches!(callee, Callee::Function { .. }) {
             return Err(unsupported(self.name, "callee is not a function item"));
-        };
-        Ok(self.instances.iter().copied().find(|instance| {
-            &instance.body.module == module
-                && &instance.body.name == name
-                && (type_args.is_empty() || instance.key.types == *type_args)
-        }))
+        }
+        Ok(resolve_instance(self.instances, callee).copied())
     }
 
     /// Declares the workgroup-storage array behind one `gpu::shared` handle.
@@ -1915,13 +1895,7 @@ impl<'a> Lowerer<'a> {
                     .inst(op::MEMORY_BARRIER, &[scope, semantics]);
             }
             builtin @ ("global_id" | "local_id" | "block_id" | "block_dim" | "grid_dim") => {
-                let axis = parts
-                    .next()
-                    .and_then(|axis| axis.parse::<usize>().ok())
-                    .filter(|axis| *axis < 3)
-                    .ok_or_else(|| {
-                        unsupported(self.name, format!("intrinsic `{name}` has no valid axis"))
-                    })?;
+                let axis = parse_axis(&mut parts, name, self.name)?;
                 let value = match builtin {
                     "block_dim" => {
                         let width = self.module.workgroup[axis];

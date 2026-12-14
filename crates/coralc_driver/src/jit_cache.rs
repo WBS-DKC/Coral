@@ -320,7 +320,7 @@ mod tests {
         }
     }
 
-    fn write_sized_entry(dir: &std::path::Path, name: &str, age: std::time::Duration, len: usize) {
+    fn write_sized_entry(dir: &Path, name: &str, age: std::time::Duration, len: usize) {
         let path = dir.join(name);
         fs::write(&path, vec![b'x'; len]).expect("write entry");
         let file = fs::File::options()
@@ -329,6 +329,19 @@ mod tests {
             .expect("open entry");
         file.set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::now() - age))
             .expect("set mtime");
+    }
+
+    fn entry_names(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .expect("cache directory")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
     }
 
     #[test]
@@ -344,16 +357,7 @@ mod tests {
         }
         let removed = prune_with(dir.path(), 3, u64::MAX).expect("prune");
         assert_eq!(removed, 2);
-        let mut names: Vec<_> = fs::read_dir(dir.path())
-            .expect("cache directory")
-            .map(|entry| {
-                entry
-                    .expect("entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
+        let mut names = entry_names(dir.path());
         names.sort();
         assert_eq!(names, ["c.coraljc", "d.coraljc", "e.coraljc"]);
     }
@@ -371,16 +375,7 @@ mod tests {
         }
         let removed = prune_with(dir.path(), usize::MAX, 15).expect("prune");
         assert_eq!(removed, 2);
-        let names: Vec<_> = fs::read_dir(dir.path())
-            .expect("cache directory")
-            .map(|entry| {
-                entry
-                    .expect("entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
+        let names = entry_names(dir.path());
         assert_eq!(names, ["new.coraljc"]);
     }
 

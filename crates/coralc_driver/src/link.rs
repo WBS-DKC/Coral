@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 /// Overrides linker discovery with an explicit `link.exe` (Windows) or C
 /// compiler driver (other hosts).
@@ -39,6 +39,14 @@ const JIT_SYSTEM_LIBRARIES: [&str; 6] = [
 /// Additional Unix libraries needed by the Rust standard library inside the
 /// JIT runtime staticlib (hybrid executables only).
 const JIT_CC_LIBRARIES: [&str; 3] = ["-ldl", "-lpthread", "-lm"];
+/// Lang-item shims defined by both `coralrt_core` and the std inside
+/// `coralrt_jit`; the leading `*` covers the mangled panic entry, whose crate
+/// hash changes from build to build.
+#[cfg(target_os = "macos")]
+const PRIVATE_LANG_ITEMS: &str = "*rust_begin_unwind\n_rust_eh_personality\n";
+/// File name of the prebuilt AOT runtime static library.
+#[cfg(target_os = "macos")]
+const CORE_LIBRARY: &str = "libcoralrt_core.a";
 
 /// How the discovered program is invoked.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +121,60 @@ impl Linker {
         })
     }
 
+    /// Prelinks `coralrt_core` with its lang-item shims made private.
+    ///
+    /// Apple's linker rejects the shims that `coralrt_core` and the std inside
+    /// `coralrt_jit` both define, and no longer honours `-multiply_defined
+    /// suppress`. A relocatable prelink keeps the AOT side's own panic
+    /// boundary as a local symbol, so std's copy serves the JIT side.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the symbol list cannot be written or the prelink reports a
+    /// non-zero exit status.
+    #[cfg(target_os = "macos")]
+    fn private_lang_items(
+        &self,
+        libraries: &[PathBuf],
+        output: &Path,
+        hybrid: bool,
+    ) -> Result<Vec<PathBuf>> {
+        if !hybrid {
+            return Ok(libraries.to_vec());
+        }
+        let Some(index) = libraries
+            .iter()
+            .position(|library| library.file_name().is_some_and(|name| name == CORE_LIBRARY))
+        else {
+            return Ok(libraries.to_vec());
+        };
+        let list = output.with_extension("lang-items");
+        fs::write(&list, PRIVATE_LANG_ITEMS)
+            .with_context(|| format!("cannot write `{}`", list.display()))?;
+        let object = output.with_extension("coralrt_core.o");
+        let result = Command::new(&self.program)
+            .arg("-nostdlib")
+            .arg("-Wl,-r")
+            .arg("-o")
+            .arg(&object)
+            .arg(format!("-Wl,-force_load,{}", libraries[index].display()))
+            .arg(format!("-Wl,-unexported_symbols_list,{}", list.display()))
+            .output()
+            .context("starting the `coralrt_core` prelink")?;
+        let _ = fs::remove_file(&list);
+        if !result.status.success() {
+            bail!(
+                "the `coralrt_core` prelink failed with {}:\n{}\n{}",
+                result.status,
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let mut libraries = libraries.to_vec();
+        libraries[index] = object;
+        Ok(libraries)
+    }
+
     /// Links objects and libraries into an executable.
     ///
     /// `hybrid` marks executables that embed the JIT runtime (`coralrt_jit`);
@@ -162,15 +224,17 @@ impl Linker {
             Driver::Cc => {
                 command.arg("-o").arg(output);
                 command.args(objects);
+                #[cfg(target_os = "macos")]
+                let owned = self.private_lang_items(libraries, output, hybrid)?;
+                #[cfg(target_os = "macos")]
+                let libraries: &[PathBuf] = &owned;
                 command.args(libraries);
                 if hybrid {
                     // Same duplicate-shim situation as MSVC above; first
-                    // definition (`coralrt_core`) wins.
-                    if cfg!(target_os = "macos") {
-                        command.arg("-Wl,-multiply_defined,suppress");
-                    } else {
-                        command.arg("-Wl,--allow-multiple-definition");
-                    }
+                    // definition (`coralrt_core`) wins. macOS resolves it by
+                    // prelinking instead (see `private_lang_items`).
+                    #[cfg(not(target_os = "macos"))]
+                    command.arg("-Wl,--allow-multiple-definition");
                     command.args(JIT_CC_LIBRARIES);
                 }
             }
@@ -222,6 +286,18 @@ fn which(program: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Resolves a library-location override: a directory is joined with `name`,
+/// a file is used as is.
+fn env_override(variable: &str, name: &str) -> Option<Result<PathBuf>> {
+    let location = env::var_os(variable)?;
+    let path = PathBuf::from(location);
+    let candidate = if path.is_dir() { path.join(name) } else { path };
+    if !candidate.is_file() {
+        return Some(Err(anyhow!("{} does not exist", candidate.display())));
+    }
+    Some(Ok(candidate))
+}
+
 /// Locates the prebuilt `coralrt_core` static library.
 ///
 /// The runtime is a standalone `#![no_std]` package outside the compiler
@@ -233,13 +309,8 @@ fn which(program: &Path) -> Option<PathBuf> {
 /// Fails when no candidate exists; the message names the build command.
 pub(crate) fn runtime_library() -> Result<PathBuf> {
     let name = runtime_library_name();
-    if let Some(location) = env::var_os(RUNTIME_ENV) {
-        let path = PathBuf::from(location);
-        let candidate = if path.is_dir() { path.join(name) } else { path };
-        if !candidate.is_file() {
-            bail!("{} does not exist", candidate.display());
-        }
-        return Ok(candidate);
+    if let Some(candidate) = env_override(RUNTIME_ENV, name) {
+        return candidate;
     }
     let runtime_target =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/coralrt_core/target");
@@ -284,13 +355,8 @@ fn runtime_library_name() -> &'static str {
 /// Fails when no candidate exists; the message names the build command.
 pub(crate) fn jit_runtime_library() -> Result<PathBuf> {
     let name = jit_runtime_library_name();
-    if let Some(location) = env::var_os(JIT_RUNTIME_ENV) {
-        let path = PathBuf::from(location);
-        let candidate = if path.is_dir() { path.join(name) } else { path };
-        if !candidate.is_file() {
-            bail!("{} does not exist", candidate.display());
-        }
-        return Ok(candidate);
+    if let Some(candidate) = env_override(JIT_RUNTIME_ENV, name) {
+        return candidate;
     }
     let workspace_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     let mut candidates = vec![

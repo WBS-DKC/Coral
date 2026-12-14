@@ -14,7 +14,7 @@ use coralc_ast::items::{
 };
 use coralc_ast::node::Literal;
 use coralc_ast::path::{
-    ConstArgKind, ExprPath, ExprPathKind, GenericArgKind, GenericArgs, PathIdentKind, TypePath,
+    ConstArgKind, ExprPath, ExprPathKind, ExprSegment, GenericArgKind, GenericArgs, TypePath,
     TypePathKind, TypeSegmentKind,
 };
 use coralc_ast::tags::{TagClause, TagExpr, TagExprKind};
@@ -129,6 +129,36 @@ pub(crate) fn empty_signature() -> SignatureMetadata {
     }
 }
 
+/// Renders named fields as `name: type` parameter strings.
+fn named_field_params(fields: &[Field], source: &SourceFile) -> Vec<String> {
+    fields
+        .iter()
+        .map(|field| {
+            format!(
+                "{}: {}",
+                field.kind.name.kind.name,
+                render_type(&field.kind.ty, source)
+            )
+        })
+        .collect()
+}
+
+/// Joins expression path segments with `::`, rendering turbofish arguments.
+fn join_expr_segments(segments: &[ExprSegment], source: &SourceFile) -> String {
+    segments
+        .iter()
+        .map(|segment| {
+            let mut rendered = render_path_ident(&segment.kind.ident);
+            if let Some(generics) = &segment.kind.generics {
+                rendered.push_str("::");
+                rendered.push_str(&render_generic_args(generics, source));
+            }
+            rendered
+        })
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
 /// Builds a struct-like signature whose params are fields.
 pub(crate) fn struct_signature(
     generics: Option<&Generics>,
@@ -137,16 +167,7 @@ pub(crate) fn struct_signature(
 ) -> SignatureMetadata {
     let (parameters, lifetimes) = generics_parts(generics, source);
     let params = match kind {
-        StructKind::Named(fields) => fields
-            .iter()
-            .map(|field| {
-                format!(
-                    "{}: {}",
-                    field.kind.name.kind.name,
-                    render_type(&field.kind.ty, source)
-                )
-            })
-            .collect(),
+        StructKind::Named(fields) => named_field_params(fields, source),
         StructKind::Tuple(fields) => fields
             .iter()
             .enumerate()
@@ -186,16 +207,7 @@ pub(crate) fn enum_signature(
                     format!("{name}({})", rendered.join(", "))
                 }
                 VariantFields::Struct(fields) => {
-                    let rendered: Vec<_> = fields
-                        .iter()
-                        .map(|field| {
-                            format!(
-                                "{}: {}",
-                                field.kind.name.kind.name,
-                                render_type(&field.kind.ty, source)
-                            )
-                        })
-                        .collect();
+                    let rendered = named_field_params(fields, source);
                     format!("{name} {{ {} }}", rendered.join(", "))
                 }
             }
@@ -219,16 +231,7 @@ pub(crate) fn union_signature(
     source: &SourceFile,
 ) -> SignatureMetadata {
     let (parameters, lifetimes) = generics_parts(generics, source);
-    let params = fields
-        .iter()
-        .map(|field| {
-            format!(
-                "{}: {}",
-                field.kind.name.kind.name,
-                render_type(&field.kind.ty, source)
-            )
-        })
-        .collect();
+    let params = named_field_params(fields, source);
     SignatureMetadata {
         generics: parameters,
         lifetimes,
@@ -494,18 +497,7 @@ fn render_expr_path(path: &ExprPath, source: &SourceFile) -> String {
             leading_colon,
             segments,
         } => {
-            let joined = segments
-                .iter()
-                .map(|segment| {
-                    let mut rendered = render_path_ident(&segment.kind.ident);
-                    if let Some(generics) = &segment.kind.generics {
-                        rendered.push_str("::");
-                        rendered.push_str(&render_generic_args(generics, source));
-                    }
-                    rendered
-                })
-                .collect::<Vec<_>>()
-                .join("::");
+            let joined = join_expr_segments(segments, source);
             if *leading_colon {
                 format!("::{joined}")
             } else {
@@ -525,18 +517,7 @@ fn render_expr_path(path: &ExprPath, source: &SourceFile) -> String {
                 ),
                 None => format!("<{}>", render_type(ty, source)),
             };
-            let joined = segments
-                .iter()
-                .map(|segment| {
-                    let mut rendered = render_path_ident(&segment.kind.ident);
-                    if let Some(generics) = &segment.kind.generics {
-                        rendered.push_str("::");
-                        rendered.push_str(&render_generic_args(generics, source));
-                    }
-                    rendered
-                })
-                .collect::<Vec<_>>()
-                .join("::");
+            let joined = join_expr_segments(segments, source);
             format!("{qualifier}::{joined}")
         }
     }
@@ -728,13 +709,7 @@ fn render_ret(ret: Option<&Type>, source: &SourceFile) -> String {
 }
 
 fn render_path_ident(ident: &coralc_ast::path::PathIdent) -> String {
-    match &ident.kind {
-        PathIdentKind::Ident(name) => name.clone(),
-        PathIdentKind::SelfValue => "self".to_owned(),
-        PathIdentKind::SelfType => "Self".to_owned(),
-        PathIdentKind::Super => "super".to_owned(),
-        PathIdentKind::Crate => "crate".to_owned(),
-    }
+    ident.kind.as_name().to_owned()
 }
 
 fn span_text(source: &SourceFile, span: Span) -> Option<String> {

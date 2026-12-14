@@ -390,14 +390,7 @@ impl Checker<'_> {
                 );
                 self.check_where(item.where_clause.as_ref(), module, &generics);
                 let layout = self.struct_layout(&item.kind, module, &generics);
-                if let Some(def) = self.local_def(module, &item.name.kind.name) {
-                    self.facts
-                        .def_modules
-                        .insert(def, (module.to_vec(), item.name.kind.name.clone()));
-                    if self.derives_clone(&item.attrs) {
-                        self.facts.clone_like.insert(def);
-                    }
-                }
+                self.record_local_def(module, &item.name.kind.name, &item.attrs);
                 self.facts
                     .structs
                     .insert((module.to_vec(), item.name.kind.name.clone()), layout);
@@ -419,14 +412,7 @@ impl Checker<'_> {
                         fields: self.variant_field_types(&variant.kind.fields, module, &generics),
                     });
                 }
-                if let Some(def) = self.local_def(module, &item.name.kind.name) {
-                    self.facts
-                        .def_modules
-                        .insert(def, (module.to_vec(), item.name.kind.name.clone()));
-                    if self.derives_clone(&item.attrs) {
-                        self.facts.clone_like.insert(def);
-                    }
-                }
+                self.record_local_def(module, &item.name.kind.name, &item.attrs);
                 self.facts.enums.insert(
                     (module.to_vec(), item.name.kind.name.clone()),
                     EnumLayout {
@@ -478,40 +464,28 @@ impl Checker<'_> {
                 }
                 for trait_item in &item.items {
                     match &trait_item.kind {
-                        HirTraitItemKind::Method(method) => {
-                            let index = self.callable(CallableInput {
-                                module,
-                                name: &method.name.kind.name,
-                                span: method.name.span,
-                                kind: CallableKind::Method,
-                                is_const: false,
-                                is_async: false,
-                                generics: &method.generics,
-                                params: &method.params,
-                                ret: method.ret.as_ref(),
-                                where_clause: method.where_clause.as_ref(),
-                                parent: Some(&generics),
-                                omitted_allowed: false,
-                            });
-                            self.facts.sig_by_hir.insert(trait_item.id, index);
-                        }
-                        HirTraitItemKind::Signature(signature) => {
-                            let index = self.callable(CallableInput {
-                                module,
-                                name: &signature.name.kind.name,
-                                span: signature.name.span,
-                                kind: CallableKind::Method,
-                                is_const: false,
-                                is_async: false,
-                                generics: &signature.generics,
-                                params: &signature.params,
-                                ret: signature.ret.as_ref(),
-                                where_clause: signature.where_clause.as_ref(),
-                                parent: Some(&generics),
-                                omitted_allowed: false,
-                            });
-                            self.facts.sig_by_hir.insert(trait_item.id, index);
-                        }
+                        HirTraitItemKind::Method(method) => self.trait_callable(
+                            module,
+                            &generics,
+                            trait_item.id,
+                            &method.name.kind.name,
+                            method.name.span,
+                            &method.generics,
+                            &method.params,
+                            method.ret.as_ref(),
+                            method.where_clause.as_ref(),
+                        ),
+                        HirTraitItemKind::Signature(signature) => self.trait_callable(
+                            module,
+                            &generics,
+                            trait_item.id,
+                            &signature.name.kind.name,
+                            signature.name.span,
+                            &signature.generics,
+                            &signature.params,
+                            signature.ret.as_ref(),
+                            signature.where_clause.as_ref(),
+                        ),
                         HirTraitItemKind::AssocType(assoc) => {
                             self.check_assoc_type_decl(assoc, module, &generics);
                         }
@@ -533,26 +507,14 @@ impl Checker<'_> {
                 });
             }
             HirItemKind::Const(item) => {
-                let generics = GenericParams::default();
-                let ty = {
-                    let mut lower =
-                        Lowerer::new(self.table, module, &generics, &mut self.diagnostics)
-                            .with_traits(&self.facts.traits);
-                    lower.lower_type(&item.ty)
-                };
+                let ty = self.lower_value_type(module, &item.ty);
                 self.facts.values.insert(
                     (module.to_vec(), item.name.kind.name.clone()),
                     ValueDef::Constant(ty),
                 );
             }
             HirItemKind::Static(item) => {
-                let generics = GenericParams::default();
-                let ty = {
-                    let mut lower =
-                        Lowerer::new(self.table, module, &generics, &mut self.diagnostics)
-                            .with_traits(&self.facts.traits);
-                    lower.lower_type(&item.ty)
-                };
+                let ty = self.lower_value_type(module, &item.ty);
                 self.facts.values.insert(
                     (module.to_vec(), item.name.kind.name.clone()),
                     ValueDef::Static(ty),
@@ -591,17 +553,7 @@ impl Checker<'_> {
                             self.check_extern_signature(function, index);
                         }
                         ExternItemKind::Static(item) => {
-                            let generics = GenericParams::default();
-                            let ty = {
-                                let mut lower = Lowerer::new(
-                                    self.table,
-                                    module,
-                                    &generics,
-                                    &mut self.diagnostics,
-                                )
-                                .with_traits(&self.facts.traits);
-                                lower.lower_type(&item.ty)
-                            };
+                            let ty = self.lower_value_type(module, &item.ty);
                             self.facts.values.insert(
                                 (module.to_vec(), item.name.kind.name.clone()),
                                 ValueDef::Static(ty),
@@ -685,11 +637,62 @@ impl Checker<'_> {
         index
     }
 
+    /// Checks one trait method or signature and binds its HIR id to the index.
+    #[allow(clippy::too_many_arguments)]
+    fn trait_callable(
+        &mut self,
+        module: &[String],
+        parent: &GenericParams,
+        id: HirId,
+        name: &str,
+        span: Span,
+        generics: &Option<Generics>,
+        params: &[Param],
+        ret: Option<&Type>,
+        where_clause: Option<&WhereClause>,
+    ) {
+        let index = self.callable(CallableInput {
+            module,
+            name,
+            span,
+            kind: CallableKind::Method,
+            is_const: false,
+            is_async: false,
+            generics,
+            params,
+            ret,
+            where_clause,
+            parent: Some(parent),
+            omitted_allowed: false,
+        });
+        self.facts.sig_by_hir.insert(id, index);
+    }
+
     fn local_def(&self, module: &[String], name: &str) -> Option<LocalDefId> {
         self.table
             .scope(module)
             .and_then(|scope| scope.types.get(name))
             .copied()
+    }
+
+    /// Lowers a const or static value type in an empty generic scope.
+    fn lower_value_type(&mut self, module: &[String], ty: &Type) -> Ty {
+        let generics = GenericParams::default();
+        let mut lower = Lowerer::new(self.table, module, &generics, &mut self.diagnostics)
+            .with_traits(&self.facts.traits);
+        lower.lower_type(ty)
+    }
+
+    /// Records a struct or enum definition identity and its `Clone` derive.
+    fn record_local_def(&mut self, module: &[String], name: &str, attrs: &[Attribute]) {
+        if let Some(def) = self.local_def(module, name) {
+            self.facts
+                .def_modules
+                .insert(def, (module.to_vec(), name.to_owned()));
+            if self.derives_clone(attrs) {
+                self.facts.clone_like.insert(def);
+            }
+        }
     }
 
     fn check_device(&mut self, function: &HirFunction, index: usize) {

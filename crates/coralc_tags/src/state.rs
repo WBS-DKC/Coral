@@ -218,12 +218,7 @@ impl TagState {
     /// unknown, taints join the source, stable atoms stay and facts clear.
     pub fn apply_write(&mut self, source_taints: &Self, index: &TagIndex) {
         self.apply_mut_default(index);
-        for (name, info) in index.atoms() {
-            if info.class == TagClass::Taint {
-                let joined = self.taint(name) || source_taints.taint(name);
-                self.taints.insert(name.to_owned(), joined);
-            }
-        }
+        self.join_taints(source_taints, index);
     }
 
     /// Joins the taints of `other` into this state without touching
@@ -252,11 +247,7 @@ impl TagState {
         let mut base = Formula::True;
         for (name, info) in index.atoms() {
             match info.class {
-                TagClass::Guarantee => match self.truth(name) {
-                    Truth::Yes => base = base.and(Formula::atom(name)),
-                    Truth::No => base = base.and(!Formula::atom(name)),
-                    Truth::Unknown => {}
-                },
+                TagClass::Guarantee => base = self.and_guarantee(base, name),
                 TagClass::Taint => {
                     let atom = Formula::atom(name);
                     base = base.and(if self.taint(name) { atom } else { !atom });
@@ -273,11 +264,7 @@ impl TagState {
         let mut base = Formula::True;
         for (name, info) in index.atoms() {
             match info.class {
-                TagClass::Guarantee => match self.truth(name) {
-                    Truth::Yes => base = base.and(Formula::atom(name)),
-                    Truth::No => base = base.and(!Formula::atom(name)),
-                    Truth::Unknown => {}
-                },
+                TagClass::Guarantee => base = self.and_guarantee(base, name),
                 TagClass::Taint => {
                     if !self.taint(name) {
                         base = base.and(!Formula::atom(name));
@@ -286,6 +273,15 @@ impl TagState {
             }
         }
         base
+    }
+
+    /// Conjoins the definite literal of one guarantee atom, if any.
+    fn and_guarantee(&self, base: Formula, name: &str) -> Formula {
+        match self.truth(name) {
+            Truth::Yes => base.and(Formula::atom(name)),
+            Truth::No => base.and(!Formula::atom(name)),
+            Truth::Unknown => base,
+        }
     }
 
     /// Returns whether trusting `formula` keeps the knowledge base

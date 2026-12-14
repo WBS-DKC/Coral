@@ -11,14 +11,15 @@ use std::collections::BTreeSet;
 
 use coralc_ast::expressions::{BinaryOpKind, UnaryOpKind};
 use coralc_codegen::abi::{LayoutKind, ScalarKind, TypeLayout, bitwise_copyable, layout_of};
-use coralc_codegen::literals::constant_text;
 use coralc_codegen::{
-    BodyLocals, CodegenError, Linkage, MonoOutput, ObjectFormat, ObjectImage, Symbol, SymbolKind,
-    Target, parameter_types, unsupported_mir as unsupported, unsupported_type,
+    BlockSink, BodyLocals, CodegenError, Linkage, MonoOutput, ObjectFormat, ObjectImage,
+    StatementAction, Symbol, SymbolKind, Target, binary_operand_ty, block_ref, classify_statement,
+    lower_body_blocks, no_register_storage, opaque_argument_constant, parameter_types,
+    reject_projections, resolve_instance, unsupported_mir as unsupported, unsupported_type,
+    untyped_constant,
 };
 use coralc_mir::{
-    BlockId, Body, Callee, Local, Operand, Place, Rvalue, Statement, StatementKind, Terminator,
-    TerminatorKind,
+    BlockId, Body, Callee, Local, Operand, Place, Rvalue, Statement, Terminator, TerminatorKind,
 };
 use coralc_mono::Instance;
 use coralc_typeck::Ty;
@@ -611,30 +612,7 @@ pub(crate) fn lower_instance<M: Module>(
             profile_id: options.profile_id,
             indirect_calls: options.indirect_calls,
         };
-        for (index, block) in body.blocks.iter().enumerate() {
-            lower.builder.switch_to_block(blocks[index]);
-            if index == 0
-                && let Some(profile_id) = lower.profile_id
-            {
-                emit_profile_hit(
-                    lower.module,
-                    lower.builder,
-                    profile_id,
-                    lower.target,
-                    lower.name,
-                )?;
-            }
-            for statement in &block.statements {
-                lower.statement(statement)?;
-            }
-            let Some(terminator) = &block.terminator else {
-                return Err(unsupported(
-                    name,
-                    format!("block {index} has no terminator"),
-                ));
-            };
-            lower.terminator(terminator)?;
-        }
+        lower_body_blocks(&mut lower, body, &blocks, name)?;
     }
     builder.seal_all_blocks();
     builder.finalize();
@@ -784,13 +762,9 @@ struct Lower<'a, 'b, M: Module> {
 
 impl<M: Module> Lower<'_, '_, M> {
     fn statement(&mut self, statement: &Statement) -> Result<(), CodegenError> {
-        match &statement.kind {
-            StatementKind::StorageLive(_)
-            | StatementKind::StorageDead(_)
-            | StatementKind::Nop
-            | StatementKind::TagCheck { .. }
-            | StatementKind::Trust { .. } => Ok(()),
-            StatementKind::SetDropFlag(flag, _) => {
+        match classify_statement(statement) {
+            StatementAction::Inert => Ok(()),
+            StatementAction::DropFlag { flag } => {
                 if self.needs_drop_glue() {
                     return Err(unsupported(self.name, format!("drop flag {flag}")));
                 }
@@ -798,15 +772,15 @@ impl<M: Module> Lower<'_, '_, M> {
                 // a destructor and its update has no machine meaning.
                 Ok(())
             }
-            StatementKind::Await(state) => {
+            StatementAction::Suspension { state } => {
                 Err(unsupported(self.name, format!("suspension point {state}")))
             }
-            StatementKind::Assign(place, rvalue) => self.assign(place, rvalue),
+            StatementAction::Assign { place, rvalue } => self.assign(place, rvalue),
         }
     }
 
     fn assign(&mut self, place: &Place, rvalue: &Rvalue) -> Result<(), CodegenError> {
-        self.reject_projections(place, "assignment")?;
+        reject_projections(self.name, place, "assignment")?;
         let hint = self.local_type(place.local);
         let value = self.rvalue(rvalue, hint.as_ref())?;
         let (Some(variable), Some(value)) = (self.locals.variable(place.local), value) else {
@@ -902,7 +876,7 @@ impl<M: Module> Lower<'_, '_, M> {
         if unwind.is_some() {
             return Err(unsupported(self.name, "unwind edges"));
         }
-        self.reject_projections(dest, "call destination")?;
+        reject_projections(self.name, dest, "call destination")?;
         if let Callee::Intrinsic(intrinsic) = callee {
             return self.intrinsic(intrinsic, args, dest, next);
         }
@@ -1050,20 +1024,10 @@ impl<M: Module> Lower<'_, '_, M> {
     /// Bodyless declarations such as `extern "C"` functions have no
     /// instance; the caller falls back to an imported symbol.
     fn resolve(&self, callee: &Callee) -> Result<Option<&Instance>, CodegenError> {
-        let Callee::Function {
-            module,
-            name,
-            type_args,
-            ..
-        } = callee
-        else {
+        if !matches!(callee, Callee::Function { .. }) {
             return Err(unsupported(self.name, "callee is not a function item"));
-        };
-        Ok(self.instances.iter().find(|instance| {
-            &instance.body.module == module
-                && &instance.body.name == name
-                && (type_args.is_empty() || instance.key.types == *type_args)
-        }))
+        }
+        Ok(resolve_instance(self.instances, callee))
     }
 
     /// Signature of an opaque callee, derived from the call site.
@@ -1075,11 +1039,7 @@ impl<M: Module> Lower<'_, '_, M> {
         let mut signature = ir::Signature::new(call_conv(self.target)?);
         for (position, arg) in args.iter().enumerate() {
             let Some(ty) = self.operand_type(arg) else {
-                return Err(CodegenError::InvalidConstant {
-                    instance: self.name.to_owned(),
-                    text: constant_text(arg),
-                    ty: format!("argument {position} of an opaque callee"),
-                });
+                return Err(opaque_argument_constant(self.name, position, arg));
             };
             let layout = layout_of(&ty, self.target).map_err(|_| unsupported_type(&ty))?;
             if let Some(clif) = cranelift_type(&layout, self.target, self.name)? {
@@ -1096,10 +1056,7 @@ impl<M: Module> Lower<'_, '_, M> {
     }
 
     fn block(&self, index: BlockId) -> Result<ir::Block, CodegenError> {
-        self.blocks
-            .get(index)
-            .copied()
-            .ok_or_else(|| unsupported(self.name, format!("missing block {index}")))
+        block_ref(self.blocks, index, self.name)
     }
 
     fn rvalue(
@@ -1111,11 +1068,13 @@ impl<M: Module> Lower<'_, '_, M> {
             Rvalue::Use(operand) => self.operand(operand, hint).map(Some),
             Rvalue::Copy(place) | Rvalue::Move(place) => self.place(place).map(Some),
             Rvalue::BinaryOp(op, lhs, rhs) => {
-                let ty = self
-                    .operand_type(lhs)
-                    .or_else(|| self.operand_type(rhs))
-                    .or_else(|| hint.cloned())
-                    .ok_or_else(|| unsupported(self.name, format!("untyped binary {op:?}")))?;
+                let ty = binary_operand_ty(
+                    self.operand_type(lhs),
+                    self.operand_type(rhs),
+                    hint,
+                    self.name,
+                    op,
+                )?;
                 let left = self.operand(lhs, Some(&ty))?;
                 let right = self.operand(rhs, Some(&ty))?;
                 self.binary(*op, left, right, &ty).map(Some)
@@ -1170,11 +1129,7 @@ impl<M: Module> Lower<'_, '_, M> {
             Operand::Copy(place) | Operand::Move(place) => self.place(place),
             Operand::Constant(text) => {
                 let Some(ty) = hint else {
-                    return Err(CodegenError::InvalidConstant {
-                        instance: self.name.to_owned(),
-                        text: text.clone(),
-                        ty: "unknown".to_owned(),
-                    });
+                    return Err(untyped_constant(self.name, text));
                 };
                 constant::constant(self.builder, text, ty, self.target, self.name)
             }
@@ -1186,24 +1141,11 @@ impl<M: Module> Lower<'_, '_, M> {
     }
 
     fn place(&mut self, place: &Place) -> Result<Value, CodegenError> {
-        self.reject_projections(place, "operand")?;
+        reject_projections(self.name, place, "operand")?;
         let Some(variable) = self.locals.variable(place.local) else {
-            return Err(unsupported(
-                self.name,
-                format!("local {} has no register storage", place.local),
-            ));
+            return Err(no_register_storage(self.name, place.local));
         };
         Ok(self.builder.use_var(variable))
-    }
-
-    fn reject_projections(&self, place: &Place, what: &str) -> Result<(), CodegenError> {
-        if place.projections.is_empty() {
-            return Ok(());
-        }
-        Err(unsupported(
-            self.name,
-            format!("{what} through {} projection(s)", place.projections.len()),
-        ))
     }
 
     fn binary(
@@ -1438,6 +1380,34 @@ impl<M: Module> Lower<'_, '_, M> {
 impl<M: Module> BodyLocals for Lower<'_, '_, M> {
     fn body(&self) -> &Body {
         self.body
+    }
+}
+
+impl<M: Module> BlockSink for Lower<'_, '_, M> {
+    type BlockRef = ir::Block;
+
+    fn position(&mut self, index: usize, block: Self::BlockRef) -> Result<(), CodegenError> {
+        self.builder.switch_to_block(block);
+        if index == 0
+            && let Some(profile_id) = self.profile_id
+        {
+            emit_profile_hit(
+                self.module,
+                self.builder,
+                profile_id,
+                self.target,
+                self.name,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn statement(&mut self, statement: &Statement) -> Result<(), CodegenError> {
+        Lower::statement(self, statement)
+    }
+
+    fn terminator(&mut self, terminator: &Terminator) -> Result<(), CodegenError> {
+        Lower::terminator(self, terminator)
     }
 }
 

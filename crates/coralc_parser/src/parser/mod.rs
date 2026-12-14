@@ -290,70 +290,81 @@ impl<'a> Parser<'a> {
         self.push(diagnostic);
     }
 
-    fn expected_ident(&mut self) {
+    /// Reports an expected-element error, choosing the EOF message id at end of input.
+    fn expected_element(&mut self, eof_message_id: &'static str, message_id: &'static str) {
         let token = self.current();
         let diagnostic = if token.is_eof() {
-            self.error(messages::PARSE_EXPECTED_IDENTIFIER_EOF, token.span)
+            self.error(eof_message_id, token.span)
         } else {
-            self.error(messages::PARSE_EXPECTED_IDENTIFIER, token.span)
+            self.error(message_id, token.span)
                 .with_arg("found", self.found_arg())
         };
         self.push(diagnostic);
+    }
+
+    fn expected_ident(&mut self) {
+        self.expected_element(
+            messages::PARSE_EXPECTED_IDENTIFIER_EOF,
+            messages::PARSE_EXPECTED_IDENTIFIER,
+        );
     }
 
     fn expected_type(&mut self) {
-        let token = self.current();
-        let diagnostic = if token.is_eof() {
-            self.error(messages::PARSE_EXPECTED_TYPE_EOF, token.span)
-        } else {
-            self.error(messages::PARSE_EXPECTED_TYPE, token.span)
-                .with_arg("found", self.found_arg())
-        };
-        self.push(diagnostic);
+        self.expected_element(
+            messages::PARSE_EXPECTED_TYPE_EOF,
+            messages::PARSE_EXPECTED_TYPE,
+        );
     }
 
     fn expected_expression(&mut self) {
-        let token = self.current();
-        let diagnostic = if token.is_eof() {
-            self.error(messages::PARSE_EXPECTED_EXPRESSION_EOF, token.span)
-        } else {
-            self.error(messages::PARSE_EXPECTED_EXPRESSION, token.span)
-                .with_arg("found", self.found_arg())
-        };
-        self.push(diagnostic);
+        self.expected_element(
+            messages::PARSE_EXPECTED_EXPRESSION_EOF,
+            messages::PARSE_EXPECTED_EXPRESSION,
+        );
     }
 
     fn expected_pattern(&mut self) {
-        let token = self.current();
-        let diagnostic = if token.is_eof() {
-            self.error(messages::PARSE_EXPECTED_PATTERN_EOF, token.span)
-        } else {
-            self.error(messages::PARSE_EXPECTED_PATTERN, token.span)
-                .with_arg("found", self.found_arg())
-        };
-        self.push(diagnostic);
+        self.expected_element(
+            messages::PARSE_EXPECTED_PATTERN_EOF,
+            messages::PARSE_EXPECTED_PATTERN,
+        );
     }
 
     fn expected_item(&mut self) {
-        let token = self.current();
-        let diagnostic = if token.is_eof() {
-            self.error(messages::PARSE_EXPECTED_ITEM_EOF, token.span)
-        } else {
-            self.error(messages::PARSE_EXPECTED_ITEM, token.span)
-                .with_arg("found", self.found_arg())
-        };
-        self.push(diagnostic);
+        self.expected_element(
+            messages::PARSE_EXPECTED_ITEM_EOF,
+            messages::PARSE_EXPECTED_ITEM,
+        );
     }
 
     fn expected_tag(&mut self) {
-        let token = self.current();
-        let diagnostic = if token.is_eof() {
-            self.error(messages::PARSE_EXPECTED_TAG_EOF, token.span)
-        } else {
-            self.error(messages::PARSE_EXPECTED_TAG, token.span)
-                .with_arg("found", self.found_arg())
-        };
-        self.push(diagnostic);
+        self.expected_element(
+            messages::PARSE_EXPECTED_TAG_EOF,
+            messages::PARSE_EXPECTED_TAG,
+        );
+    }
+
+    /// Bumps one token after a stalled iteration; returns true when the loop must stop.
+    fn recover_stall(&mut self, before: (usize, bool)) -> bool {
+        if (self.position, self.pending.is_some()) != before {
+            return false;
+        }
+        if self.at_eof() || self.at_punct(Punct::RBrace) {
+            return true;
+        }
+        self.bump();
+        false
+    }
+
+    /// Parses a leading inner attribute into `items`; returns false when none is next.
+    fn take_inner_attribute(&mut self, items: &mut Vec<Item>) -> bool {
+        if !self.at_inner_attribute_start() {
+            return false;
+        }
+        let attribute = self.parse_attribute(true);
+        let span = attribute.span;
+        items.push(self.node(span, ItemKind::InnerAttribute(attribute)));
+        true
     }
 
     fn expect_punct(&mut self, punct: Punct, expected: &str) -> bool {
@@ -480,10 +491,7 @@ impl<'a> Parser<'a> {
         );
         let mut items = Vec::new();
         while !self.at_eof() {
-            if self.at_inner_attribute_start() {
-                let attribute = self.parse_attribute(true);
-                let span = attribute.span;
-                items.push(self.node(span, ItemKind::InnerAttribute(attribute)));
+            if self.take_inner_attribute(&mut items) {
                 continue;
             }
             let before = (self.position, self.pending.is_some());
@@ -503,21 +511,15 @@ impl<'a> Parser<'a> {
     fn parse_module_items(&mut self) -> Vec<Item> {
         let mut items = Vec::new();
         while !self.at_eof() && !self.at_punct(Punct::RBrace) {
-            if self.at_inner_attribute_start() {
-                let attribute = self.parse_attribute(true);
-                let span = attribute.span;
-                items.push(self.node(span, ItemKind::InnerAttribute(attribute)));
+            if self.take_inner_attribute(&mut items) {
                 continue;
             }
             let before = (self.position, self.pending.is_some());
             if let Some(item) = self.parse_item() {
                 items.push(item);
             }
-            if (self.position, self.pending.is_some()) == before {
-                if self.at_eof() || self.at_punct(Punct::RBrace) {
-                    break;
-                }
-                self.bump();
+            if self.recover_stall(before) {
+                break;
             }
         }
         items

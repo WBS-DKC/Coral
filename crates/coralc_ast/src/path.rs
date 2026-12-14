@@ -22,6 +22,20 @@ pub enum PathIdentKind {
     Crate,
 }
 
+impl PathIdentKind {
+    /// Returns the identifier text this name or path keyword spells.
+    #[must_use]
+    pub fn as_name(&self) -> &str {
+        match self {
+            PathIdentKind::Ident(name) => name,
+            PathIdentKind::SelfValue => "self",
+            PathIdentKind::SelfType => "Self",
+            PathIdentKind::Super => "super",
+            PathIdentKind::Crate => "crate",
+        }
+    }
+}
+
 /// Simple path used by attributes and `use` trees.
 pub type SimplePath = Node<SimplePathKind>;
 

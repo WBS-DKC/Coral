@@ -158,3 +158,15 @@ pub enum GpuError {
     #[error("prefetch requires a unified-memory buffer")]
     NotUnified,
 }
+
+/// Bounds a host-side copy of `requested` bytes against an allocation of
+/// `available` bytes.
+pub(crate) fn check_len(requested: usize, available: usize) -> Result<(), GpuError> {
+    if requested > available {
+        return Err(GpuError::BufferOverrun {
+            requested,
+            available,
+        });
+    }
+    Ok(())
+}

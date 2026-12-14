@@ -49,11 +49,7 @@ impl Parser<'_> {
         let initial = self.current().span;
         let attrs = self.parse_outer_attributes();
         let visibility = self.parse_visibility();
-        let start = attrs
-            .first()
-            .map(|attribute| attribute.span)
-            .or_else(|| visibility.as_ref().map(|visibility| visibility.span))
-            .unwrap_or(initial);
+        let start = attributed_start(&attrs, &visibility, initial);
         let Some((kind, end)) = self.parse_item_kind(attrs, visibility) else {
             self.expected_item();
             if !self.at_eof() {
@@ -465,11 +461,7 @@ impl Parser<'_> {
             let start = self.current().span;
             let attrs = self.parse_outer_attributes();
             let visibility = self.parse_visibility();
-            let start = attrs
-                .first()
-                .map(|attribute| attribute.span)
-                .or_else(|| visibility.as_ref().map(|visibility| visibility.span))
-                .unwrap_or(start);
+            let start = attributed_start(&attrs, &visibility, start);
             let name = self.parse_ident();
             self.expect_punct(Punct::Colon, "`:`");
             let ty = self.parse_type();
@@ -499,11 +491,7 @@ impl Parser<'_> {
             let start = self.current().span;
             let attrs = self.parse_outer_attributes();
             let visibility = self.parse_visibility();
-            let start = attrs
-                .first()
-                .map(|attribute| attribute.span)
-                .or_else(|| visibility.as_ref().map(|visibility| visibility.span))
-                .unwrap_or(start);
+            let start = attributed_start(&attrs, &visibility, start);
             let ty = self.parse_type();
             let end = ty.span;
             fields.push(self.node(
@@ -559,11 +547,7 @@ impl Parser<'_> {
         let initial = self.current().span;
         let attrs = self.parse_outer_attributes();
         let visibility = self.parse_visibility();
-        let start = attrs
-            .first()
-            .map(|attribute| attribute.span)
-            .or_else(|| visibility.as_ref().map(|visibility| visibility.span))
-            .unwrap_or(initial);
+        let start = attributed_start(&attrs, &visibility, initial);
         let name = self.parse_ident();
         let (fields, end) = if self.at_punct(Punct::LParen) {
             let (fields, close) = self.parse_tuple_fields();
@@ -629,11 +613,8 @@ impl Parser<'_> {
             if let Some(item) = self.parse_trait_item() {
                 items.push(item);
             }
-            if (self.position, self.pending.is_some()) == before {
-                if self.at_punct(Punct::RBrace) || self.at_eof() {
-                    break;
-                }
-                self.bump();
+            if self.recover_stall(before) {
+                break;
             }
         }
         let close = self.current().span;
@@ -757,11 +738,8 @@ impl Parser<'_> {
             if let Some(item) = self.parse_impl_item() {
                 items.push(item);
             }
-            if (self.position, self.pending.is_some()) == before {
-                if self.at_punct(Punct::RBrace) || self.at_eof() {
-                    break;
-                }
-                self.bump();
+            if self.recover_stall(before) {
+                break;
             }
         }
         let close = self.current().span;
@@ -792,11 +770,7 @@ impl Parser<'_> {
         let initial = self.current().span;
         let attrs = self.parse_outer_attributes();
         let visibility = self.parse_visibility();
-        let start = attrs
-            .first()
-            .map(|attribute| attribute.span)
-            .or_else(|| visibility.as_ref().map(|visibility| visibility.span))
-            .unwrap_or(initial);
+        let start = attributed_start(&attrs, &visibility, initial);
         if self.at_keyword(Keyword::Fn)
             || self.at_keyword(Keyword::Async)
             || self.at_keyword(Keyword::Extern)
@@ -1172,11 +1146,8 @@ impl Parser<'_> {
             if let Some(item) = self.parse_extern_item() {
                 items.push(item);
             }
-            if (self.position, self.pending.is_some()) == before {
-                if self.at_punct(Punct::RBrace) || self.at_eof() {
-                    break;
-                }
-                self.bump();
+            if self.recover_stall(before) {
+                break;
             }
         }
         let close = self.current().span;
@@ -1272,11 +1243,8 @@ impl Parser<'_> {
                     },
                 ));
             }
-            if (self.position, self.pending.is_some()) == before {
-                if self.at_punct(Punct::RBrace) || self.at_eof() {
-                    break;
-                }
-                self.bump();
+            if self.recover_stall(before) {
+                break;
             }
         }
         let close = self.current().span;
@@ -1321,13 +1289,16 @@ impl Parser<'_> {
     }
 }
 
+/// Earliest span among attributes, visibility and the fallback token.
+fn attributed_start(attrs: &[Attribute], visibility: &Option<Visibility>, fallback: Span) -> Span {
+    attrs
+        .first()
+        .map(|attribute| attribute.span)
+        .or_else(|| visibility.as_ref().map(|visibility| visibility.span))
+        .unwrap_or(fallback)
+}
+
 fn path_ident_to_ident(parser: &mut Parser<'_>, path_ident: &PathIdent) -> Ident {
-    let name = match &path_ident.kind {
-        PathIdentKind::Ident(name) => name.clone(),
-        PathIdentKind::SelfValue => "self".to_owned(),
-        PathIdentKind::SelfType => "Self".to_owned(),
-        PathIdentKind::Super => "super".to_owned(),
-        PathIdentKind::Crate => "crate".to_owned(),
-    };
+    let name = path_ident.kind.as_name().to_owned();
     parser.node(path_ident.span, IdentKind { name })
 }

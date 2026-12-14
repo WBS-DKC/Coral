@@ -338,16 +338,20 @@ impl Module {
         self.intern(TypeKey::Function(ret, params.to_vec()))
     }
 
+    /// Id of an already-interned constant of type `key` holding `value`.
+    fn cached_const(&self, key: u32, value: u64) -> Option<u32> {
+        self.const_cache
+            .iter()
+            .find(|(ty, existing, _)| *ty == key && *existing == value)
+            .map(|(_, _, id)| *id)
+    }
+
     /// Interned integer constant; `bits` carries the value bit pattern of the
     /// declared width (two's complement for signed types).
     pub(crate) fn const_int(&mut self, bits: u32, signed: bool, value: u64) -> u32 {
         let key = self.int(bits, signed);
-        if let Some((_, _, id)) = self
-            .const_cache
-            .iter()
-            .find(|(ty, existing, _)| *ty == key && *existing == value)
-        {
-            return *id;
+        if let Some(id) = self.cached_const(key, value) {
+            return id;
         }
         let id = self.id();
         let mut operands = vec![key, id];
@@ -390,12 +394,8 @@ impl Module {
     /// Interned float constant from its bit pattern.
     pub(crate) fn const_float(&mut self, bits: u32, value: u64) -> u32 {
         let key = self.float(bits);
-        if let Some((_, _, id)) = self
-            .const_cache
-            .iter()
-            .find(|(ty, existing, _)| *ty == key && *existing == value)
-        {
-            return *id;
+        if let Some(id) = self.cached_const(key, value) {
+            return id;
         }
         let id = self.id();
         let mut operands = vec![key, id];

@@ -101,6 +101,26 @@ fn flatten(tree: &UseTree, inherited: &[PathIdent], inherited_leading: bool, out
     }
 }
 
+/// Resolves a `use` module prefix; outer `None` means a failure was already reported.
+fn resolve_module_or_report(
+    resolver: &mut Resolver,
+    module: ModuleId,
+    entry: &Entry,
+    display_path: &str,
+) -> Option<Option<ModuleId>> {
+    match resolver.resolve_module(module, entry.leading, &entry.segments) {
+        Ok(path) => Some(path),
+        Err(UseError::Unknown) => {
+            report_unknown(resolver, entry.span, display_path.to_owned());
+            None
+        }
+        Err(UseError::Private(private_name)) => {
+            report_private(resolver, entry.span, private_name);
+            None
+        }
+    }
+}
+
 fn resolve_named(
     resolver: &mut Resolver,
     module: ModuleId,
@@ -110,16 +130,8 @@ fn resolve_named(
     alias: Option<UseAlias>,
 ) {
     let full_path = render_path(&entry.segments, entry.leading, Some(&name.kind.name));
-    let module_path = match resolver.resolve_module(module, entry.leading, &entry.segments) {
-        Ok(path) => path,
-        Err(UseError::Unknown) => {
-            report_unknown(resolver, entry.span, full_path);
-            return;
-        }
-        Err(UseError::Private(private_name)) => {
-            report_private(resolver, entry.span, private_name);
-            return;
-        }
+    let Some(module_path) = resolve_module_or_report(resolver, module, entry, &full_path) else {
+        return;
     };
 
     let bind_name = match &alias {
@@ -203,16 +215,8 @@ fn resolve_glob(
         report_unknown(resolver, entry.span, path);
         return;
     }
-    let target_module = match resolver.resolve_module(module, entry.leading, &entry.segments) {
-        Ok(path) => path,
-        Err(UseError::Unknown) => {
-            report_unknown(resolver, entry.span, path);
-            return;
-        }
-        Err(UseError::Private(private_name)) => {
-            report_private(resolver, entry.span, private_name);
-            return;
-        }
+    let Some(target_module) = resolve_module_or_report(resolver, module, entry, &path) else {
+        return;
     };
     let Some(target_module) = target_module else {
         return;
@@ -274,13 +278,7 @@ fn render_path(segments: &[PathIdent], leading: bool, tail: Option<&str>) -> Str
 }
 
 fn render_segment(segment: &PathIdent) -> String {
-    match &segment.kind {
-        PathIdentKind::Ident(name) => name.clone(),
-        PathIdentKind::SelfValue => "self".to_owned(),
-        PathIdentKind::SelfType => "Self".to_owned(),
-        PathIdentKind::Super => "super".to_owned(),
-        PathIdentKind::Crate => "crate".to_owned(),
-    }
+    segment.kind.as_name().to_owned()
 }
 
 impl Resolver {
@@ -440,10 +438,7 @@ impl Resolver {
         span: Span,
     ) {
         let key = normalize(&name);
-        let collides_with_definition = self.module(module).definitions.iter().any(|id| {
-            let definition = &self.definitions[id.get() as usize];
-            definition.namespace() == namespace && normalize(&definition.name) == key
-        });
+        let collides_with_definition = self.defines_in_namespace(module, namespace, &key);
         if collides_with_definition {
             report_duplicate(self, namespace, &name, span);
             return;
@@ -489,14 +484,12 @@ impl Resolver {
         span: Span,
     ) {
         let key = normalize(&name);
-        let exists = self.module(module).definitions.iter().any(|id| {
-            let definition = &self.definitions[id.get() as usize];
-            definition.namespace() == namespace && normalize(&definition.name) == key
-        }) || self
-            .module(module)
-            .imports
-            .iter()
-            .any(|import| import.namespace == namespace && normalize(&import.name) == key);
+        let exists = self.defines_in_namespace(module, namespace, &key)
+            || self
+                .module(module)
+                .imports
+                .iter()
+                .any(|import| import.namespace == namespace && normalize(&import.name) == key);
         if exists {
             return;
         }

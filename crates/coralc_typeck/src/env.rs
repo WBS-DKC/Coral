@@ -285,7 +285,8 @@ impl ItemTable {
     }
 }
 
-fn path_ident_name(ident: &PathIdentKind) -> String {
+/// Renders a path ident as its source name.
+pub(crate) fn path_ident_name(ident: &PathIdentKind) -> String {
     match ident {
         PathIdentKind::Ident(name) => name.clone(),
         PathIdentKind::SelfValue => "self".to_owned(),

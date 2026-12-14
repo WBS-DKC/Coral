@@ -1501,18 +1501,7 @@ fn run_jit_program(
     if options.profile {
         // Tier-0 calls link through trampoline aliases; reserve every entry
         // before compiling so the JIT can bind the imports (design §12.5).
-        for instance in &mono.instances {
-            let mangled = coralc_codegen_cranelift::mangle(&instance.symbol);
-            let entry = registry
-                .reserve(&mangled)
-                .with_context(|| format!("reserving the trampoline of `{mangled}`"))?;
-            let alias = coralc_codegen_cranelift::trampoline_alias(&mangled);
-            let alias: &'static str = Box::leak(alias.into_boxed_str());
-            hosts.push(coralc_codegen_cranelift::HostSymbol {
-                name: alias,
-                address: entry,
-            });
-        }
+        hosts.extend(reserve_trampolines(&registry, &mono)?);
     }
     let program = coralc_codegen_cranelift::compile_jit(&mono, &host, tier, &hosts, options)
         .context("compiling JIT code")?;
@@ -1936,10 +1925,6 @@ fn reload_once(
 
 /// Host symbols of a trampoline-routed image: the runtime implementations
 /// plus one reserved trampoline alias per instance.
-///
-/// Alias names must outlive the JIT module (`JITBuilder::symbol` borrows them),
-/// so they are leaked deliberately; the count is bounded by the instance set
-/// of one reload attempt.
 fn provision_trampolines(
     registry: &coralrt_jit::Registry,
     mono: &coralc_mono::MonoOutput,
@@ -1948,6 +1933,21 @@ fn provision_trampolines(
         .into_iter()
         .map(|(name, address)| coralc_codegen_cranelift::HostSymbol { name, address })
         .collect();
+    hosts.extend(reserve_trampolines(registry, mono)?);
+    Ok(hosts)
+}
+
+/// Reserves one trampoline entry per mono instance and returns the alias
+/// symbols that bind to them (design §12.5).
+///
+/// Alias names must outlive the JIT module (`JITBuilder::symbol` borrows
+/// them), so they are leaked deliberately; the count is bounded by the
+/// instance set of one compilation or reload attempt.
+fn reserve_trampolines(
+    registry: &coralrt_jit::Registry,
+    mono: &coralc_mono::MonoOutput,
+) -> Result<Vec<coralc_codegen_cranelift::HostSymbol<'static>>> {
+    let mut entries = Vec::new();
     for instance in &mono.instances {
         let mangled = coralc_codegen_cranelift::mangle(&instance.symbol);
         let entry = registry
@@ -1955,12 +1955,12 @@ fn provision_trampolines(
             .with_context(|| format!("reserving the trampoline of `{mangled}`"))?;
         let alias = coralc_codegen_cranelift::trampoline_alias(&mangled);
         let alias: &'static str = Box::leak(alias.into_boxed_str());
-        hosts.push(coralc_codegen_cranelift::HostSymbol {
+        entries.push(coralc_codegen_cranelift::HostSymbol {
             name: alias,
             address: entry,
         });
     }
-    Ok(hosts)
+    Ok(entries)
 }
 
 /// Digest of the ABI surface a program image exposes: every instance symbol

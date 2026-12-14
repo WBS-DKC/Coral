@@ -287,6 +287,14 @@ impl Resolver {
         &self.module(id).path
     }
 
+    /// Returns whether `module` already holds a definition of `key` in `namespace`.
+    fn defines_in_namespace(&self, module: ModuleId, namespace: Namespace, key: &str) -> bool {
+        self.module(module).definitions.iter().any(|id| {
+            let definition = &self.definitions[id.get() as usize];
+            definition.namespace() == namespace && normalize(&definition.name) == key
+        })
+    }
+
     fn collect_items(&mut self, module: ModuleId, items: &[HirItem]) {
         for item in items {
             match &item.kind {
@@ -475,10 +483,7 @@ impl Resolver {
     ) -> Option<DefId> {
         let namespace = kind.namespace();
         let key = normalize(&name.kind.name);
-        let duplicate = self.module(module).definitions.iter().any(|id| {
-            let existing = &self.definitions[id.get() as usize];
-            existing.namespace() == namespace && normalize(&existing.name) == key
-        });
+        let duplicate = self.defines_in_namespace(module, namespace, &key);
         if duplicate {
             // The macro expander already owns duplicate reporting for the
             // macro namespace; the resolver still keeps the first definition.

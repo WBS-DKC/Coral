@@ -13,13 +13,13 @@ use coralc_ast::node::Literal;
 use coralc_ast::path::{ExprPath, ExprPathKind, PathIdentKind};
 use coralc_diag::{Diagnostic, messages};
 use coralc_hir::hir::{
-    HirBlock, HirClosureBody, HirCrate, HirElseBranchKind, HirExpr, HirExprKind, HirImplItemKind,
-    HirItem, HirItemKind, HirMatchArm, HirModuleBody, HirStmtKind, HirStructExprFieldValue,
+    HirBlock, HirClosureBody, HirCrate, HirExpr, HirExprKind, HirImplItemKind, HirItem,
+    HirItemKind, HirMatchArm, HirModuleBody, HirStmtKind, HirStructExprFieldValue,
     HirTraitItemKind,
 };
 use coralc_lexer::token::LiteralKind as LexicalLiteralKind;
 
-use crate::construct::parse_int_constant;
+use crate::construct::{HirWalk, parse_int_constant};
 use crate::index::TagIndex;
 
 /// Evaluated constant value.
@@ -141,11 +141,7 @@ impl Checker {
             } => {
                 self.expr(condition);
                 self.block(then_branch);
-                match else_branch.as_ref().map(|branch| &branch.kind) {
-                    Some(HirElseBranchKind::If(inner)) => self.expr(inner),
-                    Some(HirElseBranchKind::Block(block)) => self.block(block),
-                    None => {}
-                }
+                self.walk_else(else_branch);
             }
             HirExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
@@ -342,6 +338,16 @@ impl Checker {
             (Value::Int(left), Value::Int(right)) => int_binary(op, left, right),
             _ => Outcome::NotConst,
         }
+    }
+}
+
+impl HirWalk for Checker {
+    fn walk_expr(&mut self, expr: &HirExpr) {
+        self.expr(expr);
+    }
+
+    fn walk_block(&mut self, block: &HirBlock) {
+        self.block(block);
     }
 }
 
