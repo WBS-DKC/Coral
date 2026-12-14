@@ -2405,6 +2405,89 @@ mod jit_cache {
             stderr(&auto)
         );
     }
+
+    #[test]
+    #[cfg_attr(
+        all(target_os = "macos", target_arch = "aarch64"),
+        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
+    )]
+    fn the_cache_defaults_to_the_entry_directory() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(&dir, "default_cache.coral", PROGRAM);
+        let default_dir = dir.path().join(".coral").join("jit-cache");
+        let first = run(&["--emit=run", &path]);
+        assert_eq!(first.status.code(), Some(21), "stderr: {}", stderr(&first));
+        assert!(
+            default_dir.is_dir(),
+            "the fixed tier caches next to the source by default: {}",
+            stderr(&first)
+        );
+        assert_eq!(entry_files(&default_dir).len(), 1);
+        let second = run_with_env(&["--emit=run", &path], "CORAL_LOG", "debug");
+        assert_eq!(
+            second.status.code(),
+            Some(21),
+            "stderr: {}",
+            stderr(&second)
+        );
+        assert!(
+            stderr(&second).contains("loaded the program from the JIT cache"),
+            "the default directory is reused: {}",
+            stderr(&second)
+        );
+    }
+
+    #[test]
+    fn no_jit_cache_disables_the_default_directory() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(&dir, "uncached.coral", PROGRAM);
+        let first = run(&["--emit=run", "--no-jit-cache", &path]);
+        assert_eq!(first.status.code(), Some(21), "stderr: {}", stderr(&first));
+        assert!(
+            !dir.path().join(".coral").exists(),
+            "no cache directory may be created: {}",
+            stderr(&first)
+        );
+        let conflict = run(&[
+            "--emit=run",
+            "--no-jit-cache",
+            "--jit-cache-dir",
+            "cache",
+            &path,
+        ]);
+        assert_eq!(conflict.status.code(), Some(2));
+        assert!(
+            stderr(&conflict)
+                .contains("`--no-jit-cache` cannot be combined with `--jit-cache-dir`"),
+            "stderr: {}",
+            stderr(&conflict)
+        );
+        let check = run(&["--check", "--no-jit-cache", &path]);
+        assert_eq!(check.status.code(), Some(2));
+        assert!(
+            stderr(&check).contains("`--no-jit-cache` requires `--emit=run`"),
+            "stderr: {}",
+            stderr(&check)
+        );
+    }
+
+    #[test]
+    fn the_auto_tier_never_uses_the_default_cache() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(&dir, "auto_cache.coral", PROGRAM);
+        let output = run(&["--emit=run", "--jit-tier=auto", &path]);
+        assert_eq!(
+            output.status.code(),
+            Some(21),
+            "stderr: {}",
+            stderr(&output)
+        );
+        assert!(
+            !dir.path().join(".coral").exists(),
+            "instrumented images are session-specific: {}",
+            stderr(&output)
+        );
+    }
 }
 
 mod multi_file {

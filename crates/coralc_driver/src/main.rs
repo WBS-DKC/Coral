@@ -930,10 +930,33 @@ fn run_mono(
 /// hot functions (compiler design §12.8). With `--watch` the session instead
 /// hot-reloads recompiled source through versioned commits (§12.6).
 ///
-/// With `--jit-cache-dir` a fixed tier persists its object image: an entry
-/// whose key (source, toolchain, target, CPU features, config tags,
-/// dependencies, tier, layout) matches is relocated and run directly, and a
-/// miss recompiles and stores a fresh entry (§12.7).
+/// With `--jit-cache-dir` (or the default `.coral/jit-cache` next to the
+/// entry file) a fixed tier persists its object image: an entry whose key
+/// (source, toolchain, target, CPU features, config tags, dependencies,
+/// tier, layout) matches is relocated and run directly, and a miss
+/// recompiles and stores a fresh entry (§12.7). The store prunes the
+/// directory back to its entry/byte limits, and `--no-jit-cache` disables
+/// the default directory entirely.
+/// JIT cache directory of this session (§12.7).
+///
+/// An explicit `--jit-cache-dir` wins; otherwise fixed-tier runs default to
+/// `.coral/jit-cache` next to the entry file. Watch sessions and the auto
+/// tier never cache — reloaded versions bypass the cache and instrumented
+/// tier-0 images are session-specific — and `--no-jit-cache` disables the
+/// default directory.
+fn effective_jit_cache_dir(cli: &Cli) -> Option<PathBuf> {
+    if cli.no_jit_cache || cli.watch || cli.jit_tier == JitTierChoice::Auto {
+        return None;
+    }
+    Some(cli.jit_cache_dir.clone().unwrap_or_else(|| {
+        cli.input
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(".coral")
+            .join("jit-cache")
+    }))
+}
+
 fn run_jit_program(
     cli: &Cli,
     mono: coralc_mono::MonoOutput,
@@ -978,7 +1001,8 @@ fn run_jit_program(
             },
         ),
     };
-    let cache = cli.jit_cache_dir.as_ref().map(|dir| {
+    let cache_dir = effective_jit_cache_dir(cli);
+    let cache = cache_dir.as_ref().map(|dir| {
         let config = config_tags(cli).iter().collect::<Vec<_>>().join(",");
         (
             dir,
@@ -1107,10 +1131,13 @@ fn store_cache_entry(
 ) {
     match coralc_codegen_cranelift::compile_object_jit(mono, host, tier) {
         Ok(image) => match jit_cache::write(dir, key, &image.bytes) {
-            Ok(()) => tracing::debug!(
-                path = %jit_cache::entry_path(dir, key).display(),
-                "wrote the JIT cache entry"
-            ),
+            Ok(()) => {
+                jit_cache::prune(dir);
+                tracing::debug!(
+                    path = %jit_cache::entry_path(dir, key).display(),
+                    "wrote the JIT cache entry"
+                );
+            }
             Err(error) => tracing::debug!(%error, "writing the JIT cache entry failed"),
         },
         Err(error) => tracing::debug!(%error, "the cacheable object could not be compiled"),

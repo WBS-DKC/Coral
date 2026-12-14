@@ -144,6 +144,11 @@ pub(crate) struct Cli {
     /// later runs with identical inputs.
     #[arg(long, value_name = "PATH")]
     pub(crate) jit_cache_dir: Option<PathBuf>,
+    /// Disable the persistent JIT cache (`--emit=run`); fixed tiers
+    /// otherwise default to `.coral/jit-cache` next to the source file
+    /// (design §12.7).
+    #[arg(long)]
+    pub(crate) no_jit_cache: bool,
     /// Link an additional precompiled object into the executable, e.g. one
     /// emitted by another Coral backend (repeatable).
     #[arg(long = "link-object", value_name = "PATH")]
@@ -221,6 +226,12 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
             "`--jit-cache-dir` cannot be combined with `--jit-tier=auto`; instrumented tier-0 images are session-specific"
                 .to_owned(),
         );
+    }
+    if cli.no_jit_cache && cli.emit != Some(Emit::Run) {
+        return Err("`--no-jit-cache` requires `--emit=run`".to_owned());
+    }
+    if cli.no_jit_cache && cli.jit_cache_dir.is_some() {
+        return Err("`--no-jit-cache` cannot be combined with `--jit-cache-dir`".to_owned());
     }
     if cli.backend != BackendChoice::Cranelift
         && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe | Emit::Workflow))
@@ -315,6 +326,7 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
             || cli.jit_tier != JitTierChoice::Jit0
             || cli.jit_hot_threshold.is_some()
             || cli.jit_cache_dir.is_some()
+            || cli.no_jit_cache
             || !cli.link_objects.is_empty()
             || !cli.externs.is_empty()
             || cli.keep_going

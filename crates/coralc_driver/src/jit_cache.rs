@@ -92,6 +92,59 @@ pub(crate) fn entry_path(dir: &Path, key: &CacheKey) -> PathBuf {
     dir.join(format!("{}.coraljc", key.as_str()))
 }
 
+/// Maximum number of entries the cache keeps; the oldest are evicted first.
+const MAX_ENTRIES: usize = 64;
+
+/// Maximum total payload bytes the cache keeps.
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Evicts the oldest entries so the directory stays bounded (§12.7).
+///
+/// The cache is an optimization, so a failed sweep never fails the run that
+/// stored the entry; the errors are deliberately swallowed.
+pub(crate) fn prune(dir: &Path) {
+    let _ = prune_with(dir, MAX_ENTRIES, MAX_BYTES);
+}
+
+/// Evicts entries by modification time (oldest first) until both the entry
+/// count and the total byte size are within their limits. Returns the number
+/// of removed files.
+fn prune_with(dir: &Path, max_entries: usize, max_bytes: u64) -> std::io::Result<usize> {
+    let mut entries = Vec::new();
+    let mut total: u64 = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        total = total.saturating_add(metadata.len());
+        let modified = metadata
+            .modified()
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        entries.push((modified, entry.path(), metadata.len()));
+    }
+    if entries.len() <= max_entries && total <= max_bytes {
+        return Ok(0);
+    }
+    entries.sort_by_key(|(modified, _, _)| *modified);
+    let mut removed = 0;
+    let mut count = entries.len();
+    for (_, path, len) in entries {
+        if count <= max_entries && total <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            count -= 1;
+            total = total.saturating_sub(len);
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 fn encode(payload: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(HEADER + payload.len());
     bytes.extend_from_slice(MAGIC);
@@ -276,5 +329,89 @@ mod tests {
         for variant in variants {
             assert!(!baseline.matches(&variant));
         }
+    }
+
+    fn write_sized_entry(dir: &std::path::Path, name: &str, age: std::time::Duration, len: usize) {
+        let path = dir.join(name);
+        fs::write(&path, vec![b'x'; len]).expect("write entry");
+        let file = fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open entry");
+        file.set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::now() - age))
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn prune_evicts_the_oldest_entries_beyond_the_count_limit() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        for (name, minutes) in [("a", 50), ("b", 40), ("c", 30), ("d", 20), ("e", 10)] {
+            write_sized_entry(
+                dir.path(),
+                &format!("{name}.coraljc"),
+                std::time::Duration::from_secs(minutes * 60),
+                8,
+            );
+        }
+        let removed = prune_with(dir.path(), 3, u64::MAX).expect("prune");
+        assert_eq!(removed, 2);
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .expect("cache directory")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, ["c.coraljc", "d.coraljc", "e.coraljc"]);
+    }
+
+    #[test]
+    fn prune_evicts_by_total_size() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        for (name, minutes) in [("old", 30), ("middle", 20), ("new", 10)] {
+            write_sized_entry(
+                dir.path(),
+                &format!("{name}.coraljc"),
+                std::time::Duration::from_secs(minutes * 60),
+                10,
+            );
+        }
+        let removed = prune_with(dir.path(), usize::MAX, 15).expect("prune");
+        assert_eq!(removed, 2);
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .expect("cache directory")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["new.coraljc"]);
+    }
+
+    #[test]
+    fn prune_keeps_entries_within_the_limits() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        write_sized_entry(
+            dir.path(),
+            "a.coraljc",
+            std::time::Duration::from_secs(60),
+            4,
+        );
+        write_sized_entry(
+            dir.path(),
+            "b.coraljc",
+            std::time::Duration::from_secs(30),
+            4,
+        );
+        let removed = prune_with(dir.path(), 2, 8).expect("prune");
+        assert_eq!(removed, 0);
+        assert_eq!(fs::read_dir(dir.path()).expect("cache dir").count(), 2);
     }
 }
