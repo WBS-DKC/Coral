@@ -7,7 +7,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::cache::{self, BuildCache};
+use crate::cache::{self, BuildCache, Restore};
 use crate::deps::DepPackage;
 use crate::manifest::{Backend, Resolved};
 
@@ -56,11 +56,18 @@ pub(crate) fn build(
     };
     if let Some(key) = &cache_key {
         match cache.restore(key, &resolved.output) {
-            Ok(true) => {
+            Ok(Restore::Hit) => {
                 cache_log(&format!("hit {key}"));
                 return Ok(BuildOutcome::Success);
             }
-            Ok(false) => cache_log(&format!("miss {key}")),
+            Ok(Restore::Miss) => cache_log(&format!("miss {key}")),
+            Ok(Restore::Poisoned) => {
+                eprintln!(
+                    "coral: warning: build cache entry {key} failed its integrity check \
+                     and was removed (compiler design §16.8)"
+                );
+                cache_log(&format!("miss {key} (poisoned entry removed)"));
+            }
             Err(error) => {
                 eprintln!("coral: warning: {error:#}");
                 cache_log(&format!("miss {key} (restore failed)"));

@@ -15,6 +15,8 @@ pub(crate) enum Emit {
     Ast,
     /// Dump the lowered HIR (debug format, not stable).
     Hir,
+    /// Emit the sealed `.coralmeta` package metadata document as JSON.
+    Metadata,
     /// Emit an HTML API document from doc comments and signatures.
     Doc,
     /// Dump the verified MIR (debug format, not stable).
@@ -175,8 +177,10 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     if cli.emit.is_some() && cli.check {
         return Err("`--check` cannot be combined with `--emit`".to_owned());
     }
-    if cli.output.is_some() && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe)) {
-        return Err("`--output` requires `--emit=obj` or `--emit=exe`".to_owned());
+    if cli.output.is_some() && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe | Emit::Metadata)) {
+        return Err(
+            "`--output` requires `--emit=obj`, `--emit=exe` or `--emit=metadata`".to_owned(),
+        );
     }
     if cli.doc_title.is_some() && cli.emit != Some(Emit::Doc) {
         return Err("`--doc-title` requires `--emit=doc`".to_owned());
@@ -187,6 +191,7 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
             Emit::Tokens
                 | Emit::Ast
                 | Emit::Hir
+                | Emit::Metadata
                 | Emit::Doc
                 | Emit::Mir
                 | Emit::TagState
@@ -248,11 +253,11 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     if cli.backend != BackendChoice::Cranelift
         && !matches!(
             cli.emit,
-            Some(Emit::Obj | Emit::Exe | Emit::Workflow | Emit::OptReport)
+            Some(Emit::Obj | Emit::Exe | Emit::Metadata | Emit::Workflow | Emit::OptReport)
         )
     {
         return Err(
-            "`--backend` requires `--emit=obj`, `--emit=exe`, `--emit=workflow` or `--emit=opt-report`"
+            "`--backend` requires `--emit=obj`, `--emit=exe`, `--emit=metadata`, `--emit=workflow` or `--emit=opt-report`"
                 .to_owned(),
         );
     }

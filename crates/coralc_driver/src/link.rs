@@ -141,6 +141,10 @@ impl Linker {
                 }
                 command.arg("/NOLOGO");
                 command.arg("/ENTRY:mainCRTStartup");
+                // Reproducible builds (design §14.5): hash-based timestamps
+                // instead of the clock, so identical inputs link byte-identical
+                // executables.
+                command.arg("/Brepro");
                 command.arg(format!("/OUT:{}", output.display()));
                 command.args(objects);
                 command.args(libraries);

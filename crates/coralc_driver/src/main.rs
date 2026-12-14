@@ -58,6 +58,28 @@ fn main() -> ExitCode {
             return ExitCode::from(code);
         }
     };
+    // Compiler passes recurse with syntactic depth. The Windows main thread
+    // reserves about 1 MiB of stack, which a legal but deeply nested
+    // expansion (bounded by the §16.3 budgets) exhausts before the nesting
+    // limit is reached; run the compiler on a dedicated stack so the budgets
+    // are the effective limits, not the host thread's stack.
+    match std::thread::Builder::new()
+        .name("coralc".to_owned())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || compile(cli))
+    {
+        Ok(worker) => match worker.join() {
+            Ok(code) => code,
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+        Err(error) => {
+            eprintln!("coralc: cannot spawn the compiler thread: {error}");
+            ExitCode::from(EXIT_ICE)
+        }
+    }
+}
+
+fn compile(cli: Cli) -> ExitCode {
     match catch_unwind(AssertUnwindSafe(|| run(cli))) {
         Ok(Ok(code)) => ExitCode::from(code),
         Ok(Err(error)) => {
@@ -279,6 +301,7 @@ fn run(cli: Cli) -> Result<u8> {
         Some(
             Emit::Ast
                 | Emit::Hir
+                | Emit::Metadata
                 | Emit::Doc
                 | Emit::Mir
                 | Emit::TagState
@@ -340,6 +363,39 @@ fn run(cli: Cli) -> Result<u8> {
                     .write_all(dump.as_bytes())
                     .and_then(|()| stdout.flush())
                     .context("writing HIR dump")?;
+            }
+            Some(Emit::Metadata) => {
+                let Some(krate) = lower_frontend(
+                    &parsed.file,
+                    file,
+                    &cli,
+                    &mut sources,
+                    &localizer,
+                    &locale,
+                    &mut events,
+                )?
+                else {
+                    return Ok(EXIT_DIAGNOSTICS);
+                };
+                let Some(source) = sources.file(file) else {
+                    bail!("source file not registered");
+                };
+                let metadata =
+                    coralc_metadata::build(&krate, source, &metadata_options(&cli, &localizer))
+                        .context("building package metadata")?;
+                let mut payload = metadata.to_json().context("encoding package metadata")?;
+                payload.push('\n');
+                match &cli.output {
+                    Some(path) => fs::write(path, payload.as_bytes())
+                        .with_context(|| format!("writing metadata to {}", path.display()))?,
+                    None => {
+                        let mut stdout = io::stdout().lock();
+                        stdout
+                            .write_all(payload.as_bytes())
+                            .and_then(|()| stdout.flush())
+                            .context("writing metadata JSON")?;
+                    }
+                }
             }
             Some(Emit::Doc) => {
                 let Some(krate) = lower_frontend(
@@ -665,6 +721,79 @@ fn config_tags(cli: &Cli) -> hir_cfg::CfgSet {
         cfg.insert(tag.as_str());
     }
     cfg
+}
+
+/// Cranelift version frozen by the workspace lockfile (design appendix D).
+const CRANELIFT_VERSION: &str = "0.121.0";
+
+/// Build parameters recorded in the emitted `.coralmeta` document.
+///
+/// Every field here is a deterministic function of the command line and the
+/// toolchain build, never of the host environment (design §14.5, §16.3 S6).
+fn metadata_options(cli: &Cli, localizer: &Localizer) -> coralc_metadata::BuildOptions {
+    let mut config_tags: Vec<String> = config_tags(cli).iter().map(str::to_owned).collect();
+    config_tags.sort();
+    let mut by_module = BTreeMap::new();
+    let mut default_backend = match cli.backend {
+        BackendChoice::Cranelift => "cranelift",
+        BackendChoice::Llvm => "llvm",
+        BackendChoice::Mixed => "mixed",
+    }
+    .to_owned();
+    for entry in &cli.backend_map {
+        if let Some((module, backend)) = entry.split_once('=') {
+            if module == "default" {
+                default_backend = backend.to_owned();
+            } else {
+                by_module.insert(module.to_owned(), backend.to_owned());
+            }
+        }
+    }
+    let toolchain = coralc_metadata::Toolchain {
+        rustc: option_env!("CARGO_PKG_RUST_VERSION")
+            .unwrap_or("unknown")
+            .to_owned(),
+        llvm: if cfg!(feature = "llvm") {
+            "llvm-sys 211.0.0".to_owned()
+        } else {
+            "absent".to_owned()
+        },
+        cranelift: CRANELIFT_VERSION.to_owned(),
+        metadata_schema: coralc_metadata::FORMAT_VERSION,
+    };
+    coralc_metadata::BuildOptions {
+        package_id: cli
+            .input
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("coral.package")
+            .to_owned(),
+        package_version: env!("CARGO_PKG_VERSION").to_owned(),
+        edition: "2024".to_owned(),
+        toolchain,
+        config_tags,
+        target: coralc_metadata::Target {
+            triple: cli.target.clone(),
+            cpu_features: Vec::new(),
+            gpu_backends: Vec::new(),
+        },
+        profile: coralc_metadata::Profile {
+            name: if cli.release { "release" } else { "dev" }.to_owned(),
+            opt_level: if cli.release { "2" } else { "0" }.to_owned(),
+            panic: "abort".to_owned(),
+            jit_default: false,
+        },
+        backend: coralc_metadata::Backend {
+            default: default_backend,
+            by_module,
+        },
+        runtime_features: Vec::new(),
+        message_catalog: coralc_metadata::MessageCatalog {
+            version: 1,
+            default_locale: "en-US".to_owned(),
+            locales: localizer.locales().map(str::to_owned).collect(),
+        },
+    }
 }
 
 /// Length-prefixed concatenation of every registered source text.

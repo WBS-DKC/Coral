@@ -1,5 +1,6 @@
 //! `coral` build tool: manifest-driven orchestration of `coralc`.
 
+mod audit;
 mod cache;
 mod deps;
 mod doctor;
@@ -48,6 +49,9 @@ enum Command {
     Fmt(FmtArgs),
     /// Check the toolchain, host target and locale packs.
     Doctor,
+    /// Report dependencies, macros, tag declarations and metadata integrity
+    /// without building (supply-chain audit).
+    Audit(AuditArgs),
 }
 
 /// Options accepted by `build` (and inherited by `run`).
@@ -144,6 +148,23 @@ struct FmtArgs {
     manifest_path: Option<PathBuf>,
 }
 
+#[derive(Debug, clap::Args)]
+struct AuditArgs {
+    /// Build profile to audit (`dev` or `release` unless the manifest
+    /// declares more).
+    #[arg(long, default_value = "dev")]
+    profile: String,
+    /// Target triple; defaults to the manifest's first target, then the host.
+    #[arg(long, value_name = "TRIPLE")]
+    target: Option<String>,
+    /// Enable a custom configuration tag (repeatable).
+    #[arg(long = "tag", value_name = "TAG")]
+    tags: Vec<String>,
+    /// Path to `Coral.toml` (defaults to `./Coral.toml`).
+    #[arg(long, value_name = "PATH")]
+    manifest_path: Option<PathBuf>,
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -174,6 +195,17 @@ fn run(cli: Cli) -> Result<u8> {
         Command::Fmt(args) => run_fmt(args),
         Command::Build(args) => run_build(args, Vec::new(), false),
         Command::Run(args) => run_build(args.build, args.args, true),
+        Command::Audit(args) => {
+            let manifest_path = args
+                .manifest_path
+                .unwrap_or_else(|| PathBuf::from("Coral.toml"));
+            audit::run(
+                &manifest_path,
+                &args.profile,
+                args.target.as_deref(),
+                &args.tags,
+            )
+        }
     }
 }
 

@@ -6,12 +6,12 @@
 //! `format_version` values. Encoded metadata contains no timestamps, absolute
 //! paths or localized text; the checksum covers the canonical JSON encoding.
 
-mod hash;
 mod render;
 
 use std::collections::BTreeMap;
 
 use coralc_hir::hir::{HirCrate, HirItem, HirItemKind, HirModuleBody};
+use coralc_query::hash::sha256_hex;
 use coralc_span::SourceFile;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -70,7 +70,7 @@ impl Metadata {
     pub fn seal(&mut self) -> Result<(), MetadataError> {
         self.checksum.clear();
         let canonical = serde_json::to_string(self)?;
-        self.checksum = hash::hex(canonical.as_bytes());
+        self.checksum = sha256_hex(canonical.as_bytes());
         Ok(())
     }
 
@@ -97,7 +97,7 @@ impl Metadata {
         }
         let expected = std::mem::take(&mut metadata.checksum);
         let canonical = serde_json::to_string(&metadata)?;
-        let actual = hash::hex(canonical.as_bytes());
+        let actual = sha256_hex(canonical.as_bytes());
         if expected != actual {
             return Err(MetadataError::ChecksumMismatch { expected, actual });
         }
@@ -392,7 +392,7 @@ pub fn build(
         package_id: options.package_id.clone(),
         package_version: options.package_version.clone(),
         edition: options.edition.clone(),
-        source_hash: hash::hex(source.text().as_bytes()),
+        source_hash: sha256_hex(source.text().as_bytes()),
         config_tags,
         target,
         profile: options.profile.clone(),
@@ -722,7 +722,7 @@ impl Builder<'_> {
                         visibility: render::render_visibility(&item.visibility),
                         arms: item.arms.len(),
                         kind: "declarative".to_owned(),
-                        definition_hash: hash::hex(material.as_bytes()),
+                        definition_hash: sha256_hex(material.as_bytes()),
                     });
                 }
                 HirItemKind::Impl(item) => {

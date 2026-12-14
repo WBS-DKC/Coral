@@ -91,6 +91,9 @@ fi
 stage "cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
+stage "dependency audit (scripts/audit.sh)"
+bash scripts/audit.sh
+
 stage "cargo clippy"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 

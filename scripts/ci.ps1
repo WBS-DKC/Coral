@@ -114,6 +114,76 @@ Start-Stage "cargo fmt --all -- --check"
 cargo fmt --all -- --check 2>&1 | Tee-Object -FilePath $ciLog -Append | Out-Host
 Assert-LastExit
 
+# Dependency audit (compiler design §16.5, §17.4), mirroring
+# `scripts/audit.sh`: lockfiles match the manifests, no git sources, every
+# registry package is checksummed, and `[workspace.dependencies]` holds only
+# exact pins or path dependencies.
+Start-Stage "dependency audit"
+cargo metadata --locked --format-version 1 2>&1 | Tee-Object -FilePath $ciLog -Append | Out-Null
+Assert-LastExit
+cargo metadata --manifest-path runtime/coralrt_core/Cargo.toml --locked --format-version 1 2>&1 | Tee-Object -FilePath $ciLog -Append | Out-Null
+Assert-LastExit
+
+function Invoke-LockAudit([string]$lockPath) {
+    $state = @{
+        InPackage = $false; Registry = $false; Checksum = $false; Name = "?"
+        Count = 0; Problems = New-Object System.Collections.ArrayList
+    }
+    $flush = {
+        if ($state.InPackage -and $state.Registry -and -not $state.Checksum) {
+            [void]$state.Problems.Add("$($state.Name) is a registry package without a checksum")
+        }
+    }
+    foreach ($line in Get-Content -Path $lockPath) {
+        if ($line -eq '[[package]]') {
+            & $flush
+            $state.InPackage = $true; $state.Registry = $false; $state.Checksum = $false; $state.Name = "?"
+            continue
+        }
+        if (-not $state.InPackage) {
+            continue
+        }
+        if ($line -match '^name = "([^"]+)"') { $state.Name = $Matches[1] }
+        elseif ($line -match '^source = "git\+') { [void]$state.Problems.Add("git source: $line") }
+        elseif ($line -match '^source = "registry\+') { $state.Registry = $true }
+        elseif ($line -match '^checksum = "') { $state.Checksum = $true; $state.Count++ }
+    }
+    & $flush
+    if ($state.Problems.Count -gt 0) {
+        foreach ($problem in $state.Problems) { Write-Host "audit: ${lockPath}: $problem" }
+        throw "dependency audit failed for $lockPath"
+    }
+    Write-Host "| $lockPath | $($state.Count) | PASS |"
+}
+
+Invoke-LockAudit "Cargo.lock"
+Invoke-LockAudit "runtime/coralrt_core/Cargo.lock"
+
+$inSection = $false
+$pinCount = 0
+$pinProblems = New-Object System.Collections.ArrayList
+foreach ($line in Get-Content -Path "Cargo.toml") {
+    if ($line -eq '[workspace.dependencies]') {
+        $inSection = $true
+        continue
+    }
+    if ($inSection -and $line -match '^\[') {
+        $inSection = $false
+    }
+    if ($inSection -and $line -match '^[A-Za-z0-9_-]+ *=') {
+        $pinCount++
+        if ($line -match '^[A-Za-z0-9_-]+ *= *"=') { continue }
+        if ($line -match '\{' -and ($line -match 'version *= *"=' -or $line -match 'path *= *"')) { continue }
+        [void]$pinProblems.Add("not an exact pin or a path dependency: $line")
+    }
+}
+if ($pinProblems.Count -gt 0) {
+    foreach ($problem in $pinProblems) { Write-Host "audit: Cargo.toml: $problem" }
+    throw "dependency audit failed for [workspace.dependencies]"
+}
+Write-Host "workspace dependencies: $pinCount entries, all exact pins or path dependencies"
+Write-Host "dependency audit passed"
+
 Start-Stage "cargo clippy"
 cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | Tee-Object -FilePath $ciLog -Append | Out-Host
 Assert-LastExit
