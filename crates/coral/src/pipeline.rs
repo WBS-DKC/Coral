@@ -1,6 +1,7 @@
 //! Locates `coralc` and runs the build/execute steps.
 
 use std::env;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -137,6 +138,52 @@ pub(crate) fn build(
             None => bail!("`{}` terminated without an exit code", coralc.display()),
         }
     }
+}
+
+/// Renders the package API document to `out_dir/<name>/index.html`.
+///
+/// The driver runs with `--emit=doc`: doc comments and signatures only, no
+/// code generation (design §14.4 “coraldoc extracts doc comments and
+/// signatures; it does not execute code”).
+pub(crate) fn doc(resolved: &Resolved, name: &str, out_dir: &Path) -> Result<u8> {
+    let coralc = coralc_command();
+    let mut command = Command::new(&coralc);
+    command
+        .arg(&resolved.entry)
+        .arg("--emit=doc")
+        .arg("--doc-title")
+        .arg(name);
+    if resolved.release {
+        command.arg("--release");
+    }
+    for tag in &resolved.tags {
+        command.arg("--tag").arg(tag);
+    }
+    let output = command.output().with_context(|| {
+        format!(
+            "failed to spawn `{}`; build it with `cargo build -p coralc_driver` or set `CORALC`",
+            coralc.display()
+        )
+    })?;
+    if !output.status.success() {
+        std::io::stderr()
+            .write_all(&output.stderr)
+            .context("forwarding compiler diagnostics")?;
+        return Ok(output
+            .status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .unwrap_or(super::EXIT_DIAGNOSTICS));
+    }
+    let target = out_dir.join(name).join("index.html");
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create `{}`", parent.display()))?;
+    }
+    std::fs::write(&target, &output.stdout)
+        .with_context(|| format!("cannot write `{}`", target.display()))?;
+    println!("{}", target.display());
+    Ok(super::EXIT_SUCCESS)
 }
 
 /// Runs a built program, forwarding its exit code.

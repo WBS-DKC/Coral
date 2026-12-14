@@ -3273,3 +3273,41 @@ fn workflow_replay_rejects_bad_logs_and_modes() {
         );
     }
 }
+
+#[test]
+fn emit_doc_renders_doc_comments_and_signatures() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(
+        &dir,
+        "api.coral",
+        "/// Adds two numbers.\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n/// A 2D point.\npub struct Point {\n    x: i32,\n    y: i32,\n}\n\nfn main() -> i32 {\n    add(1, 2)\n}\n",
+    );
+    let output = run(&["--emit=doc", "--doc-title", "Demo", &path]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let html = stdout(&output);
+    assert!(html.contains("<title>Coral API: Demo</title>"), "{html}");
+    assert!(
+        html.contains("pub fn add(a: i32, b: i32) -&gt; i32"),
+        "{html}"
+    );
+    assert!(html.contains("Adds two numbers."), "{html}");
+    assert!(html.contains("pub struct Point"), "{html}");
+    assert!(html.contains("A 2D point."), "{html}");
+    assert!(
+        html.contains("Doc comments and signatures extracted"),
+        "{html}"
+    );
+}
+
+#[test]
+fn doc_title_requires_doc_emit() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "ok.coral", "fn main() -> i32 { 0 }\n");
+    let output = run(&["--doc-title", "Demo", &path]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("`--doc-title` requires `--emit=doc`"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}

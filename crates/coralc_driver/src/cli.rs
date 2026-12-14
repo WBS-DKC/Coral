@@ -15,6 +15,8 @@ pub(crate) enum Emit {
     Ast,
     /// Dump the lowered HIR (debug format, not stable).
     Hir,
+    /// Emit an HTML API document from doc comments and signatures.
+    Doc,
     /// Dump the verified MIR (debug format, not stable).
     Mir,
     /// Dump the compile-time tag report (debug format, not stable).
@@ -83,6 +85,9 @@ pub(crate) struct Cli {
     /// Emit a debug or planning artifact.
     #[arg(long, value_enum)]
     pub(crate) emit: Option<Emit>,
+    /// Document title for `--emit=doc` (defaults to the entry file stem).
+    #[arg(long, value_name = "TITLE")]
+    pub(crate) doc_title: Option<String>,
     /// Run front-end checks without emitting code.
     #[arg(long)]
     pub(crate) check: bool,
@@ -171,12 +176,16 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     if cli.output.is_some() && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe)) {
         return Err("`--output` requires `--emit=obj` or `--emit=exe`".to_owned());
     }
+    if cli.doc_title.is_some() && cli.emit != Some(Emit::Doc) {
+        return Err("`--doc-title` requires `--emit=doc`".to_owned());
+    }
     let writes_stdout = matches!(
         cli.emit,
         Some(
             Emit::Tokens
                 | Emit::Ast
                 | Emit::Hir
+                | Emit::Doc
                 | Emit::Mir
                 | Emit::TagState
                 | Emit::Workflow
@@ -319,6 +328,7 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
         let compilation_flag = cli.emit.is_some()
             || cli.check
             || cli.output.is_some()
+            || cli.doc_title.is_some()
             || cli.watch
             || cli.aot_only
             || cli.backend != BackendChoice::Cranelift

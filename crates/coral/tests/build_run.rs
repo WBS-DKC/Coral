@@ -813,3 +813,34 @@ fn fmt_refuses_unlexable_files() {
     let source = fs::read_to_string(dir.path().join("src/broken.coral")).expect("read back");
     assert_eq!(source, broken, "unformattable files stay untouched");
 }
+
+#[test]
+fn doc_generates_html_for_the_package() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(
+        dir.path(),
+        "",
+        "",
+        "/// Doubles a number.\npub fn double(x: i32) -> i32 {\n    x * 2\n}\n\nfn main() -> i32 {\n    double(21)\n}\n",
+    );
+    let output = coral(&["doc"], dir.path());
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        printed.contains("hello") && printed.contains("index.html"),
+        "stdout: {printed}"
+    );
+    let html = fs::read_to_string(dir.path().join(".coral/doc/hello/index.html"))
+        .expect("read generated document");
+    assert!(html.contains("Coral API: hello"), "{html}");
+    assert!(html.contains("pub fn double(x: i32) -&gt; i32"), "{html}");
+    assert!(html.contains("Doubles a number."), "{html}");
+    let output = coral(&["doc", "--output", "docs"], dir.path());
+    assert!(output.status.success(), "custom output dir");
+    assert!(dir.path().join("docs/hello/index.html").is_file());
+}

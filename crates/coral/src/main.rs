@@ -39,6 +39,8 @@ enum Command {
     Build(BuildArgs),
     /// Build the package and run the executable.
     Run(RunArgs),
+    /// Generate an HTML API document from doc comments.
+    Doc(DocArgs),
     /// Format package sources canonically.
     Fmt(FmtArgs),
     /// Check the toolchain, host target and locale packs.
@@ -116,6 +118,16 @@ struct RunArgs {
 }
 
 #[derive(Debug, clap::Args)]
+struct DocArgs {
+    /// Write the document under this directory (defaults to `.coral/doc`).
+    #[arg(long, value_name = "DIR")]
+    output: Option<PathBuf>,
+    /// Path to `Coral.toml` (defaults to `./Coral.toml`).
+    #[arg(long, value_name = "PATH")]
+    manifest_path: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
 struct FmtArgs {
     /// Report files that would change instead of writing them.
     #[arg(long)]
@@ -154,10 +166,41 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Doctor => doctor::run(),
+        Command::Doc(args) => run_doc(args),
         Command::Fmt(args) => run_fmt(args),
         Command::Build(args) => run_build(args, Vec::new(), false),
         Command::Run(args) => run_build(args.build, args.args, true),
     }
+}
+
+fn run_doc(args: DocArgs) -> Result<u8> {
+    let manifest_path = args
+        .manifest_path
+        .unwrap_or_else(|| PathBuf::from("Coral.toml"));
+    let manifest = Manifest::load(&manifest_path)?;
+    let root = match manifest_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let overrides = Overrides {
+        profile: "dev",
+        target: None,
+        backend: None,
+        aot_only: false,
+        output: None,
+        tags: &[],
+        locked: false,
+        offline: false,
+    };
+    let resolved = manifest.resolve(&root, &overrides)?;
+    let name = manifest.package.name.trim().to_owned();
+    if name.is_empty() || name.contains(['/', '\\']) || matches!(name.as_str(), "." | "..") {
+        anyhow::bail!("`package.name` `{name}` cannot name a document directory");
+    }
+    let out_dir = args
+        .output
+        .unwrap_or_else(|| root.join(".coral").join("doc"));
+    pipeline::doc(&resolved, &name, &out_dir)
 }
 
 fn run_fmt(args: FmtArgs) -> Result<u8> {

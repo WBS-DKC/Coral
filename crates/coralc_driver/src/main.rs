@@ -1,6 +1,7 @@
 //! `coralc` command-line driver.
 
 mod cli;
+mod doc;
 mod events;
 mod jit_cache;
 mod link;
@@ -30,7 +31,7 @@ use coralc_hir::cfg as hir_cfg;
 use coralc_hir::{expand, hir};
 use coralc_lexer::{build_token_trees, lex};
 use coralc_query::hash::{Hasher as ContentHasher, fnv1a};
-use coralc_span::{SourceMap, Span};
+use coralc_span::{SourceMap, Sources, Span};
 use coralc_workflow::{
     BackendPolicy, BuildParams, CacheMode, Port, PortKind, TargetPattern, Task, TaskId, Workflow,
     replay::Replay,
@@ -276,7 +277,14 @@ fn run(cli: Cli) -> Result<u8> {
     if matches!(
         cli.emit,
         Some(
-            Emit::Ast | Emit::Hir | Emit::Mir | Emit::TagState | Emit::Obj | Emit::Exe | Emit::Run
+            Emit::Ast
+                | Emit::Hir
+                | Emit::Doc
+                | Emit::Mir
+                | Emit::TagState
+                | Emit::Obj
+                | Emit::Exe
+                | Emit::Run
         )
     ) || check_only
     {
@@ -331,6 +339,33 @@ fn run(cli: Cli) -> Result<u8> {
                     .write_all(dump.as_bytes())
                     .and_then(|()| stdout.flush())
                     .context("writing HIR dump")?;
+            }
+            Some(Emit::Doc) => {
+                let Some(krate) = lower_frontend(
+                    &parsed.file,
+                    file,
+                    &cli,
+                    &mut sources,
+                    &localizer,
+                    &locale,
+                    &mut events,
+                )?
+                else {
+                    return Ok(EXIT_DIAGNOSTICS);
+                };
+                let title = cli.doc_title.clone().unwrap_or_else(|| {
+                    cli.input
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or("coral")
+                        .to_owned()
+                });
+                let html = doc::render(&krate, Sources::Map(&sources), &title);
+                let mut stdout = io::stdout().lock();
+                stdout
+                    .write_all(html.as_bytes())
+                    .and_then(|()| stdout.flush())
+                    .context("writing doc HTML")?;
             }
             Some(Emit::Mir) => {
                 let Some(krate) = lower_frontend(
