@@ -59,7 +59,10 @@ if [[ -n "$llvm_prefix" ]]; then
         llvm_prefix=""
     fi
 else
-    for candidate in /usr/lib/llvm-21 /usr/local/opt/llvm-21 /opt/homebrew/opt/llvm-21; do
+    # Homebrew names the versioned keg `llvm@21`; older formulae and the
+    # Debian layout use `llvm-21`.
+    for candidate in /usr/lib/llvm-21 /usr/local/opt/llvm-21 /opt/homebrew/opt/llvm-21 \
+        /usr/local/opt/llvm@21 /opt/homebrew/opt/llvm@21; do
         if [[ -x "$candidate/bin/llvm-config" ]]; then
             if llvm_usable "$candidate"; then
                 llvm_prefix="$candidate"
@@ -80,6 +83,16 @@ fi
 driver_llvm_args=()
 if [[ -n "$llvm_prefix" ]]; then
     export LLVM_SYS_211_PREFIX="$llvm_prefix"
+    # Homebrew's LLVM lists `-lzstd` among its system libraries, but Apple's
+    # `cc` does not search the Homebrew lib directory.
+    if [[ "$(uname)" == "Darwin" ]]; then
+        homebrew_root="${llvm_prefix%/opt/*}"
+        for library_dir in "$homebrew_root/lib" "$homebrew_root/opt/zstd/lib"; do
+            if [[ -d "$library_dir" ]]; then
+                export RUSTFLAGS="$RUSTFLAGS -L $library_dir"
+            fi
+        done
+    fi
     echo "==> LLVM 21 found at $llvm_prefix: the LLVM backend is part of every stage."
     driver_llvm_args=(-p coralc_driver --features llvm)
 elif [[ -n "$llvm_rejected" ]]; then
