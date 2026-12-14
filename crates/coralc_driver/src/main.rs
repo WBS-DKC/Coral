@@ -32,6 +32,7 @@ use coralc_lexer::{build_token_trees, lex};
 use coralc_span::{SourceMap, Span};
 use coralc_workflow::{
     BackendPolicy, BuildParams, CacheMode, Port, PortKind, TargetPattern, Task, TaskId, Workflow,
+    replay::Replay,
 };
 use events::{EventSession, Role};
 use tracing_subscriber::filter::LevelFilter;
@@ -80,10 +81,53 @@ fn init_logging() {
         .try_init();
 }
 
+/// Replays a recorded `--emit-workflow-events` log (design §3.5.7).
+///
+/// Exits 0 for a replayed build without failures, 1 when the log contains
+/// failed or blocked tasks, and 2 for unreadable or inconsistent logs.
+fn replay_workflow_events(cli: &Cli) -> Result<u8> {
+    let bytes = match fs::read(&cli.input) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!(
+                "coralc: cannot read event log `{}`: {error}",
+                cli.input.display()
+            );
+            return Ok(EXIT_USAGE);
+        }
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        eprintln!(
+            "coralc: event log `{}` is not valid UTF-8",
+            cli.input.display()
+        );
+        return Ok(EXIT_USAGE);
+    };
+    let replay = match Replay::parse(text) {
+        Ok(replay) => replay,
+        Err(error) => {
+            eprintln!("coralc: cannot replay `{}`: {error}", cli.input.display());
+            return Ok(EXIT_USAGE);
+        }
+    };
+    let mut stdout = io::stdout().lock();
+    write!(stdout, "{}", replay.render())
+        .and_then(|()| stdout.flush())
+        .context("writing the replay report")?;
+    Ok(if replay.has_failures() {
+        EXIT_DIAGNOSTICS
+    } else {
+        EXIT_SUCCESS
+    })
+}
+
 fn run(cli: Cli) -> Result<u8> {
     if let Err(message) = cli::validate(&cli) {
         eprintln!("coralc: {message}");
         return Ok(EXIT_USAGE);
+    }
+    if cli.replay_workflow_events {
+        return replay_workflow_events(&cli);
     }
     let localizer = Localizer::builtin().context("loading built-in diagnostics")?;
     let locale = resolve_locale(&localizer, cli.locale.as_deref());

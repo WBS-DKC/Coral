@@ -2941,3 +2941,144 @@ fn workflow_events_reject_incompatible_modes() {
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("--error-format=json"));
 }
+
+fn save_events(dir: &TempDir, name: &str, output: &Output) -> String {
+    let path = dir.path().join(name);
+    fs::write(&path, &output.stdout).expect("write the event log");
+    path.to_str().expect("utf-8 path").to_owned()
+}
+
+#[test]
+fn workflow_replay_reconstructs_the_check_timeline() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "replay.coral", "fn main() -> i32 { 0 }\n");
+    let output = run(&["--check", "--emit-workflow-events", &path]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let log = save_events(&dir, "check-events.ndjson", &output);
+    let replay = run(&["--replay-workflow-events", &log]);
+    assert_eq!(
+        replay.status.code(),
+        Some(0),
+        "a successful build replays cleanly: {}",
+        stderr(&replay)
+    );
+    let text = stdout(&replay);
+    assert!(
+        text.contains(
+            "workflow replay: 9 tasks, 9 finished, 0 cached, 0 pruned, 0 failed, 0 blocked"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("target: host"), "{text}");
+    assert!(text.contains("wall: "), "{text}");
+    assert!(text.contains("(critical path "), "{text}");
+    assert!(text.contains("timeline:"), "{text}");
+    let chain = [
+        "parse_file:replay.coral",
+        "cfg_expand:replay.coral",
+        "expand_macros:replay.coral",
+        "lower_hir",
+        "typeck",
+        "build_mir",
+        "borrowck",
+        "tag_check",
+        "mono_instance",
+    ];
+    let mut position = 0;
+    for id in chain {
+        let at = text
+            .find(id)
+            .unwrap_or_else(|| panic!("`{id}` appears in the timeline: {text}"));
+        assert!(
+            at >= position,
+            "`{id}` must follow the previous task in the reconstructed order: {text}"
+        );
+        position = at;
+    }
+}
+
+#[test]
+fn workflow_replay_replays_failed_builds() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "replay_fail.coral", "fn main() -> i32 { true }\n");
+    let output = run(&["--check", "--emit-workflow-events", &path]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the recorded build failed: {}",
+        stderr(&output)
+    );
+    let log = save_events(&dir, "failed-events.ndjson", &output);
+    let replay = run(&["--replay-workflow-events", &log]);
+    assert_eq!(
+        replay.status.code(),
+        Some(1),
+        "a failed build replays as failed: {}",
+        stderr(&replay)
+    );
+    let text = stdout(&replay);
+    assert!(text.contains("1 failed"), "{text}");
+    assert!(text.contains("4 blocked"), "{text}");
+    assert!(
+        text.contains("failed: typeck [E-TY-002 ty.type_mismatch expected=i32"),
+        "{text}"
+    );
+    assert!(
+        text.contains("blocked: build_mir, borrowck, tag_check, mono_instance"),
+        "{text}"
+    );
+}
+
+#[test]
+fn workflow_replay_rejects_bad_logs_and_modes() {
+    let dir = TempDir::new().expect("temp dir");
+    let bad = dir.path().join("bad.ndjson");
+    fs::write(&bad, "{not an event}\n").expect("write the bad log");
+    let output = run(&[
+        "--replay-workflow-events",
+        bad.to_str().expect("utf-8 path"),
+    ]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot replay"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    let empty = dir.path().join("empty.ndjson");
+    fs::write(&empty, "\n").expect("write the empty log");
+    let output = run(&[
+        "--replay-workflow-events",
+        empty.to_str().expect("utf-8 path"),
+    ]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("the event log is empty"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    let missing = dir.path().join("missing.ndjson");
+    let output = run(&[
+        "--replay-workflow-events",
+        missing.to_str().expect("utf-8 path"),
+    ]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot read event log"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    let source = write(&dir, "replay_usage.coral", "fn main() -> i32 { 0 }\n");
+    for args in [
+        vec!["--check", "--replay-workflow-events", &source],
+        vec!["--emit=run", "--replay-workflow-events", &source],
+        vec!["--replay-workflow-events", "--error-format=json", &source],
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("--replay-workflow-events"),
+            "stderr: {}",
+            stderr(&output)
+        );
+    }
+}

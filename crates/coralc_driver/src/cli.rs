@@ -76,7 +76,8 @@ pub(crate) enum JitTierChoice {
     disable_help_subcommand = true
 )]
 pub(crate) struct Cli {
-    /// Source file to process.
+    /// Source file to process (with `--replay-workflow-events`, the NDJSON
+    /// event log to replay).
     #[arg(value_name = "FILE")]
     pub(crate) input: PathBuf,
     /// Emit a debug or planning artifact.
@@ -135,6 +136,10 @@ pub(crate) struct Cli {
     /// `--emit=exe`, design §3.5.7).
     #[arg(long)]
     pub(crate) emit_workflow_events: bool,
+    /// Replay a recorded Workflow event log and print the reconstructed
+    /// timeline; `FILE` names the NDJSON log (design §3.5.7).
+    #[arg(long)]
+    pub(crate) replay_workflow_events: bool,
     /// Persist fixed-tier JIT images under this directory and reuse them on
     /// later runs with identical inputs.
     #[arg(long, value_name = "PATH")]
@@ -297,6 +302,35 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
             return Err(format!(
                 "`--extern` name `{name}` is declared more than once"
             ));
+        }
+    }
+    if cli.replay_workflow_events {
+        let compilation_flag = cli.emit.is_some()
+            || cli.check
+            || cli.output.is_some()
+            || cli.watch
+            || cli.aot_only
+            || cli.backend != BackendChoice::Cranelift
+            || !cli.backend_map.is_empty()
+            || cli.jit_tier != JitTierChoice::Jit0
+            || cli.jit_hot_threshold.is_some()
+            || cli.jit_cache_dir.is_some()
+            || !cli.link_objects.is_empty()
+            || !cli.externs.is_empty()
+            || cli.keep_going
+            || cli.max_parallel.is_some()
+            || cli.emit_workflow_events;
+        if compilation_flag {
+            return Err(
+                "`--replay-workflow-events` cannot be combined with compilation or emission flags"
+                    .to_owned(),
+            );
+        }
+        if cli.error_format == ErrorFormat::Json {
+            return Err(
+                "`--replay-workflow-events` cannot be combined with `--error-format=json`; both write stdout"
+                    .to_owned(),
+            );
         }
     }
     Ok(())

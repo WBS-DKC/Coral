@@ -150,6 +150,18 @@ impl TaskEvent {
         Self::bare(TaskEventKind::Blocked, task, target, critical_path)
     }
 
+    /// Creates a `cached` event.
+    #[must_use]
+    pub fn cached(task: TaskId, target: impl Into<String>, critical_path: bool) -> Self {
+        Self::bare(TaskEventKind::Cached, task, target, critical_path)
+    }
+
+    /// Creates a `pruned` event.
+    #[must_use]
+    pub fn pruned(task: TaskId, target: impl Into<String>, critical_path: bool) -> Self {
+        Self::bare(TaskEventKind::Pruned, task, target, critical_path)
+    }
+
     /// Serializes the event as one NDJSON line (no trailing newline).
     ///
     /// # Errors
