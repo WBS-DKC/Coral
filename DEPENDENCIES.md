@@ -124,7 +124,7 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | 项 | 冻结版本 | 宿主状态（2026-12-12） | 门禁 |
 | --- | --- | --- | --- |
 | Rust | 1.97.0（edition 2024） | 已安装：rustc/cargo 1.97.0（Windows 与 Linux 测试机一致） | D0 已满足 |
-| LLVM | 21.1.0（`llvm-sys` 211，接受 21.1.x；实测 21.1.8） | Linux 测试机：LLVM 21.1.8 于 `/usr/lib/llvm-21`，静态链接；Windows 宿主：**已部署自建 `/MD` 版 21.1.8** 于 `C:\LLVM-21-md`（方案 C，2026-12-10 实测，全量 CI 通过） | D7 已满足（Windows LLVM 限制已解除，见 《Windows 主机 LLVM 部署指南》（本地文档，不随仓库分发） §6）；设 `LLVM_SYS_211_PREFIX` 启用；D9 设备目标 NVPTX/AMDGPU/SPIRV 已包含在 Windows 自建发行中（Linux 以系统包目标集为准） |
+| LLVM | 21.1.0（`llvm-sys` 211，接受 21.1.x；实测 21.1.8） | Linux 测试机：LLVM 21.1.8 于 `/usr/lib/llvm-21`，静态链接；Windows 宿主：**已部署自建 `/MD` 版 21.1.8** 于 `C:\LLVM-21-md`（方案 C，2026-12-10 实测，全量 CI 通过）；macOS 实机（Apple M5）：Homebrew `llvm@21` 21.1.8 于 `/opt/homebrew/opt/llvm@21`，静态链接（含 `libPolly.a`），2026-12-14 首次纳入 LLVM 特性阶段并全量 CI 通过 | D7 已满足（Windows LLVM 限制已解除，见 《Windows 主机 LLVM 部署指南》（本地文档，不随仓库分发） §6）；设 `LLVM_SYS_211_PREFIX` 启用；D9 设备目标 NVPTX/AMDGPU/SPIRV 已包含在 Windows 自建发行中（Linux 以系统包目标集为准；macOS Homebrew 发行含 637 个静态库，NVPTX/SPIRV 目标可用） |
 | CUDA Toolkit | 13.0.1 | 已安装（`nvcc` v13.0，安装时取消 Visual Studio Integration）；主机 NVIDIA RTX 5060 Laptop、驱动 621.47、CUDA UMD 13.5 | D9 已满足：PTX 由 LLVM NVPTX 生成，`nvcc` 仅用于对照验证，不在产物路径上 |
 | Vulkan | 1.4.304.0 | 运行时可用（instance 1.4.357，设备 API 1.4.303/1.4.357）；本机 3 个 Vulkan 设备端到端验证通过 | D9 已满足：SPIR-V 由自研发射器产出并以结构断言 + 驱动编译/执行验证，未引入 SDK/验证层；无 loader、loader 无 ICD 或无物理设备时按缺失语义跳过 |
 | Metal SDK | macOS 15.4 SDK / Xcode 16.3（设计附录 D） | 未安装（无 macOS 宿主）；策略 B：`coralc` 生成 MSL 交平台工具链产出 AIR | 非 v1 门槛（P3）；macOS 实机到位后接入 |
@@ -133,4 +133,4 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | Ninja | 1.12.1（设计冻结；宿主实测 1.13.2） | 已安装 1.13.2（同上） | 同上 |
 | Python | 3.14.6 | 已安装 3.14.6（LLVM 构建脚本使用） | 已满足 |
 
-LLVM/CUDA/CMake/Ninja 缺失不阻塞 D0；按 `开发路线图.md` §5 在对应阶段门禁处理并记录偏差。CMake/Ninja 原为 D7 门禁，实际接入路径使用系统 LLVM 包，无需二者，偏差异常见 §7 D7 记录。构建/部署环境（host）与目标环境（target）的完整优先级矩阵见 `环境支持矩阵.md`（v0.5.7，已与用户讨论确认）。
+LLVM/CUDA/CMake/Ninja 缺失不阻塞 D0；按 `开发路线图.md` §5 在对应阶段门禁处理并记录偏差。CMake/Ninja 原为 D7 门禁，实际接入路径使用系统 LLVM 包，无需二者，偏差异常见 §7 D7 记录。构建/部署环境（host）与目标环境（target）的完整优先级矩阵见 `环境支持矩阵.md`（v0.5.8，已与用户讨论确认）。
