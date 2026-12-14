@@ -1142,7 +1142,7 @@ fn hybrid_exe_image(
     }
     let host = coralc_codegen_cranelift::host_target().context("detecting the host target")?;
     let target = match &cli.target {
-        Some(triple) => coralc_codegen::Target::new(triple.clone())
+        Some(triple) => Target::new(triple.clone())
             .with_context(|| format!("target `{triple}` is outside the shared target table"))?,
         None => host.clone(),
     };

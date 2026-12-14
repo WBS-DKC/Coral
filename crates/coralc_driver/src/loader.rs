@@ -82,7 +82,7 @@ struct LoadState<'a> {
     sources: &'a mut SourceMap,
     diagnostics: Vec<Diagnostic>,
     stack: Vec<PathBuf>,
-    /// First free [`coralc_hir::hir::HirId`] for the next spliced unit.
+    /// First free [`HirId`] for the next spliced unit.
     next_id: u32,
 }
 
@@ -198,7 +198,7 @@ fn load_unit(
 }
 
 /// Runs the entry front end (lex, parse, cfg, expand, lower) on one unit.
-fn lower_unit(file: coralc_span::FileId, ctx: &LoadCtx, state: &mut LoadState<'_>) -> Vec<HirItem> {
+fn lower_unit(file: FileId, ctx: &LoadCtx, state: &mut LoadState<'_>) -> Vec<HirItem> {
     let Some(source) = state.sources.file(file) else {
         return Vec::new();
     };

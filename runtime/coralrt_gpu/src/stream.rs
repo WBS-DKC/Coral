@@ -125,7 +125,7 @@ impl Stream {
     /// The handle belongs to this stream: callers must not destroy it and
     /// must not use it after the stream is dropped.
     #[must_use]
-    pub fn raw_stream(&self) -> *mut std::ffi::c_void {
+    pub fn raw_stream(&self) -> *mut c_void {
         self.handle
     }
 
@@ -459,7 +459,7 @@ impl Event {
     /// The handle belongs to this event: callers must not destroy it and
     /// must not use it after the event is dropped.
     #[must_use]
-    pub fn raw_event(&self) -> *mut std::ffi::c_void {
+    pub fn raw_event(&self) -> *mut c_void {
         self.handle
     }
 
