@@ -124,6 +124,32 @@ struct Slot {
 pub fn load_object(
     bytes: &[u8],
     entry_symbol: &str,
+    resolve: impl FnMut(&str) -> Option<usize>,
+) -> Result<CachedImage, ImageError> {
+    load_object_with_entry(bytes, Some(entry_symbol), resolve)
+}
+
+/// Loads `bytes` into executable memory without requiring an entry symbol.
+///
+/// Build-time JIT images embedded into AOT executables carry only the
+/// `#[jit]`/`#[hot_reload]` instances and no `coral_main`; the boot code
+/// ([`crate::boot::coral_jit_boot`]) resolves their exports by name instead
+/// of entering through one (§12.5).
+///
+/// # Errors
+///
+/// Returns [`ImageError`] when the image cannot be parsed, references unknown
+/// symbols, uses unimplemented relocations or cannot be mapped/sealed.
+pub fn load_object_exports(
+    bytes: &[u8],
+    resolve: impl FnMut(&str) -> Option<usize>,
+) -> Result<CachedImage, ImageError> {
+    load_object_with_entry(bytes, None, resolve)
+}
+
+fn load_object_with_entry(
+    bytes: &[u8],
+    entry_symbol: Option<&str>,
     mut resolve: impl FnMut(&str) -> Option<usize>,
 ) -> Result<CachedImage, ImageError> {
     let file = object::File::parse(bytes)?;
@@ -334,11 +360,14 @@ pub fn load_object(
         }
     }
 
-    let entry = exports
-        .iter()
-        .find(|(name, _)| name == entry_symbol)
-        .map(|(_, address)| *address)
-        .ok_or_else(|| ImageError::MissingEntry(entry_symbol.to_owned()))?;
+    let entry = match entry_symbol {
+        Some(name) => exports
+            .iter()
+            .find(|(symbol, _)| symbol == name)
+            .map(|(_, address)| *address)
+            .ok_or_else(|| ImageError::MissingEntry(name.to_owned()))?,
+        None => base,
+    };
     mapping.seal(text_len)?;
     let token = u64::try_from(entry).unwrap_or(u64::MAX);
     Ok(CachedImage {

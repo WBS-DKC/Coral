@@ -117,6 +117,14 @@ cargo clippy --manifest-path "$runtime_manifest" --lib --locked -- -D warnings
 stage "cargo build (coralrt_core)"
 cargo build --manifest-path "$runtime_manifest" --locked
 
+# Hybrid executables (`--emit=exe` with `#[jit]` code, design §12.5) link a
+# second static library, `coralrt_jit`, whose `staticlib` variant only exists
+# as an artifact when the package itself is built. The driver tests emit such
+# executables, so build it before the test stage; discovery finds it in the
+# shared target directory.
+stage "cargo build (coralrt_jit)"
+cargo build -p coralrt_jit --locked
+
 stage "cargo test"
 cargo test --workspace --all-targets --locked
 

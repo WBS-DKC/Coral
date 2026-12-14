@@ -6,6 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Coral JIT runtime: registry, loader, trampolines, hot reload and cache keys"
 
+[lib]
+# The static library variants embed build-time JIT images into AOT
+# executables (design §12.5, `coral_jit_boot`).
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 coralrt_profile.workspace = true
 object.workspace = true

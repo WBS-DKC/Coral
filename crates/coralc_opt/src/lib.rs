@@ -586,6 +586,7 @@ fn build_report(mono: &MonoOutput, options: &OptOptions, decisions: Vec<Decision
         .instances
         .iter()
         .map(|instance| {
+            let barrier = barrier_of(options, &instance.body);
             serde_json::json!({
                 "symbol": instance.symbol,
                 "origin": if instance.body.module.is_empty() {
@@ -601,7 +602,8 @@ fn build_report(mono: &MonoOutput, options: &OptOptions, decisions: Vec<Decision
                     "may_panic": instance.effects.may_panic,
                     "calls": instance.effects.calls,
                 },
-                "barrier": barrier_of(options, &instance.body),
+                "image": if barrier.is_some() { "jit" } else { "aot" },
+                "barrier": barrier,
             })
         })
         .collect();

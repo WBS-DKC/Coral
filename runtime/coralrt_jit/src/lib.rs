@@ -24,6 +24,7 @@
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod boot;
 pub mod cache;
 pub mod host;
 pub mod hot_reload;
@@ -33,6 +34,7 @@ pub mod mem;
 pub mod registry;
 pub mod trampoline;
 
+pub use boot::{BootEntry, coral_jit_boot, coral_jit_unbound};
 pub use cache::{CacheKey, CacheKeyBuilder};
 pub use host::{
     PROFILE_HOOK, coral_profile_hit, host_symbols, profile_hub, register_profile_symbols,

@@ -24,6 +24,21 @@ const VSWHERE: &str = "C:/Program Files (x86)/Microsoft Visual Studio/Installer/
 const WINDOWS_KITS: &str = "C:/Program Files (x86)/Windows Kits/10/Lib";
 /// C runtime libraries a Coral executable needs beyond the object file.
 const SYSTEM_LIBRARIES: [&str; 3] = ["kernel32.lib", "msvcrt.lib", "oldnames.lib"];
+/// Overrides the location of the prebuilt JIT runtime static library.
+const JIT_RUNTIME_ENV: &str = "CORAL_RT_JIT_PATH";
+/// Additional MSVC system libraries pulled in by the Rust standard library
+/// linked into `coralrt_jit`'s staticlib (hybrid executables only).
+const JIT_SYSTEM_LIBRARIES: [&str; 6] = [
+    "advapi32.lib",
+    "bcrypt.lib",
+    "kernel32.lib",
+    "ntdll.lib",
+    "userenv.lib",
+    "ws2_32.lib",
+];
+/// Additional Unix libraries needed by the Rust standard library inside the
+/// JIT runtime staticlib (hybrid executables only).
+const JIT_CC_LIBRARIES: [&str; 3] = ["-ldl", "-lpthread", "-lm"];
 
 /// How the discovered program is invoked.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,6 +115,10 @@ impl Linker {
 
     /// Links objects and libraries into an executable.
     ///
+    /// `hybrid` marks executables that embed the JIT runtime (`coralrt_jit`);
+    /// its staticlib embeds the Rust standard library, so the link needs the
+    /// platform system libraries that library depends on.
+    ///
     /// # Errors
     ///
     /// Fails when the linker cannot be started or reports a non-zero exit
@@ -109,6 +128,7 @@ impl Linker {
         objects: &[PathBuf],
         libraries: &[PathBuf],
         output: &Path,
+        hybrid: bool,
     ) -> Result<()> {
         let mut command = Command::new(&self.program);
         match self.driver {
@@ -125,11 +145,30 @@ impl Linker {
                 command.args(objects);
                 command.args(libraries);
                 command.args(SYSTEM_LIBRARIES);
+                if hybrid {
+                    // Both runtimes are Rust static libraries; the compiler
+                    // emits fixed-symbol lang-item shims (`rust_begin_unwind`)
+                    // in each. `coralrt_core` is linked first, so its panic
+                    // boundary is the one that wins; the std copy inside
+                    // `coralrt_jit` stays unreferenced.
+                    command.arg("/FORCE:MULTIPLE");
+                    command.args(JIT_SYSTEM_LIBRARIES);
+                }
             }
             Driver::Cc => {
                 command.arg("-o").arg(output);
                 command.args(objects);
                 command.args(libraries);
+                if hybrid {
+                    // Same duplicate-shim situation as MSVC above; first
+                    // definition (`coralrt_core`) wins.
+                    if cfg!(target_os = "macos") {
+                        command.arg("-Wl,-multiply_defined,suppress");
+                    } else {
+                        command.arg("-Wl,--allow-multiple-definition");
+                    }
+                    command.args(JIT_CC_LIBRARIES);
+                }
             }
         }
         let result = command.output().context("starting the host linker")?;
@@ -225,6 +264,56 @@ fn runtime_library_name() -> &'static str {
         "coralrt_core.lib"
     } else {
         "libcoralrt_core.a"
+    }
+}
+
+/// Locates the prebuilt `coralrt_jit` static library (hybrid executables,
+/// compiler design §12.5).
+///
+/// Unlike the `no_std` core runtime, the JIT runtime is a workspace member and
+/// a regular `cargo build` of the workspace produces its `staticlib` variant
+/// in the shared target directory. The executable's own directory is also
+/// searched so an installed toolchain can ship both libraries side by side.
+///
+/// # Errors
+///
+/// Fails when no candidate exists; the message names the build command.
+pub(crate) fn jit_runtime_library() -> Result<PathBuf> {
+    let name = jit_runtime_library_name();
+    if let Some(location) = env::var_os(JIT_RUNTIME_ENV) {
+        let path = PathBuf::from(location);
+        let candidate = if path.is_dir() { path.join(name) } else { path };
+        if !candidate.is_file() {
+            bail!("{} does not exist", candidate.display());
+        }
+        return Ok(candidate);
+    }
+    let workspace_target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let mut candidates = vec![
+        workspace_target.join("debug").join(name),
+        workspace_target.join("release").join(name),
+    ];
+    if let Ok(executable) = env::current_exe()
+        && let Some(directory) = executable.parent()
+    {
+        candidates.push(directory.join(name));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .with_context(|| {
+            format!(
+                "the JIT runtime library {name} was not found; build it with \
+                 `cargo build -p coralrt_jit`"
+            )
+        })
+}
+
+fn jit_runtime_library_name() -> &'static str {
+    if cfg!(windows) {
+        "coralrt_jit.lib"
+    } else {
+        "libcoralrt_jit.a"
     }
 }
 

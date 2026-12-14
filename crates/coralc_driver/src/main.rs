@@ -562,7 +562,23 @@ fn run(cli: Cli) -> Result<u8> {
                     return run_jit_program(&cli, mono, &bytes, &cache_input, &scope, &locale);
                 }
                 events.start(Role::CodegenUnit)?;
-                let images = match compile_images(&cli, &mono) {
+                let hybrid_image = match hybrid_exe_image(&cli, &krate, &mono) {
+                    Ok(image) => image,
+                    Err(error) => {
+                        events.fail(&[])?;
+                        return Err(error);
+                    }
+                };
+                let hybrid = hybrid_image.is_some();
+                let images = match hybrid_image.map_or_else(
+                    || compile_images(&cli, &mono),
+                    |image| {
+                        Ok(vec![UnitImage {
+                            unit: String::new(),
+                            image,
+                        }])
+                    },
+                ) {
                     Ok(images) => {
                         events.finish_with_hash(images_digest(&images))?;
                         images
@@ -574,7 +590,7 @@ fn run(cli: Cli) -> Result<u8> {
                 };
                 if cli.emit == Some(Emit::Exe) {
                     events.start_with_input(Role::Link, images_digest(&images))?;
-                    let executable = match write_executable(&cli, &images) {
+                    let executable = match write_executable(&cli, &images, hybrid) {
                         Ok(path) => path,
                         Err(error) => {
                             events.fail(&[])?;
@@ -905,6 +921,112 @@ fn hot_reload_scope(krate: &hir::HirCrate) -> HotScope {
     let mut scope = HotScope::default();
     walk_items(&krate.items, &mut Vec::new(), false, &mut scope);
     scope
+}
+
+/// Callables that live in the JIT half of a hybrid executable (design §12.4):
+/// `#[jit]` and `#[hot_reload]` items plus everything inside such modules.
+/// `#[hot_reload]` implies `#[jit]`, so both attrs select the JIT image.
+fn jit_scope(krate: &hir::HirCrate) -> HotScope {
+    fn marked(attrs: &[coralc_ast::attr::Attribute]) -> bool {
+        attribute_named(attrs, "jit") || attribute_named(attrs, "hot_reload")
+    }
+    fn walk_items(
+        items: &[hir::HirItem],
+        prefix: &mut Vec<String>,
+        inherited: bool,
+        scope: &mut HotScope,
+    ) {
+        for item in items {
+            match &item.kind {
+                hir::HirItemKind::Function(function) => {
+                    if inherited || marked(&function.attrs) {
+                        scope.ids.insert(item.id);
+                    }
+                }
+                hir::HirItemKind::Proc(proc_item) => {
+                    if inherited || marked(&proc_item.attrs) {
+                        scope.ids.insert(item.id);
+                    }
+                }
+                hir::HirItemKind::Impl(implement) => {
+                    let scope_marked = inherited || marked(&implement.attrs);
+                    for entry in &implement.items {
+                        if let hir::HirImplItemKind::Method(method) = &entry.kind
+                            && (scope_marked || marked(&method.attrs))
+                        {
+                            scope.ids.insert(entry.id);
+                        }
+                    }
+                }
+                hir::HirItemKind::Module(module) => {
+                    let scope_marked = inherited || marked(&module.attrs);
+                    prefix.push(module.name.kind.name.clone());
+                    if scope_marked {
+                        scope.modules.push(prefix.clone());
+                    }
+                    if let hir::HirModuleBody::Inline(children) = &module.body {
+                        walk_items(children, prefix, scope_marked, scope);
+                    }
+                    prefix.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut scope = HotScope::default();
+    walk_items(&krate.items, &mut Vec::new(), false, &mut scope);
+    scope
+}
+
+/// Builds the hybrid executable image when the program has JIT instances
+/// (design §12.5): the `#[jit]`/`#[hot_reload]` instances become one embedded
+/// Cranelift image booted through `coralrt_jit`, every other instance stays
+/// AOT, and the AOT call sites bind to per-instance stubs.
+///
+/// Returns `None` for builds that keep the whole-program AOT image: non-`exe`
+/// emitters, AOT-only builds (which reject `#[jit]` outright, E-AOT-001),
+/// non-Cranelift backends (the stub/table machinery is backend-specific and
+/// LLVM emission stays whole-program for v1), and programs without JIT
+/// instances. The program entry always stays AOT.
+fn hybrid_exe_image(
+    cli: &Cli,
+    krate: &hir::HirCrate,
+    mono: &coralc_mono::MonoOutput,
+) -> Result<Option<coralc_codegen::ObjectImage>> {
+    if cli.emit != Some(Emit::Exe) || cli.aot_only || cli.backend != BackendChoice::Cranelift {
+        return Ok(None);
+    }
+    let scope = jit_scope(krate);
+    if scope.is_empty() {
+        return Ok(None);
+    }
+    let jit: Vec<usize> = mono
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, instance)| scope.contains(instance))
+        .filter(|(_, instance)| !(instance.body.module.is_empty() && instance.body.name == "main"))
+        .map(|(index, _)| index)
+        .collect();
+    if jit.is_empty() {
+        return Ok(None);
+    }
+    let host = coralc_codegen_cranelift::host_target().context("detecting the host target")?;
+    let target = match &cli.target {
+        Some(triple) => coralc_codegen::Target::new(triple.clone())
+            .with_context(|| format!("target `{triple}` is outside the shared target table"))?,
+        None => host.clone(),
+    };
+    let image = coralc_codegen_cranelift::compile_object_jit_selected(
+        mono,
+        &host,
+        coralc_codegen_cranelift::JitTier::Baseline,
+        &jit,
+    )
+    .context("compiling the embedded JIT image")?;
+    let hybrid = coralc_codegen_cranelift::compile_hybrid(mono, &target, &jit, &image.bytes)
+        .context("generating hybrid code")?;
+    Ok(Some(hybrid))
 }
 
 /// Export table of one image under `scope`: the reloadable instances only,
@@ -2002,10 +2124,12 @@ fn write_object(cli: &Cli, image: &coralc_codegen::ObjectImage) -> Result<PathBu
 /// Writes the object images and links them into a host executable.
 ///
 /// Each object takes the executable path plus its unit name (mixed builds) or
-/// the executable path with the object extension (whole-program builds). The
-/// objects are removed after a successful link and kept only when linking
-/// fails, so a failed link leaves them behind for inspection.
-fn write_executable(cli: &Cli, images: &[UnitImage]) -> Result<PathBuf> {
+/// the executable path with the object extension (whole-program builds). A
+/// hybrid build (`hybrid`, design §12.5) additionally links the `coralrt_jit`
+/// static library, which provides `coral_jit_boot` and the embedded-image
+/// loader. The objects are removed after a successful link and kept only when
+/// linking fails, so a failed link leaves them behind for inspection.
+fn write_executable(cli: &Cli, images: &[UnitImage], hybrid: bool) -> Result<PathBuf> {
     let executable = cli
         .output
         .clone()
@@ -2016,11 +2140,14 @@ fn write_executable(cli: &Cli, images: &[UnitImage]) -> Result<PathBuf> {
         write_bytes(&object, &named.image.bytes)?;
         objects.push(object);
     }
-    let runtime = link::runtime_library()?;
+    let mut libraries = vec![link::runtime_library()?];
+    if hybrid {
+        libraries.push(link::jit_runtime_library()?);
+    }
     let linker = link::Linker::discover()?;
     let mut linked = objects.clone();
     linked.extend(cli.link_objects.iter().cloned());
-    linker.link(&linked, &[runtime], &executable)?;
+    linker.link(&linked, &libraries, &executable, hybrid)?;
     for object in objects {
         if object != executable {
             let _ = fs::remove_file(&object);

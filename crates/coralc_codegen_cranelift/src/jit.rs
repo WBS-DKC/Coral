@@ -181,6 +181,7 @@ pub fn compile_jit(
             &mut function_context,
             main,
             target,
+            None,
         )?)
     } else {
         None
@@ -227,9 +228,29 @@ pub fn compile_object_jit(
     target: &Target,
     tier: JitTier,
 ) -> Result<ObjectImage, CodegenError> {
+    let all = (0..output.instances.len()).collect::<Vec<_>>();
+    compile_object_jit_selected(output, target, tier, &all)
+}
+
+/// Emits the selected instances as a relocatable JIT image (design §12.5).
+///
+/// Hybrid executables embed the image of their `#[jit]` instances and boot it
+/// through the JIT runtime; the selection then excludes the AOT instances the
+/// executable defines itself.
+///
+/// # Errors
+///
+/// Returns [`CodegenError`] for the first instance that cannot be lowered or
+/// when the object writer fails.
+pub fn compile_object_jit_selected(
+    output: &MonoOutput,
+    target: &Target,
+    tier: JitTier,
+    selection: &[usize],
+) -> Result<ObjectImage, CodegenError> {
     let flags = jit_flags(tier)?;
     let isa = isa::host_isa(&flags)?;
-    crate::lower::compile_with(isa, output, target, LowerOptions::default())
+    crate::lower::compile_selected(isa, output, target, selection, LowerOptions::default())
 }
 
 fn jit_flags(tier: JitTier) -> Result<settings::Flags, CodegenError> {

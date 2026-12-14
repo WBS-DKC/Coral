@@ -23,7 +23,42 @@ use cranelift_codegen::isa::OwnedTargetIsa;
 
 pub use coralc_codegen::symbols::{mangle, trampoline_alias};
 pub use isa::host_target;
-pub use jit::{HostSymbol, JitOptions, JitProgram, JitTier, compile_jit, compile_object_jit};
+pub use jit::{
+    HostSymbol, JitOptions, JitProgram, JitTier, compile_jit, compile_object_jit,
+    compile_object_jit_selected,
+};
+
+/// Compiles a hybrid executable image (design §12.5): AOT instances plus one
+/// stub per JIT instance, with the JIT image payload embedded for
+/// `coralrt_jit::boot::coral_jit_boot` to bind at startup.
+///
+/// `jit_selection` holds the indices of the `#[jit]`/`#[hot_reload]`
+/// instances in `output`; every other instance is compiled AOT.
+///
+/// # Errors
+///
+/// Returns [`CodegenError`] for the first instance that cannot be lowered or
+/// when the object writer fails.
+pub fn compile_hybrid(
+    output: &MonoOutput,
+    target: &Target,
+    jit_selection: &[usize],
+    payload: &[u8],
+) -> Result<ObjectImage, CodegenError> {
+    let isa = isa::isa_for(target)?;
+    let aot_selection: Vec<usize> = (0..output.instances.len())
+        .filter(|index| !jit_selection.contains(index))
+        .collect();
+    lower::compile_hybrid(
+        isa,
+        output,
+        target,
+        &aot_selection,
+        jit_selection,
+        payload,
+        lower::LowerOptions::default(),
+    )
+}
 
 /// Version of the Cranelift crates this backend links against. Part of the
 /// JIT cache key (compiler design §12.7); keep in sync with `Cargo.toml`.

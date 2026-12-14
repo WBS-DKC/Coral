@@ -28,7 +28,7 @@ use cranelift_codegen::ir::{self, InstBuilder, MemFlags, TrapCode, Value, types 
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{
-    DataDescription, FuncId, Linkage as ModuleLinkage, Module, default_libcall_names,
+    DataDescription, DataId, FuncId, Linkage as ModuleLinkage, Module, default_libcall_names,
 };
 use cranelift_object::{ObjectBuilder, ObjectModule, ObjectProduct};
 
@@ -130,6 +130,7 @@ pub(crate) fn compile_selected(
             &mut function_context,
             main,
             target,
+            None,
         )?;
         symbols.push(Symbol {
             name: ENTRY_SYMBOL.to_owned(),
@@ -168,13 +169,17 @@ pub(crate) struct LowerOptions {
 /// Emits the `coral_main` wrapper the runtime calls.
 ///
 /// The wrapper calls the mangled `main` instance and normalizes its result to
-/// a 32-bit exit code; a `main` that returns unit yields `0`.
+/// a 32-bit exit code; a `main` that returns unit yields `0`. With `boot`
+/// present (hybrid AOT/JIT executables, design §12.5) the wrapper first calls
+/// `coral_jit_boot`, binding the embedded JIT image before any `#[jit]`
+/// instance can run.
 pub(crate) fn emit_entry_wrapper<M: Module>(
     module: &mut M,
     context: &mut Context,
     function_context: &mut FunctionBuilderContext,
     main: &Instance,
     target: &Target,
+    boot: Option<&BootEmission>,
 ) -> Result<FuncId, CodegenError> {
     if main.body.arg_count != 0 {
         return Err(unsupported(&main.symbol, "the entry point takes arguments"));
@@ -197,6 +202,9 @@ pub(crate) fn emit_entry_wrapper<M: Module>(
     let block = builder.create_block();
     builder.switch_to_block(block);
     builder.seal_block(block);
+    if let Some(boot) = boot {
+        emit_boot(module, &mut builder, target, boot)?;
+    }
     let reference = module.declare_func_in_func(callee, builder.func);
     let call = builder.ins().call(reference, &[]);
     let results: Vec<Value> = builder.inst_results(call).to_vec();
@@ -222,13 +230,332 @@ pub(crate) fn emit_entry_wrapper<M: Module>(
     Ok(wrapper)
 }
 
+/// Data objects the entry wrapper boots the embedded JIT image from.
+///
+/// [`BootEmission`] mirrors the `BootEntry` tables of
+/// `coralrt_jit::boot::coral_jit_boot` (design §12.5): the import table maps
+/// program symbols defined by this object, the stub table maps the function
+/// pointer cell of every JIT stub.
+pub(crate) struct BootEmission {
+    image: DataId,
+    image_len: usize,
+    imports: DataId,
+    import_count: usize,
+    stubs: DataId,
+    stub_count: usize,
+}
+
+/// Emits the `coral_jit_boot` call at the top of the entry wrapper.
+fn emit_boot<M: Module>(
+    module: &mut M,
+    builder: &mut FunctionBuilder<'_>,
+    target: &Target,
+    boot: &BootEmission,
+) -> Result<(), CodegenError> {
+    let pointer = module.target_config().pointer_type();
+    let mut signature = ir::Signature::new(call_conv(target)?);
+    for _ in 0..6 {
+        signature.params.push(ir::AbiParam::new(pointer));
+    }
+    let boot_fn = module
+        .declare_function("coral_jit_boot", ModuleLinkage::Import, &signature)
+        .map_err(|error| backend_error(ENTRY_SYMBOL, error))?;
+    let reference = module.declare_func_in_func(boot_fn, builder.func);
+    let mut arguments: Vec<Value> = Vec::with_capacity(6);
+    let image = module.declare_data_in_func(boot.image, builder.func);
+    let value = builder.ins().global_value(pointer, image);
+    arguments.push(value);
+    let length = i64::try_from(boot.image_len).unwrap_or(i64::MAX);
+    arguments.push(builder.ins().iconst(pointer, length));
+    let imports = module.declare_data_in_func(boot.imports, builder.func);
+    let value = builder.ins().global_value(pointer, imports);
+    arguments.push(value);
+    let count = i64::try_from(boot.import_count).unwrap_or(i64::MAX);
+    arguments.push(builder.ins().iconst(pointer, count));
+    let stubs = module.declare_data_in_func(boot.stubs, builder.func);
+    let value = builder.ins().global_value(pointer, stubs);
+    arguments.push(value);
+    let count = i64::try_from(boot.stub_count).unwrap_or(i64::MAX);
+    arguments.push(builder.ins().iconst(pointer, count));
+    builder.ins().call(reference, &arguments);
+    Ok(())
+}
+
+/// Emits the image blob and the two boot tables (design §12.5).
+///
+/// Every table row is three pointer-sized words: name address, name length,
+/// then either the AOT definition's address (imports) or the stub cell's
+/// address (stubs). Names are emitted as separate read-only data objects.
+fn emit_boot_tables<M: Module>(
+    module: &mut M,
+    imports: &[(String, FuncId)],
+    stubs: &[(String, DataId)],
+    payload: &[u8],
+) -> Result<BootEmission, CodegenError> {
+    let word = usize::from(module.target_config().pointer_bytes());
+    let image = module
+        .declare_data("coral_jit_image", ModuleLinkage::Local, false, false)
+        .map_err(|error| backend_error("<boot>", error))?;
+    let mut description = DataDescription::new();
+    description.define(payload.to_vec().into_boxed_slice());
+    description.set_align(16);
+    module
+        .define_data(image, &description)
+        .map_err(|error| backend_error("<boot>", error))?;
+
+    let imports_data = module
+        .declare_data("coral_jit_imports", ModuleLinkage::Local, false, false)
+        .map_err(|error| backend_error("<boot>", error))?;
+    let mut description = DataDescription::new();
+    let stride = 3 * word;
+    let mut contents = vec![0u8; imports.len() * stride];
+    for (index, (name, function)) in imports.iter().enumerate() {
+        let name_data = module
+            .declare_data(
+                &format!("coral_jit_import_name_{index}"),
+                ModuleLinkage::Local,
+                false,
+                false,
+            )
+            .map_err(|error| backend_error("<boot>", error))?;
+        let mut name_description = DataDescription::new();
+        name_description.define(name.as_bytes().to_vec().into_boxed_slice());
+        module
+            .define_data(name_data, &name_description)
+            .map_err(|error| backend_error("<boot>", error))?;
+        let name_value = module.declare_data_in_data(name_data, &mut description);
+        let base = index * stride;
+        description.write_data_addr(base as u32, name_value, 0);
+        contents[base + word..base + 2 * word]
+            .copy_from_slice(&(name.len() as u64).to_le_bytes()[..word]);
+        let reference = module.declare_func_in_data(*function, &mut description);
+        description.write_function_addr((base + 2 * word) as u32, reference);
+    }
+    description.define(contents.into_boxed_slice());
+    description.set_align(word as u64);
+    module
+        .define_data(imports_data, &description)
+        .map_err(|error| backend_error("<boot>", error))?;
+
+    let stubs_data = module
+        .declare_data("coral_jit_stubs", ModuleLinkage::Local, false, false)
+        .map_err(|error| backend_error("<boot>", error))?;
+    let mut description = DataDescription::new();
+    let mut contents = vec![0u8; stubs.len() * stride];
+    for (index, (name, slot)) in stubs.iter().enumerate() {
+        let name_data = module
+            .declare_data(
+                &format!("coral_jit_stub_name_{index}"),
+                ModuleLinkage::Local,
+                false,
+                false,
+            )
+            .map_err(|error| backend_error("<boot>", error))?;
+        let mut name_description = DataDescription::new();
+        name_description.define(name.as_bytes().to_vec().into_boxed_slice());
+        module
+            .define_data(name_data, &name_description)
+            .map_err(|error| backend_error("<boot>", error))?;
+        let name_value = module.declare_data_in_data(name_data, &mut description);
+        let base = index * stride;
+        description.write_data_addr(base as u32, name_value, 0);
+        contents[base + word..base + 2 * word]
+            .copy_from_slice(&(name.len() as u64).to_le_bytes()[..word]);
+        let slot_value = module.declare_data_in_data(*slot, &mut description);
+        description.write_data_addr((base + 2 * word) as u32, slot_value, 0);
+    }
+    description.define(contents.into_boxed_slice());
+    description.set_align(word as u64);
+    module
+        .define_data(stubs_data, &description)
+        .map_err(|error| backend_error("<boot>", error))?;
+
+    Ok(BootEmission {
+        image,
+        image_len: payload.len(),
+        imports: imports_data,
+        import_count: imports.len(),
+        stubs: stubs_data,
+        stub_count: stubs.len(),
+    })
+}
+
+/// Emits one stub function for a JIT instance (design §12.5).
+///
+/// The stub exports the instance's mangled symbol with the instance's own
+/// signature, loads the function pointer cell and forwards the call, so AOT
+/// callers bind once at link time and the boot decides the target.
+fn emit_jit_stub<M: Module>(
+    module: &mut M,
+    context: &mut Context,
+    function_context: &mut FunctionBuilderContext,
+    instance: &Instance,
+    index: usize,
+    target: &Target,
+    unbound: FuncId,
+) -> Result<(String, DataId), CodegenError> {
+    let signature = signature_of(&instance.body, target, &instance.symbol)?;
+    let mangled = mangle(&instance.symbol);
+    let stub = module
+        .declare_function(&mangled, ModuleLinkage::Export, &signature)
+        .map_err(|error| backend_error(&instance.symbol, error))?;
+    let pointer = module.target_config().pointer_type();
+    let word = usize::from(module.target_config().pointer_bytes());
+    let slot = module
+        .declare_data(
+            &format!("coral_jitslot_{index}"),
+            ModuleLinkage::Local,
+            true,
+            false,
+        )
+        .map_err(|error| backend_error(&instance.symbol, error))?;
+    let mut description = DataDescription::new();
+    description.define(vec![0u8; word].into_boxed_slice());
+    let trap = module.declare_func_in_data(unbound, &mut description);
+    description.write_function_addr(0, trap);
+    description.set_align(word as u64);
+    module
+        .define_data(slot, &description)
+        .map_err(|error| backend_error(&instance.symbol, error))?;
+    context.func.signature = signature.clone();
+    let mut builder = FunctionBuilder::new(&mut context.func, function_context);
+    let block = builder.create_block();
+    builder.switch_to_block(block);
+    builder.seal_block(block);
+    builder.append_block_params_for_function_params(block);
+    let parameters: Vec<Value> = builder.block_params(block).to_vec();
+    let cell = module.declare_data_in_func(slot, builder.func);
+    let address = builder.ins().global_value(pointer, cell);
+    let callee = builder.ins().load(pointer, MemFlags::trusted(), address, 0);
+    let sig_ref = builder.import_signature(signature);
+    let call = builder.ins().call_indirect(sig_ref, callee, &parameters);
+    let results: Vec<Value> = builder.inst_results(call).to_vec();
+    builder.ins().return_(&results);
+    builder.finalize();
+    module
+        .define_function(stub, context)
+        .map_err(|error| backend_error(&instance.symbol, error))?;
+    module.clear_context(context);
+    Ok((mangled, slot))
+}
+
+/// Compiles a hybrid executable image (design §12.5): the AOT instances plus
+/// one stub and function-pointer cell per JIT instance, with the JIT image
+/// payload and boot tables embedded as data.
+///
+/// # Errors
+///
+/// Returns [`CodegenError`] for the first instance that cannot be lowered,
+/// a duplicate mangled symbol, or when the object writer fails.
+pub(crate) fn compile_hybrid(
+    isa: OwnedTargetIsa,
+    output: &MonoOutput,
+    target: &Target,
+    aot_selection: &[usize],
+    jit_selection: &[usize],
+    payload: &[u8],
+    options: LowerOptions,
+) -> Result<ObjectImage, CodegenError> {
+    let builder = ObjectBuilder::new(isa, "coral", default_libcall_names())
+        .map_err(|error| backend_error("<module>", error))?;
+    let mut module = ObjectModule::new(builder);
+    let mut context = module.make_context();
+    let mut function_context = FunctionBuilderContext::new();
+    let mut symbols = Vec::with_capacity(aot_selection.len() + jit_selection.len() + 1);
+    let mut seen = BTreeSet::new();
+    let mut aot_functions: Vec<(String, FuncId)> = Vec::with_capacity(aot_selection.len());
+    for &index in aot_selection {
+        let instance = &output.instances[index];
+        let symbol = mangle(&instance.symbol);
+        if !seen.insert(symbol.clone()) {
+            return Err(backend_error(
+                &instance.symbol,
+                format!("mangled symbol `{symbol}` is not unique"),
+            ));
+        }
+        let function = lower_instance(
+            &mut module,
+            &mut context,
+            &mut function_context,
+            instance,
+            &output.instances,
+            target,
+            options,
+        )?;
+        aot_functions.push((symbol.clone(), function));
+        symbols.push(Symbol {
+            name: symbol,
+            kind: SymbolKind::Function,
+            linkage: Linkage::Export,
+        });
+    }
+    let unbound_signature = ir::Signature::new(call_conv(target)?);
+    let unbound = module
+        .declare_function(
+            "coral_jit_unbound",
+            ModuleLinkage::Import,
+            &unbound_signature,
+        )
+        .map_err(|error| backend_error("<boot>", error))?;
+    let mut stub_functions: Vec<(String, DataId)> = Vec::with_capacity(jit_selection.len());
+    for &index in jit_selection {
+        let instance = &output.instances[index];
+        let (mangled, slot) = emit_jit_stub(
+            &mut module,
+            &mut context,
+            &mut function_context,
+            instance,
+            index,
+            target,
+            unbound,
+        )?;
+        if !seen.insert(mangled.clone()) {
+            return Err(backend_error(
+                &instance.symbol,
+                format!("mangled symbol `{mangled}` is not unique"),
+            ));
+        }
+        stub_functions.push((mangled.clone(), slot));
+        symbols.push(Symbol {
+            name: mangled,
+            kind: SymbolKind::Function,
+            linkage: Linkage::Export,
+        });
+    }
+    let boot = emit_boot_tables(&mut module, &aot_functions, &stub_functions, payload)?;
+    if let Some(main) = aot_selection
+        .iter()
+        .map(|&index| &output.instances[index])
+        .find(|instance| is_program_entry(instance))
+    {
+        emit_entry_wrapper(
+            &mut module,
+            &mut context,
+            &mut function_context,
+            main,
+            target,
+            Some(&boot),
+        )?;
+        symbols.push(Symbol {
+            name: ENTRY_SYMBOL.to_owned(),
+            kind: SymbolKind::Function,
+            linkage: Linkage::Export,
+        });
+    }
+    let bytes = emit(module)?;
+    Ok(ObjectImage {
+        format: object_format(target),
+        bytes,
+        symbols,
+    })
+}
+
 fn emit(module: ObjectModule) -> Result<Vec<u8>, CodegenError> {
     let product: ObjectProduct = module.finish();
     product
         .emit()
         .map_err(|error| backend_error("<object>", error))
 }
-
 fn object_format(target: &Target) -> ObjectFormat {
     target.object_format()
 }

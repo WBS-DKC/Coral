@@ -1671,6 +1671,86 @@ tail"
     }
 }
 
+/// Hybrid AOT/JIT executables (compiler design §12.4/§12.5): `#[jit]` and
+/// `#[hot_reload]` instances live in one embedded Cranelift image booted at
+/// startup, AOT call sites bind through per-instance stubs, and the
+/// executable agrees with the JIT session on result and output.
+mod hybrid_aot_jit {
+    use super::*;
+
+    /// Every interop edge in one program: `main` (AOT) calls a JIT kernel,
+    /// the kernel calls a second JIT instance, that instance calls an AOT
+    /// function through the embedded image's import table, and a JIT
+    /// function prints through a runtime symbol resolved at boot.
+    const PROGRAM: &str = "#[aot]\nfn scale(x: f32) -> f32 {\n    x * 3.0\n}\n\n\
+        #[jit]\nfn helper(x: f32) -> f32 {\n    scale(x) + 1.0\n}\n\n\
+        #[jit]\nfn kernel(x: f32) -> f32 {\n    helper(x) * 2.0\n}\n\n\
+        #[jit]\nfn speak(n: u32) -> u32 {\n    println!(\"tick\");\n    n + 1\n}\n\n\
+        fn main() -> i32 {\n    let r = kernel(2.0);\n    let x = speak(1);\n    \
+        let y = speak(2);\n    if r == 14.0 && x == 2 && y == 3 { 42 } else { 1 }\n}\n";
+
+    #[test]
+    fn hybrid_executable_agrees_with_the_jit_session() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(&dir, "hybrid.coral", PROGRAM);
+        let jit = run(&["--emit=run", &path]);
+        assert_eq!(jit.status.code(), Some(42), "stderr: {}", stderr(&jit));
+        let Some(executable) = compile_executable(&dir, "hybrid.coral", PROGRAM) else {
+            return;
+        };
+        let output = Command::new(&executable)
+            .output()
+            .expect("the compiled program should run");
+        assert_eq!(
+            output.status.code(),
+            Some(42),
+            "stderr: {}",
+            stderr(&output)
+        );
+        assert_eq!(stdout(&output), stdout(&jit));
+        assert_eq!(stdout(&output), "tick\ntick\n");
+        let bytes = fs::read(&executable).expect("the executable exists");
+        let marker = b"coral_write";
+        assert!(
+            bytes.windows(marker.len()).any(|window| window == marker),
+            "the executable embeds the JIT image (seen through its import names)"
+        );
+    }
+
+    #[test]
+    fn object_emission_stays_all_aot() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(&dir, "hybrid.coral", PROGRAM);
+        let object = dir.path().join("hybrid.obj");
+        let object_path = object.to_str().expect("utf-8 path");
+        let output = run(&["--emit=obj", "--output", object_path, &path]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let bytes = fs::read(&object).expect("the object file exists");
+        // `--emit=obj` keeps the whole-program AOT image (design §12.4): no
+        // JIT payload and no boot tables are embedded.
+        for marker in [&b"coral_jit_boot"[..], &b"coral_jit_image"[..]] {
+            assert!(
+                !bytes.windows(marker.len()).any(|window| window == marker),
+                "the all-AOT object must not embed `{}`",
+                String::from_utf8_lossy(marker)
+            );
+        }
+    }
+
+    #[test]
+    fn aot_only_executables_keep_rejecting_jit_items() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(&dir, "hybrid.coral", PROGRAM);
+        let output = run(&["--emit=exe", "--aot-only", &path]);
+        assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("E-AOT-001"),
+            "stderr: {}",
+            stderr(&output)
+        );
+    }
+}
+
 /// Multi-target build paths (compiler design §11.10): objects for the three
 /// release targets are emitted on every host, while linking an executable is
 /// only attempted for the host triple and refused in isolation otherwise.
@@ -3366,17 +3446,26 @@ mod cross_procedure_optimization {
                 .any(|edge| edge["caller"] == "main" && edge["callee"] == "hot"),
             "{hot_edges:?}"
         );
-        let symbols: Vec<&str> = report["instances"]
+        let instances = report["instances"]
             .as_array()
-            .expect("instances is an array")
-            .iter()
-            .filter_map(|instance| instance["symbol"].as_str())
-            .collect();
+            .expect("instances is an array");
+        let instance = |symbol: &str| {
+            instances
+                .iter()
+                .find(|instance| instance["symbol"] == symbol)
+                .expect("instance is reported")
+        };
         for expected in ["main", "small", "hot", "fact"] {
             assert!(
-                symbols.contains(&expected),
-                "missing `{expected}`: {symbols:?}"
+                instances
+                    .iter()
+                    .any(|instance| instance["symbol"] == expected),
+                "missing `{expected}`: {instances:?}"
             );
+        }
+        assert_eq!(instance("hot")["image"], "jit");
+        for aot in ["main", "small", "fact"] {
+            assert_eq!(instance(aot)["image"], "aot", "{aot}");
         }
         let conflict = run(&["--emit=opt-report", "--error-format=json", &path]);
         assert_eq!(conflict.status.code(), Some(2));
