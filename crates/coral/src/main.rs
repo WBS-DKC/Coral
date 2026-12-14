@@ -77,6 +77,7 @@ struct BuildArgs {
 enum BackendArg {
     Cranelift,
     Llvm,
+    Mixed,
 }
 
 impl From<BackendArg> for Backend {
@@ -84,6 +85,7 @@ impl From<BackendArg> for Backend {
         match value {
             BackendArg::Cranelift => Backend::Cranelift,
             BackendArg::Llvm => Backend::Llvm,
+            BackendArg::Mixed => Backend::Mixed,
         }
     }
 }

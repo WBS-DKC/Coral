@@ -371,11 +371,11 @@ fn run(cli: Cli) -> Result<u8> {
                     let cache_input = source_bundle(&sources);
                     return run_jit_program(&cli, mono, &bytes, &cache_input, &scope, &locale);
                 }
-                let image = compile_image(&cli, &mono)?;
+                let images = compile_images(&cli, &mono)?;
                 if cli.emit == Some(Emit::Exe) {
-                    write_executable(&cli, &image)?;
+                    write_executable(&cli, &images)?;
                 } else {
-                    write_object(&cli, &image)?;
+                    write_object(&cli, &images[0].image)?;
                 }
             }
             _ => {}
@@ -1406,12 +1406,21 @@ fn reload_frontend(
     Ok(run_mono(&pipeline, cli, &sources, &localizer, locale)?.map(|mono| (mono, scope)))
 }
 
-/// Generates the object image of a monomorphized program.
+/// One object image tagged with the codegen unit it was compiled from
+/// (`""` marks a whole-program build).
+struct UnitImage {
+    unit: String,
+    image: coralc_codegen::ObjectImage,
+}
+
+/// Generates the object images of a monomorphized program: one whole-program
+/// image for a single backend, one image per codegen unit for `mixed`
+/// (design §14.2).
 ///
 /// Backend failures are reported as internal compiler errors: the front end
 /// accepted the program, so no user-visible diagnostic code applies (design
 /// constraint C11).
-fn compile_image(cli: &Cli, mono: &coralc_mono::MonoOutput) -> Result<coralc_codegen::ObjectImage> {
+fn compile_images(cli: &Cli, mono: &coralc_mono::MonoOutput) -> Result<Vec<UnitImage>> {
     let target = match &cli.target {
         Some(triple) => Target::new(triple.clone())
             .with_context(|| format!("target `{triple}` is outside the shared target table"))?,
@@ -1421,10 +1430,78 @@ fn compile_image(cli: &Cli, mono: &coralc_mono::MonoOutput) -> Result<coralc_cod
         BackendChoice::Cranelift => {
             let mut backend = coralc_codegen_cranelift::CraneliftBackend::new(&target)
                 .with_context(|| format!("no Cranelift instruction set for `{}`", target.triple))?;
-            backend.compile(mono, &target).context("generating code")
+            let image = backend.compile(mono, &target).context("generating code")?;
+            Ok(vec![UnitImage {
+                unit: String::new(),
+                image,
+            }])
         }
-        BackendChoice::Llvm => llvm_image(mono, &target),
+        BackendChoice::Llvm => Ok(vec![UnitImage {
+            unit: String::new(),
+            image: llvm_image(mono, &target)?,
+        }]),
+        BackendChoice::Mixed => mixed_images(cli, mono, &target),
     }
+}
+
+/// Compiles every codegen unit with the backend `--backend-map` selects.
+///
+/// Units are named by their defining module (`crate` for the root module),
+/// nested modules include the whole `::` path. A map key matches a unit and
+/// every module nested below it; the longest matching key wins, `default`
+/// covers the rest, and unmapped units fall back to LLVM (the AOT default of
+/// design §11.1).
+fn mixed_images(
+    cli: &Cli,
+    mono: &coralc_mono::MonoOutput,
+    target: &Target,
+) -> Result<Vec<UnitImage>> {
+    let map = cli::backend_map_pairs(cli);
+    let mut images = Vec::with_capacity(mono.units.len());
+    for unit in &mono.units {
+        let image = match mapped_backend(&unit.name, &map) {
+            "cranelift" => {
+                let mut backend = coralc_codegen_cranelift::CraneliftBackend::new(target)
+                    .with_context(|| {
+                        format!("no Cranelift instruction set for `{}`", target.triple)
+                    })?;
+                backend
+                    .compile_selected(mono, target, &unit.instances)
+                    .with_context(|| format!("generating Cranelift code for `{}`", unit.name))?
+            }
+            _ => llvm_unit_image(mono, target, &unit.instances)
+                .with_context(|| format!("generating LLVM code for `{}`", unit.name))?,
+        };
+        images.push(UnitImage {
+            unit: unit.name.clone(),
+            image,
+        });
+    }
+    Ok(images)
+}
+
+/// Backend for one codegen unit: longest matching map key, then `default`,
+/// then LLVM.
+fn mapped_backend<'a>(unit: &str, map: &'a [(String, String)]) -> &'a str {
+    let mut best: Option<(usize, &'a str)> = None;
+    for (module, backend) in map {
+        if module == "default" {
+            continue;
+        }
+        let matches = unit == module
+            || unit
+                .strip_prefix(module.as_str())
+                .is_some_and(|rest| rest.starts_with("::"));
+        if matches && best.is_none_or(|(length, _)| module.len() > length) {
+            best = Some((module.len(), backend));
+        }
+    }
+    if let Some((_, backend)) = best {
+        return backend;
+    }
+    map.iter()
+        .find(|(module, _)| module == "default")
+        .map_or("llvm", |(_, backend)| backend.as_str())
 }
 
 /// Compiles through the LLVM backend, when this build carries it.
@@ -1452,6 +1529,33 @@ fn llvm_image(
     )
 }
 
+/// Compiles one codegen unit through the LLVM backend, when this build
+/// carries it.
+#[cfg(feature = "llvm")]
+fn llvm_unit_image(
+    mono: &coralc_mono::MonoOutput,
+    target: &Target,
+    selection: &[usize],
+) -> Result<coralc_codegen::ObjectImage> {
+    let mut backend = coralc_codegen_llvm::LlvmBackend::new(target)
+        .with_context(|| format!("no LLVM backend for `{}`", target.triple))?;
+    backend
+        .compile_selected(mono, target, selection)
+        .context("generating LLVM code")
+}
+
+/// Reports the missing feature instead of silently falling back to Cranelift.
+#[cfg(not(feature = "llvm"))]
+fn llvm_unit_image(
+    _mono: &coralc_mono::MonoOutput,
+    _target: &Target,
+    _selection: &[usize],
+) -> Result<coralc_codegen::ObjectImage> {
+    bail!(
+        "this coralc was built without the LLVM backend; rebuild with `--features llvm` and LLVM 21.1 installed"
+    )
+}
+
 /// Writes the object image to `--output`, or next to the input file.
 fn write_object(cli: &Cli, image: &coralc_codegen::ObjectImage) -> Result<PathBuf> {
     let path = cli
@@ -1462,27 +1566,59 @@ fn write_object(cli: &Cli, image: &coralc_codegen::ObjectImage) -> Result<PathBu
     Ok(path)
 }
 
-/// Writes the object image and links it into a host executable.
+/// Writes the object images and links them into a host executable.
 ///
-/// The object file keeps the executable path with the object extension. It is
-/// removed after a successful link and kept only when linking fails, so a
-/// failed link leaves the object behind for inspection.
-fn write_executable(cli: &Cli, image: &coralc_codegen::ObjectImage) -> Result<PathBuf> {
+/// Each object takes the executable path plus its unit name (mixed builds) or
+/// the executable path with the object extension (whole-program builds). The
+/// objects are removed after a successful link and kept only when linking
+/// fails, so a failed link leaves them behind for inspection.
+fn write_executable(cli: &Cli, images: &[UnitImage]) -> Result<PathBuf> {
     let executable = cli
         .output
         .clone()
         .unwrap_or_else(|| cli.input.with_extension(env::consts::EXE_EXTENSION));
-    let object = executable.with_extension(object_extension(&image.format));
-    write_bytes(&object, &image.bytes)?;
+    let mut objects = Vec::with_capacity(images.len() + cli.link_objects.len());
+    for named in images {
+        let object = object_path(&executable, &named.unit, &named.image.format);
+        write_bytes(&object, &named.image.bytes)?;
+        objects.push(object);
+    }
     let runtime = link::runtime_library()?;
     let linker = link::Linker::discover()?;
-    let mut objects = vec![object.clone()];
-    objects.extend(cli.link_objects.iter().cloned());
-    linker.link(&objects, &[runtime], &executable)?;
-    if object != executable {
-        let _ = fs::remove_file(&object);
+    let mut linked = objects.clone();
+    linked.extend(cli.link_objects.iter().cloned());
+    linker.link(&linked, &[runtime], &executable)?;
+    for object in objects {
+        if object != executable {
+            let _ = fs::remove_file(&object);
+        }
     }
     Ok(executable)
+}
+
+/// Path of one unit's object next to the executable.
+fn object_path(executable: &Path, unit: &str, format: &ObjectFormat) -> PathBuf {
+    let extension = object_extension(format);
+    if unit.is_empty() {
+        return executable.with_extension(extension);
+    }
+    let sanitized: String = unit
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let stem = executable
+        .file_stem()
+        .map_or_else(|| "coral".into(), |stem| stem.to_os_string());
+    executable.with_file_name(format!(
+        "{}.{sanitized}.{extension}",
+        stem.to_string_lossy()
+    ))
 }
 
 fn object_extension(format: &ObjectFormat) -> &'static str {
@@ -1591,6 +1727,8 @@ fn workflow_plan(cli: &Cli) -> Workflow {
     params.backend = match cli.backend {
         BackendChoice::Llvm => BackendPolicy::Llvm,
         BackendChoice::Cranelift => BackendPolicy::Cranelift,
+        // The per-module map is not represented in workflow plans yet.
+        BackendChoice::Mixed => BackendPolicy::Auto,
     };
     let mut workflow = Workflow::new(params);
     let name = cli
@@ -1609,4 +1747,43 @@ fn workflow_plan(cli: &Cli) -> Workflow {
     }
     workflow.tasks.push(task);
     workflow
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mapped_backend;
+
+    fn entries(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(module, backend)| ((*module).to_owned(), (*backend).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn backend_map_uses_the_longest_module_prefix() {
+        let map = entries(&[
+            ("physics", "cranelift"),
+            ("physics::rigid", "llvm"),
+            ("default", "llvm"),
+        ]);
+        assert_eq!(mapped_backend("physics", &map), "cranelift");
+        assert_eq!(mapped_backend("physics::vec3", &map), "cranelift");
+        assert_eq!(mapped_backend("physics::rigid::body", &map), "llvm");
+        assert_eq!(mapped_backend("crate", &map), "llvm");
+        assert_eq!(
+            mapped_backend("physicsx", &map),
+            "llvm",
+            "a prefix must end on a module boundary"
+        );
+    }
+
+    #[test]
+    fn backend_map_falls_back_to_llvm_without_a_default() {
+        assert_eq!(mapped_backend("math", &[]), "llvm");
+        assert_eq!(
+            mapped_backend("math", &entries(&[("default", "cranelift")])),
+            "cranelift"
+        );
+    }
 }

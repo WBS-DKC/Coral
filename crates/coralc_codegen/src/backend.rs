@@ -82,4 +82,35 @@ pub trait Backend {
         output: &MonoOutput,
         target: &Target,
     ) -> Result<ObjectImage, CodegenError>;
+
+    /// Compiles the selected instances into one object image.
+    ///
+    /// `selection` holds indices into `output.instances`, normally one
+    /// [`CodegenUnit`](coralc_mono::CodegenUnit). Callees outside the
+    /// selection still resolve against the whole output, so calls to other
+    /// units import the same mangled symbols the defining unit exports
+    /// (design §11.4). The default implementation accepts only the full
+    /// selection and delegates to [`Backend::compile`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodegenError`] when an instance cannot be lowered, the
+    /// selection is only whole-program, or the backend itself fails.
+    fn compile_selected(
+        &mut self,
+        output: &MonoOutput,
+        target: &Target,
+        selection: &[usize],
+    ) -> Result<ObjectImage, CodegenError> {
+        let whole = selection.len() == output.instances.len()
+            && selection.iter().copied().eq(0..output.instances.len());
+        if whole {
+            return self.compile(output, target);
+        }
+        Err(CodegenError::Backend {
+            backend: self.name(),
+            instance: "<selection>".to_owned(),
+            detail: "this backend only compiles whole programs".to_owned(),
+        })
+    }
 }

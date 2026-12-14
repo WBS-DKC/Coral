@@ -6,7 +6,7 @@ Coral 是一门面向高性能计算、人工智能训练与推理、游戏引�
 
 ## 当前阶段
 
-D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具、切片 2a 配置标签接线（`coralc --tag`/`--release`、`[tags]` 声明表与 `--tag` 透传）、切片 2b 多文件模块加载（`mod name;` → `name.coral`/`name/mod.coral`，经同一前端并入同一 crate）与切片 2c 依赖解析与 `Coral.lock`（`coralc --extern NAME=PATH` 跨包接入、path 依赖传递展开与环检测、锁文件自动维护与 `--locked` 漂移报错）已落地，本机全量 CI 89 套件 647 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
+D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具、切片 2a 配置标签接线（`coralc --tag`/`--release`、`[tags]` 声明表与 `--tag` 透传）、切片 2b 多文件模块加载（`mod name;` → `name.coral`/`name/mod.coral`，经同一前端并入同一 crate）、切片 2c 依赖解析与 `Coral.lock`（`coralc --extern NAME=PATH` 跨包接入、path 依赖传递展开与环检测、锁文件自动维护与 `--locked` 漂移报错）与切片 2d 按模块后端映射（`coralc --backend=mixed --backend-map MODULE=BACKEND`，逐代码生成单元发射对象并统一链接）已落地，本机全量 CI 89 套件 659 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
 
 | 阶段 | 范围 | 状态 |
 |---|---|---|
@@ -20,7 +20,7 @@ D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，
 | D7 | LLVM AOT、AOT-only 与多目标 | 已完成（Accept） |
 | D8 | JIT、分层编译与热重载 | 已关闭（review_4 为流程性 Reject：项目已入库 GitHub） |
 | D9 | GPU 异构编译 | 已完成（Accept） |
-| D10 | 工具链、优化与 v1 验收 | 进行中：切片 1（`coral` 构建工具）、2a（配置标签接线）、2b（多文件模块加载）与 2c（依赖解析与 `Coral.lock`）已落地 |
+| D10 | 工具链、优化与 v1 验收 | 进行中：切片 1（`coral` 构建工具）、2a（配置标签接线）、2b（多文件模块加载）、2c（依赖解析与 `Coral.lock`）与 2d（按模块后端映射 mixed）已落地 |
 
 D9 已交付的能力（按切片归并）：
 
@@ -31,16 +31,17 @@ D9 已交付的能力（按切片归并）：
 - **切片 7a / 7b**：多家族设备注册表（`DeviceSet` 统一发现、`OpenedDevice` 分派、`gpu::raw` 原生句柄）与跨家族互操作（CUDA VMM 可导出分配 → Vulkan 存储缓冲；Vulkan 时间线信号量 → CUDA 流序信号，Windows NT 句柄路径）。
 - **切片 8 / 9a / 9b / 9c**：E-37 工作组共享内存归约（sweep 调度器保证屏障收敛）、E-18/E-21 端到端（设备切片 `.len()` → `OpArrayLength`）、E-19 内核 `Result` 错误槽（`OpAtomicCompareExchange` 首错保留）、E-39 家族限定内核与设备内联汇编（`asm!` → NVPTX `LLVMGetInlineAsm`）。
 
-D10 已交付（切片 1、2a、2b 与 2c）：
+D10 已交付（切片 1、2a–2d）：
 
 - `coral` 构建工具：`Coral.toml` 清单与 profile 解析（CLI > `[profile]` > `[build]` > 默认，`dev`/`release` 隐式，`opt-level` 0–3）、`build`/`run` 子命令调度 `coralc`（`--backend`/`--target`，`jit = false` 映射 `--aot-only`）、输出布局 `.coral/build/<profile>/<target|host>/<name>`、退出码约定（0 成功 / 1 诊断 / 2 用法，`run` 透传程序退出码）。
 - 配置标签接线（切片 2a）：`coralc --tag`/`--release` 并入 `CfgSet`（`#[when]`/文件标签求值与 JIT 缓存键）；`coral` 解析 `[tags]` 声明表（键须为简单标识符）并把 `--tag` 透传、`release` profile 映射 `--release`。
 - 多文件模块加载（切片 2b）：`mod name;` 从入口目录按模块路径加载 `name.coral` 或 `name/mod.coral`，加载单元经文件标签、`#[when]` 裁剪、宏展开与 HIR 降级后并入同一 crate；缺失文件与模块循环报 E-PAR-001（`resolve.missing_module_file`/`resolve.module_cycle`）；JIT 缓存键覆盖全部源文件；`--watch` 对多文件程序报用法错误。
 - 依赖解析与 `Coral.lock`（切片 2c）：`coralc --extern NAME=PATH` 把依赖包以其自身目录为 `mod` 解析根接入同一 crate（crate 级模块；HIR 统一取号的跨包单 crate 编译）；`coral [dependencies]` path 依赖传递展开、环检测与 `-`→`_` 模块名拼写；`Coral.lock` v1（name/version/源拼写/FNV-1a 64 内容指纹）在 `coral build`/`run` 时自动维护，`--locked` 拒绝缺失或漂移（退出 2），`--offline` 接受。
+- 按模块后端映射（切片 2d）：`coralc --backend=mixed --backend-map MODULE=BACKEND`（可重复，`default=BACKEND` 设兜底，缺省 LLVM）——按 `CodegenUnit` 逐模块选择 Cranelift/LLVM，每个单元独立发射对象（跨单元调用经同一 mangling 导入符号）并统一链接为单个可执行文件；`coral` 解析 `[build.backend-map]`（`backend = "mixed"` 时生效，键为 `::` 分隔模块路径，最长前缀匹配）并透传；单元对象在链接成功后清理。仅 `--emit=exe`；`--backend-map` 脱离 mixed 为用法错误。
 
 最新验证结果：
 
-- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：89 套件 647 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 2c 后全量复验；较 D9 终树 +59 项 = 切片 1 的 13 项 + 切片 2a 的 11 项 + 切片 2b 的 17 项 + 切片 2c 的 18 项——driver 新测试函数在默认与 LLVM 两条流水线各执行一次，另有 `coral` 端到端 6 项）。
+- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：89 套件 659 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 2d 后全量复验；较 D9 终树 +71 项 = 切片 1 的 13 项 + 切片 2a 的 11 项 + 切片 2b 的 17 项 + 切片 2c 的 18 项 + 切片 2d 的 12 项——driver 新测试函数在默认与 LLVM 两条流水线各执行一次，另有 `coral` 端到端 6 项）。
 - Linux 虚拟机（Ubuntu、LLVM 21、lavapipe）：87 套件 585 项 0 失败（2026-12-14，D9 最终树复验）；差额 3 项为 `coralrt_gpu` 中 `#[cfg(windows)]` 门控的单元测试（NT 句柄与 `vulkan-1.dll` 装载路径）。
 - macOS 实机（Apple M5、macOS 27.2.1、rustc 1.97.0、无 LLVM → 桩路径）：78 套件 468 项 0 失败、3 项按平台跳过（arm64-Mach-O 的 JIT 缓存命中用例），`CI checks passed.`（2026-12-14，D9 最终树）。
 - GitHub Actions（ubuntu-latest + windows-latest）：run `48967077178` 两作业 success。首轮 ubuntu 失败的根因是运行器装有 Vulkan loader 但无注册 ICD，已以 `VkLoadError::NoDriver` 缺失语义修复；首轮 windows exit 1 未复现，CI 脚本已增加 `::error` 注解诊断通道。
@@ -72,8 +73,8 @@ D10 已交付（切片 1、2a、2b 与 2c）：
 - `coralrt_profile`（`runtime/`，workspace 内）：剖析计数 hub——每符号调用/侧出口原子计数、确定性 tier 决策与热阈值。
 - `coralrt_gpu`（`runtime/`，workspace 内）：GPU 运行时——运行时动态加载 CUDA 驱动（无头文件/链接依赖，缺失时结构化 `LoadError`）、主上下文保留与线程亲和、设备缓冲区、FIFO 流与事件计时、PTX 模块装载与内核 launch（参数按 8 字节小端编组、几何越限报 `NoSuitable`）；错误槽（8 字节 ABI、设备侧首错保留）、trap 映射、统一/锁页内存与异步拷贝；Vulkan 路径（切片 6）：动态加载 `vulkan-1.dll`（Unix `libvulkan.so.1`/`libvulkan.so`）、实例/设备/计算队列、主机可见存储缓冲、DescriptorSet 0 按参数序、≤128 字节 push constant、栅栏同步提交与回读，本机 3 个 Vulkan 设备真实执行 SAXPY；多家族注册表（切片 7a：`DeviceSet` 统一发现与显式选择、`OpenedDevice` 分派、`gpu::raw` 原生句柄）与跨家族外部内存/外部事件互操作（切片 7b，Windows NT 句柄路径：CUDA VMM 可导出分配 → Vulkan 导入存储缓冲；Vulkan 时间线信号量导出 → CUDA 导入流序信号 → Vulkan `launch_waiting` 等待提交，RTX 5060 端到端验证）；工作组共享内存与屏障归约端到端（切片 8，E-37：`gpu::shared` 分块求和 4×256，每组 256.0）；E-18 `vec_add`（1<<20 元素全 3.0）与 E-21 `#[device] proc` ReLU（输出 0 2 3）端到端（切片 9a，本机全部 Vulkan 设备真实执行）；E-19 内核错误槽（NaN 报告 `NonFinite` code=1 且 payload<65536、有限输入槽清零且 `out` 复制输入；切片 9b，本机全部 Vulkan 设备真实执行）；E-39 SAXPY 端到端（切片 9c：PTX 内联 `fma.rn.f32`，本机 RTX 5060 真实执行 1024 元素全部 4.0）；`unsafe` 使用按工程规范 §5.2 登记。
 - `coralc_workflow`：确定性构建计划与本地顺序执行器。
-- `coral`：构建工具——`Coral.toml` 清单与 profile 解析、`build`/`run` 调度 `coralc`（`CORALC` 覆盖/同目录定位）、`.coral/build/` 输出布局与退出码约定、`[dependencies]` 解析与 `Coral.lock` 维护（`--locked`/`--offline`）；`D10` 切片 1、2a–2c。
-- `coralc_driver`：`coralc` 命令行入口；`mod name;` 外部模块加载（`name.coral`/`name/mod.coral`，经同一前端后并入同一 crate，缺失文件与模块循环报 E-PAR-001）；`--extern NAME=PATH` 跨包整程序接入（crate 级模块，HIR 统一取号）。
+- `coral`：构建工具——`Coral.toml` 清单与 profile 解析、`build`/`run` 调度 `coralc`（`CORALC` 覆盖/同目录定位）、`.coral/build/` 输出布局与退出码约定、`[dependencies]` 解析与 `Coral.lock` 维护（`--locked`/`--offline`）、`[build.backend-map]` 校验与透传；`D10` 切片 1、2a–2d。
+- `coralc_driver`：`coralc` 命令行入口；`mod name;` 外部模块加载（`name.coral`/`name/mod.coral`，经同一前端后并入同一 crate，缺失文件与模块循环报 E-PAR-001）；`--extern NAME=PATH` 跨包整程序接入（crate 级模块，HIR 统一取号）；`--backend=mixed` 按代码生成单元逐模块发射对象（Cranelift/LLVM 可混用）并统一链接。
 
 ## 构建与测试
 
@@ -122,7 +123,8 @@ coralc [OPTIONS] <FILE>
 | `--target <TRIPLE>` | 记录目标三元组并写入 Workflow 计划 |
 | `--tag <TAG>` | 启用自定义配置标签（可重复）；参与 `#[when]` 与文件标签求值，并计入 JIT 缓存键 |
 | `--release` | 启用内置 `profile_release` 配置标签 |
-| `--backend <cranelift\|llvm>` | `--emit=obj`/`--emit=exe` 使用的代码生成器，默认 `cranelift`；选择 `llvm` 需要以 `--features llvm` 构建的 `coralc`（见 《Windows 主机 LLVM 部署指南》（本地文档，不随仓库分发）） |
+| `--backend <cranelift\|llvm\|mixed>` | `--emit=obj`/`--emit=exe` 使用的代码生成器，默认 `cranelift`；选择 `llvm` 需要以 `--features llvm` 构建的 `coralc`（见 《Windows 主机 LLVM 部署指南》（本地文档，不随仓库分发））；`mixed` 逐模块按 `--backend-map` 发射对象（仅 `--emit=exe`） |
+| `--backend-map <MODULE=BACKEND>` | `--backend=mixed` 的逐模块后端映射（可重复）；`MODULE` 为 `default` 或 `::` 分隔模块路径，`BACKEND` 为 `cranelift`/`llvm`；最长前缀匹配，未命中的单元用 `default`，缺省 LLVM；脱离 `--backend=mixed` 为用法错误 |
 | `--aot-only` | 拒绝 `#[jit]`/`#[hot_reload]` 项（E-AOT-001），确保产物不含 JIT 运行时符号 |
 | `--jit-tier <0\|1\|auto>` | `--emit=run` 的分层策略：`0` 快速最小优化（默认），`1` 同源 MonoMIR 优化编译，`auto` 以插桩 JIT-0 运行并把热函数提升到 JIT-1 |
 | `--jit-hot-threshold <COUNT>` | `--jit-tier=auto` 的提升阈值（调用次数，默认 1000） |
@@ -159,7 +161,7 @@ coral <build|run> [OPTIONS] [ARGS...]
 | --- | --- |
 | `--profile <NAME>` | 构建 profile，默认 `dev`；`dev`/`release` 隐式，可在 `Coral.toml` 的 `[profile.*]` 声明更多 |
 | `--target <TRIPLE>` | 目标三元组；默认取清单 `[build].targets[0]`，否则 host |
-| `--backend <cranelift\|llvm>` | 覆盖 `[profile]`/`[build]` 的后端选择（`mixed` 需要按模块构建图，尚未实现） |
+| `--backend <cranelift\|llvm\|mixed>` | 覆盖 `[profile]`/`[build]` 的后端选择（`mixed` 配合清单 `[build.backend-map]` 逐模块选择后端） |
 | `--aot-only` | 生成 AOT-only 产物（映射到 `coralc --aot-only`，拒绝 `#[jit]`/`#[hot_reload]`） |
 | `--tag <TAG>` | 启用自定义配置标签（可重复，透传 `coralc --tag`） |
 | `--locked` | 要求 `Coral.lock` 与解析后的依赖图一致；缺失或不一致报用法错误（退出 2），绝不重写锁文件 |
@@ -170,6 +172,8 @@ coral <build|run> [OPTIONS] [ARGS...]
 `coralc` 定位顺序：`CORALC` 环境变量 > 与 `coral` 同目录/上级目录的 `coralc` > `PATH`。`release` profile 以 `coralc --release` 构建（启用内置 `profile_release` 标签）。退出码与 `coralc` 相同（0/1/2），`run` 透传被运行程序的退出码。
 
 依赖（草案 §9.2、设计 §14.1–14.3）：`[dependencies]` 键为源码中引用的模块名（`-` 拼写为 `_`），条目支持 `path`（相对声明方包根；传递依赖深度优先展开、环报错）与 `git` + `rev`（解析但尚未实现，报用法错误）。解析结果写入包根的 `Coral.lock`（`version = 1`；`[[package]]` 记录 name、version、`path+` 源拼写与 FNV-1a 64 内容指纹，按名字排序）：`coral build`/`run` 在锁文件缺失或漂移时自动重写，`--locked` 改为报错；`--offline` 禁止网络。每个依赖包须有 `src/lib.coral`，并以 `coralc --extern <模块>=<路径>` 接入同一整程序编译。
+
+混合后端（设计 §14.2）：`[build] backend = "mixed"` 时，`[build.backend-map]` 把模块（键为 `default` 或 `::` 分隔模块路径，最长前缀匹配）映射到 `cranelift`/`llvm`；未命中的代码生成单元用 `default`，缺省 LLVM。`coral` 校验映射值并透传 `coralc --backend=mixed --backend-map MODULE=BACKEND`；`[build.backend-map]` 在非 mixed 构建中是用法错误。
 
 ## 目录
 

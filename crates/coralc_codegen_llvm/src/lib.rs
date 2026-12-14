@@ -118,19 +118,37 @@ impl Backend for LlvmBackend {
         output: &MonoOutput,
         target: &Target,
     ) -> Result<ObjectImage, CodegenError> {
-        compile(output, target)
+        let all = (0..output.instances.len()).collect::<Vec<_>>();
+        compile(output, target, &all)
+    }
+
+    fn compile_selected(
+        &mut self,
+        output: &MonoOutput,
+        target: &Target,
+        selection: &[usize],
+    ) -> Result<ObjectImage, CodegenError> {
+        compile(output, target, selection)
     }
 }
 
 /// Lowers MonoMIR through the real backend.
 #[cfg(feature = "llvm")]
-fn compile(output: &MonoOutput, target: &Target) -> Result<ObjectImage, CodegenError> {
-    lower::compile(output, target)
+fn compile(
+    output: &MonoOutput,
+    target: &Target,
+    selection: &[usize],
+) -> Result<ObjectImage, CodegenError> {
+    lower::compile(output, target, selection)
 }
 
 /// Reports the missing feature in builds without the `llvm` feature.
 #[cfg(not(feature = "llvm"))]
-fn compile(_output: &MonoOutput, _target: &Target) -> Result<ObjectImage, CodegenError> {
+fn compile(
+    _output: &MonoOutput,
+    _target: &Target,
+    _selection: &[usize],
+) -> Result<ObjectImage, CodegenError> {
     Err(missing_feature())
 }
 

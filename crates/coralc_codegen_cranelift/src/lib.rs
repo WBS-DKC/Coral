@@ -60,4 +60,19 @@ impl Backend for CraneliftBackend {
     ) -> Result<ObjectImage, CodegenError> {
         lower::compile(self.isa.clone(), output, target)
     }
+
+    fn compile_selected(
+        &mut self,
+        output: &MonoOutput,
+        target: &Target,
+        selection: &[usize],
+    ) -> Result<ObjectImage, CodegenError> {
+        lower::compile_selected(
+            self.isa.clone(),
+            output,
+            target,
+            selection,
+            lower::LowerOptions::default(),
+        )
+    }
 }

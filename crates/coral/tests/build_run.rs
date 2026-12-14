@@ -183,13 +183,56 @@ fn unknown_backend_in_the_manifest_is_a_usage_error() {
 }
 
 #[test]
-fn mixed_backend_waits_for_the_build_graph() {
+fn mixed_backend_builds_modules_with_the_mapped_backends() {
     let dir = TempDir::new().expect("temp dir");
-    write_package(dir.path(), "backend = \"mixed\"", "", HELLO);
+    write_package(
+        dir.path(),
+        "backend = \"mixed\"\n\n[build.backend-map]\ndefault = \"cranelift\"\nmath = \"cranelift\"",
+        "",
+        "mod math;\n\nfn main() -> i32 {\n    math::add(20, 22)\n}\n",
+    );
+    fs::write(
+        dir.path().join("src/math.coral"),
+        "pub fn add(left: i32, right: i32) -> i32 {\n    left + right\n}\n",
+    )
+    .expect("unit file");
+    let output = coral(&["run"], dir.path());
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn backend_map_without_mixed_is_a_usage_error() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(
+        dir.path(),
+        "",
+        "[build.backend-map]\nmath = \"llvm\"\n",
+        HELLO,
+    );
     let output = coral(&["build"], dir.path());
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("mixed"), "stderr: {stderr}");
+    assert!(stderr.contains("backend = \"mixed\""), "stderr: {stderr}");
+}
+
+#[test]
+fn backend_map_values_are_validated() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(
+        dir.path(),
+        "backend = \"mixed\"",
+        "[build.backend-map]\nmath = \"gcc\"\n",
+        HELLO,
+    );
+    let output = coral(&["build"], dir.path());
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cranelift"), "stderr: {stderr}");
 }
 
 #[test]

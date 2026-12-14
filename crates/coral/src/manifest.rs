@@ -66,6 +66,10 @@ pub(crate) struct BuildSection {
     pub(crate) jit: Option<bool>,
     #[serde(default)]
     pub(crate) targets: Vec<String>,
+    /// `[build.backend-map]`: per-module backend overrides for
+    /// `backend = "mixed"` (design §14.2); `default` names the fallback.
+    #[serde(default, rename = "backend-map")]
+    pub(crate) backend_map: BTreeMap<String, String>,
 }
 
 /// One `[profile.<name>]` table; unset fields fall back to `[build]`.
@@ -129,6 +133,9 @@ pub(crate) struct Resolved {
     pub(crate) locked: bool,
     /// `--offline`: resolve dependencies without network access.
     pub(crate) offline: bool,
+    /// Validated `[build.backend-map]` entries, passed to `coralc` as
+    /// `--backend-map MODULE=BACKEND` for `backend = "mixed"`.
+    pub(crate) backend_map: BTreeMap<String, String>,
 }
 
 impl Manifest {
@@ -170,10 +177,20 @@ impl Manifest {
             .or(profile.backend)
             .or(self.build.backend)
             .unwrap_or(Backend::Cranelift);
-        if backend == Backend::Mixed {
-            bail!(
-                "`backend = \"mixed\"` needs the per-module build graph, which is not implemented yet; use `cranelift` or `llvm`"
-            );
+        if backend != Backend::Mixed && !self.build.backend_map.is_empty() {
+            bail!("`[build.backend-map]` requires `backend = \"mixed\"`");
+        }
+        for (module, value) in &self.build.backend_map {
+            if module != "default" && !is_module_path(module) {
+                bail!(
+                    "`[build.backend-map]` key `{module}` must be `default` or `::`-separated identifiers"
+                );
+            }
+            if !matches!(value.as_str(), "cranelift" | "llvm") {
+                bail!(
+                    "`[build.backend-map]` value `{value}` for `{module}` must be `cranelift` or `llvm`"
+                );
+            }
         }
         let jit = !overrides.aot_only && profile.jit.or(self.build.jit).unwrap_or(true);
         let target = overrides
@@ -214,6 +231,7 @@ impl Manifest {
             release,
             locked: overrides.locked,
             offline: overrides.offline,
+            backend_map: self.build.backend_map.clone(),
         })
     }
 
@@ -247,6 +265,11 @@ fn is_tag_identifier(name: &str) -> bool {
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_')
         && chars.all(|rest| rest.is_alphanumeric() || rest == '_')
+}
+
+/// Whether `path` is a `::`-separated module path.
+fn is_module_path(path: &str) -> bool {
+    !path.is_empty() && path.split("::").all(is_tag_identifier)
 }
 
 #[cfg(test)]
@@ -346,11 +369,44 @@ mod tests {
     }
 
     #[test]
-    fn mixed_backend_waits_for_the_build_graph() {
+    fn mixed_backend_resolves_with_its_module_map() {
         let dir = root_with_entry();
-        let manifest = parse(&manifest_text("backend = \"mixed\"", ""));
+        let manifest = parse(&manifest_text(
+            "backend = \"mixed\"",
+            "[build.backend-map]\ndefault = \"cranelift\"\nmath = \"llvm\"\n",
+        ));
+        let resolved = manifest
+            .resolve(dir.path(), &overrides("dev"))
+            .expect("resolves");
+        assert_eq!(resolved.backend, Backend::Mixed);
+        assert_eq!(
+            resolved.backend_map.get("default").map(String::as_str),
+            Some("cranelift")
+        );
+        assert_eq!(
+            resolved.backend_map.get("math").map(String::as_str),
+            Some("llvm")
+        );
+    }
+
+    #[test]
+    fn backend_map_entries_are_validated() {
+        let dir = root_with_entry();
+        let manifest = parse(&manifest_text("", "[build.backend-map]\nmath = \"llvm\"\n"));
         let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
-        assert!(error.to_string().contains("mixed"), "{error}");
+        assert!(error.to_string().contains("backend = \"mixed\""), "{error}");
+        let manifest = parse(&manifest_text(
+            "backend = \"mixed\"",
+            "[build.backend-map]\nmath = \"gcc\"\n",
+        ));
+        let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
+        assert!(error.to_string().contains("cranelift"), "{error}");
+        let manifest = parse(&manifest_text(
+            "backend = \"mixed\"",
+            "[build.backend-map]\n\"math::\" = \"llvm\"\n",
+        ));
+        let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
+        assert!(error.to_string().contains("`::`"), "{error}");
     }
 
     #[test]

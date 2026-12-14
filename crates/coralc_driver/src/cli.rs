@@ -46,6 +46,9 @@ pub(crate) enum BackendChoice {
     Cranelift,
     /// LLVM AOT backend; needs a `coralc` built with the `llvm` feature.
     Llvm,
+    /// Mixed AOT: every module's codegen unit picks its backend from
+    /// `--backend-map` (design §14.2).
+    Mixed,
 }
 
 /// JIT tier selected by `--jit-tier` for `--emit=run`.
@@ -100,6 +103,11 @@ pub(crate) struct Cli {
     /// Code generator used by `--emit=obj` and `--emit=exe`.
     #[arg(long, value_enum, default_value_t = BackendChoice::Cranelift)]
     pub(crate) backend: BackendChoice,
+    /// Per-module backend for `--backend=mixed` (`MODULE=BACKEND`,
+    /// repeatable; `default=BACKEND` sets the fallback for unmapped
+    /// modules).
+    #[arg(long = "backend-map", value_name = "MODULE=BACKEND")]
+    pub(crate) backend_map: Vec<String>,
     /// JIT optimization tier used by `--emit=run`.
     #[arg(long, value_enum, default_value_t = JitTierChoice::Jit0)]
     pub(crate) jit_tier: JitTierChoice,
@@ -199,6 +207,38 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     if cli.backend != BackendChoice::Cranelift && !matches!(cli.emit, Some(Emit::Obj | Emit::Exe)) {
         return Err("`--backend` requires `--emit=obj` or `--emit=exe`".to_owned());
     }
+    if cli.backend == BackendChoice::Mixed && cli.emit != Some(Emit::Exe) {
+        return Err(
+            "`--backend=mixed` emits one object per module and links them; use `--emit=exe`"
+                .to_owned(),
+        );
+    }
+    if !cli.backend_map.is_empty() && cli.backend != BackendChoice::Mixed {
+        return Err("`--backend-map` requires `--backend=mixed`".to_owned());
+    }
+    let mut mapped_modules = BTreeSet::new();
+    for entry in &cli.backend_map {
+        let Some((module, backend)) = entry.split_once('=') else {
+            return Err(format!(
+                "`--backend-map` expects `MODULE=BACKEND`, got `{entry}`"
+            ));
+        };
+        if module != "default" && !is_module_path(module) {
+            return Err(format!(
+                "`--backend-map` module `{module}` must be `default` or `::`-separated identifiers"
+            ));
+        }
+        if !matches!(backend, "cranelift" | "llvm") {
+            return Err(format!(
+                "`--backend-map` backend `{backend}` must be `cranelift` or `llvm`"
+            ));
+        }
+        if !mapped_modules.insert(module) {
+            return Err(format!(
+                "`--backend-map` module `{module}` is mapped more than once"
+            ));
+        }
+    }
     if !cli.link_objects.is_empty() && cli.emit != Some(Emit::Exe) {
         return Err("`--link-object` requires `--emit=exe`".to_owned());
     }
@@ -241,6 +281,20 @@ pub(crate) fn extern_pairs(cli: &Cli) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// Splits validated `--backend-map MODULE=BACKEND` arguments into
+/// module/backend pairs.
+pub(crate) fn backend_map_pairs(cli: &Cli) -> Vec<(String, String)> {
+    cli.backend_map
+        .iter()
+        .map(|entry| {
+            let (module, backend) = entry
+                .split_once('=')
+                .expect("`--backend-map` was validated");
+            (module.to_owned(), backend.to_owned())
+        })
+        .collect()
+}
+
 /// Whether `name` is spellable as a single module identifier.
 fn is_module_identifier(name: &str) -> bool {
     let mut chars = name.chars();
@@ -248,4 +302,9 @@ fn is_module_identifier(name: &str) -> bool {
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_')
         && chars.all(|rest| rest.is_alphanumeric() || rest == '_')
+}
+
+/// Whether `path` is a `::`-separated module path.
+fn is_module_path(path: &str) -> bool {
+    !path.is_empty() && path.split("::").all(is_module_identifier)
 }

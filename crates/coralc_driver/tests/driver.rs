@@ -719,6 +719,97 @@ fn emit_exe_targets_labeled_loops() {
     assert_eq!(code, 23, "`break 'outer` leaves the outer loop");
 }
 
+#[test]
+fn backend_mixed_compiles_one_object_per_module() {
+    let dir = TempDir::new().expect("temp dir");
+    write(
+        &dir,
+        "math.coral",
+        "pub fn add(left: i32, right: i32) -> i32 {\n    left + right\n}\n",
+    );
+    // Everything maps to Cranelift, so the per-unit split and the cross-object
+    // link run in every environment; the LLVM-mixed pairing lives in the
+    // `llvm`-gated module below.
+    let Some(executable) = compile_executable_with(
+        &dir,
+        "mixed_cranelift.coral",
+        "mod math;\n\nfn main() -> i32 {\n    math::add(20, 22)\n}\n",
+        &[
+            "--backend=mixed",
+            "--backend-map",
+            "default=cranelift",
+            "--backend-map",
+            "math=cranelift",
+        ],
+    ) else {
+        return;
+    };
+    let code = Command::new(&executable)
+        .status()
+        .expect("mixed-backend executable runs")
+        .code();
+    assert_eq!(code, Some(42), "`math` and the root unit link together");
+}
+
+#[test]
+fn backend_map_usage_errors() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "plain.coral", "fn main() -> i32 { 0 }\n");
+    let output = run(&["--emit=exe", "--backend-map", "math=llvm", &path]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("requires `--backend=mixed`"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    let output = run(&["--emit=obj", "--backend=mixed", &path]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("one object per module"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    for (entry, expected) in [
+        ("math", "expects `MODULE=BACKEND`"),
+        ("math=gcc", "`cranelift` or `llvm`"),
+        ("math::=llvm", "`::`-separated"),
+    ] {
+        let output = run(&[
+            "--emit=exe",
+            "--backend=mixed",
+            "--backend-map",
+            entry,
+            &path,
+        ]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "`{entry}` must be a usage error: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(expected),
+            "`{entry}` stderr: {}",
+            stderr(&output)
+        );
+    }
+    let output = run(&[
+        "--emit=exe",
+        "--backend=mixed",
+        "--backend-map",
+        "math=llvm",
+        "--backend-map",
+        "math=cranelift",
+        &path,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("more than once"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
 /// The LLVM backend is behind the `llvm` cargo feature because `llvm-sys`
 /// links LLVM statically at build time (design §11.4). These tests pin the
 /// driver wiring on both sides of the gate.
@@ -969,6 +1060,49 @@ mod mixed_backend {
                 Some(42),
                 "the {caller_backend} caller must reach the {helper_backend} helper"
             );
+        }
+    }
+
+    /// `--backend=mixed` assigns the mapped module to one backend and the
+    /// rest to the other, then links the unit objects into one program.
+    #[test]
+    fn backend_mixed_splits_modules_across_llvm_and_cranelift() {
+        let dir = TempDir::new().expect("temp dir");
+        write(
+            &dir,
+            "math.coral",
+            "pub fn add(left: i32, right: i32) -> i32 {\n    left + right\n}\n",
+        );
+        let cases: [(&str, &[&str]); 2] = [
+            (
+                "mixed-math-cranelift.coral",
+                &["--backend=mixed", "--backend-map", "math=cranelift"],
+            ),
+            (
+                "mixed-math-llvm.coral",
+                &[
+                    "--backend=mixed",
+                    "--backend-map",
+                    "math=llvm",
+                    "--backend-map",
+                    "default=cranelift",
+                ],
+            ),
+        ];
+        for (name, extra) in cases {
+            let Some(executable) = compile_executable_with(
+                &dir,
+                name,
+                "mod math;\n\nfn main() -> i32 {\n    math::add(20, 22)\n}\n",
+                extra,
+            ) else {
+                return;
+            };
+            let code = Command::new(&executable)
+                .status()
+                .expect("mixed-backend executable runs")
+                .code();
+            assert_eq!(code, Some(42), "`{name}` must link its units together");
         }
     }
 

@@ -33,18 +33,27 @@ use crate::constant;
 use crate::debug::DiType;
 use crate::llvm::{BACKEND, Emitter, Opcode};
 
-/// Compiles all instances into one object image.
+/// Compiles the selected instances into one object image.
+///
+/// `selection` holds indices into `output.instances`; callees outside the
+/// selection resolve against the whole output and import their mangled
+/// symbols (design §11.4).
 ///
 /// # Errors
 ///
-/// Returns [`CodegenError`] for the first instance that cannot be lowered or
-/// when LLVM fails to emit the object.
-pub(crate) fn compile(output: &MonoOutput, target: &Target) -> Result<ObjectImage, CodegenError> {
+/// Returns [`CodegenError`] for the first selected instance that cannot be
+/// lowered or when LLVM fails to emit the object.
+pub(crate) fn compile(
+    output: &MonoOutput,
+    target: &Target,
+    selection: &[usize],
+) -> Result<ObjectImage, CodegenError> {
     let mut emitter = Emitter::new(target)?;
     emitter.attach_module_debug_info();
-    let mut symbols = Vec::with_capacity(output.instances.len());
+    let mut symbols = Vec::with_capacity(selection.len());
     let mut seen = BTreeSet::new();
-    for instance in &output.instances {
+    for &index in selection {
+        let instance = &output.instances[index];
         let symbol = mangle(&instance.symbol);
         if !seen.insert(symbol.clone()) {
             return Err(backend_error(
@@ -59,9 +68,9 @@ pub(crate) fn compile(output: &MonoOutput, target: &Target) -> Result<ObjectImag
             linkage: Linkage::Export,
         });
     }
-    if let Some(main) = output
-        .instances
+    if let Some(main) = selection
         .iter()
+        .map(|&index| &output.instances[index])
         .find(|instance| is_program_entry(instance))
     {
         emit_entry_wrapper(&mut emitter, main, target)?;

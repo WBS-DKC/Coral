@@ -68,14 +68,35 @@ pub(crate) fn compile_with(
     target: &Target,
     options: LowerOptions,
 ) -> Result<ObjectImage, CodegenError> {
+    let all = (0..output.instances.len()).collect::<Vec<_>>();
+    compile_selected(isa, output, target, &all, options)
+}
+
+/// Compiles the selected instances into one object image (design §11.1).
+///
+/// Callees outside the selection resolve against the whole output, so their
+/// calls import the mangled symbols the defining codegen unit exports.
+///
+/// # Errors
+///
+/// Returns [`CodegenError`] for the first selected instance that cannot be
+/// lowered or when the object writer fails.
+pub(crate) fn compile_selected(
+    isa: OwnedTargetIsa,
+    output: &MonoOutput,
+    target: &Target,
+    selection: &[usize],
+    options: LowerOptions,
+) -> Result<ObjectImage, CodegenError> {
     let builder = ObjectBuilder::new(isa, "coral", default_libcall_names())
         .map_err(|error| backend_error("<module>", error))?;
     let mut module = ObjectModule::new(builder);
     let mut context = module.make_context();
     let mut function_context = FunctionBuilderContext::new();
-    let mut symbols = Vec::with_capacity(output.instances.len());
+    let mut symbols = Vec::with_capacity(selection.len());
     let mut seen = BTreeSet::new();
-    for instance in &output.instances {
+    for &index in selection {
+        let instance = &output.instances[index];
         let symbol = mangle(&instance.symbol);
         if !seen.insert(symbol.clone()) {
             return Err(backend_error(
@@ -98,9 +119,9 @@ pub(crate) fn compile_with(
             linkage: Linkage::Export,
         });
     }
-    if let Some(main) = output
-        .instances
+    if let Some(main) = selection
         .iter()
+        .map(|&index| &output.instances[index])
         .find(|instance| is_program_entry(instance))
     {
         emit_entry_wrapper(

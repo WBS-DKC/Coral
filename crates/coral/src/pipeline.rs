@@ -53,6 +53,11 @@ pub(crate) fn build(resolved: &Resolved, packages: &[DepPackage]) -> Result<Buil
         .arg(resolved.backend.as_str())
         .arg("-o")
         .arg(&resolved.output);
+    for (module, backend) in &resolved.backend_map {
+        command
+            .arg("--backend-map")
+            .arg(format!("{module}={backend}"));
+    }
     if let Some(target) = &resolved.target {
         command.arg("--target").arg(target);
     }
