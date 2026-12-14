@@ -3,6 +3,7 @@
 mod cache;
 mod deps;
 mod doctor;
+mod fmt;
 mod manifest;
 mod pipeline;
 
@@ -38,6 +39,8 @@ enum Command {
     Build(BuildArgs),
     /// Build the package and run the executable.
     Run(RunArgs),
+    /// Format package sources canonically.
+    Fmt(FmtArgs),
     /// Check the toolchain, host target and locale packs.
     Doctor,
 }
@@ -112,6 +115,20 @@ struct RunArgs {
     args: Vec<String>,
 }
 
+#[derive(Debug, clap::Args)]
+struct FmtArgs {
+    /// Report files that would change instead of writing them.
+    #[arg(long)]
+    check: bool,
+    /// Files or directories to format; defaults to the package's `src/`.
+    #[arg(value_name = "PATH")]
+    paths: Vec<PathBuf>,
+    /// Path to `Coral.toml` (defaults to `./Coral.toml`); only used when no
+    /// paths are given.
+    #[arg(long, value_name = "PATH")]
+    manifest_path: Option<PathBuf>,
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -137,9 +154,27 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<u8> {
     match cli.command {
         Command::Doctor => doctor::run(),
+        Command::Fmt(args) => run_fmt(args),
         Command::Build(args) => run_build(args, Vec::new(), false),
         Command::Run(args) => run_build(args.build, args.args, true),
     }
+}
+
+fn run_fmt(args: FmtArgs) -> Result<u8> {
+    let paths = if args.paths.is_empty() {
+        let manifest_path = args
+            .manifest_path
+            .unwrap_or_else(|| PathBuf::from("Coral.toml"));
+        Manifest::load(&manifest_path)?;
+        let root = match manifest_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        vec![root.join("src")]
+    } else {
+        args.paths
+    };
+    fmt::run(args.check, &paths)
 }
 
 fn run_build(args: BuildArgs, program_args: Vec<String>, execute: bool) -> Result<u8> {

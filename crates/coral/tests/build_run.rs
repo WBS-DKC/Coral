@@ -751,3 +751,65 @@ fn doctor_detects_a_missing_compiler() {
         "report: {report}"
     );
 }
+
+#[test]
+fn fmt_rewrites_sources_and_stays_canonical() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(dir.path(), "", "", "fn  main( )->i32{\n\n\n42\n}\n");
+    let output = coral(&["fmt"], dir.path());
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("formatted"), "stdout: {printed}");
+    let source = fs::read_to_string(dir.path().join("src/main.coral")).expect("read back");
+    assert_eq!(source, "fn main() -> i32 {\n\n    42\n}\n");
+    let output = coral(&["fmt", "--check"], dir.path());
+    assert!(
+        output.status.success(),
+        "check after fmt: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).is_empty(),
+        "a canonical package reports nothing"
+    );
+    let output = coral(&["run"], dir.path());
+    assert_eq!(output.status.code(), Some(42), "the program still runs");
+}
+
+#[test]
+fn fmt_check_reports_differences_without_writing() {
+    let dir = TempDir::new().expect("temp dir");
+    fs::create_dir_all(dir.path().join("src")).expect("src dir");
+    let messy = "fn  f()->i32{1}\n";
+    fs::write(dir.path().join("src/messy.coral"), messy).expect("source");
+    let output = coral(&["fmt", "--check", "src"], dir.path());
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("would reformat"), "stdout: {printed}");
+    let source = fs::read_to_string(dir.path().join("src/messy.coral")).expect("read back");
+    assert_eq!(source, messy, "check mode must not write");
+}
+
+#[test]
+fn fmt_refuses_unlexable_files() {
+    let dir = TempDir::new().expect("temp dir");
+    fs::create_dir_all(dir.path().join("src")).expect("src dir");
+    let broken = "fn f() -> i32 { let s = \"unterminated; }\n";
+    fs::write(dir.path().join("src/broken.coral"), broken).expect("source");
+    let output = coral(&["fmt", "src"], dir.path());
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("lexer"), "stderr: {stderr}");
+    let source = fs::read_to_string(dir.path().join("src/broken.coral")).expect("read back");
+    assert_eq!(source, broken, "unformattable files stay untouched");
+}
