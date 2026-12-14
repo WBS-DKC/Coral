@@ -1157,6 +1157,7 @@ mod llvm_backend {
     /// wrapper the runtime calls (unified ABI, design §11.7).
     #[test]
     fn both_backends_export_the_same_entry_symbols() {
+        use object::BinaryFormat;
         use object::File;
         use object::ObjectSymbol;
         use object::read::Object;
@@ -1184,10 +1185,19 @@ mod llvm_backend {
             );
             let bytes = fs::read(&object_path).expect("object file was written");
             let file = File::parse(bytes.as_slice()).expect("valid object file");
+            // Mach-O prepends `_` to every symbol, so compare the ABI names.
+            let macho = file.format() == BinaryFormat::MachO;
             let mut symbols: Vec<String> = file
                 .symbols()
                 .filter(|symbol| symbol.is_definition())
                 .filter_map(|symbol| symbol.name().ok())
+                .map(|name| {
+                    if macho {
+                        name.strip_prefix('_').unwrap_or(name)
+                    } else {
+                        name
+                    }
+                })
                 .filter(|name| name.starts_with("_coral_") || *name == "coral_main")
                 .map(str::to_owned)
                 .collect();
