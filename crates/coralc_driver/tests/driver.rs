@@ -252,8 +252,12 @@ fn emit_workflow_is_deterministic_json() {
     assert_eq!(stdout(&first), stdout(&second));
     let value: serde_json::Value = serde_json::from_str(stdout(&first).trim()).expect("valid JSON");
     assert_eq!(value["schema_version"], 1);
-    assert_eq!(value["tasks"][0]["id"], "parse_file:plan.coral");
-    assert_eq!(value["tasks"][0]["inputs"][0]["name"], "sources");
+    let tasks = value["tasks"].as_array().expect("tasks array");
+    let parse = tasks
+        .iter()
+        .find(|task| task["id"] == "parse_file:plan.coral")
+        .expect("the entry parse task is planned");
+    assert_eq!(parse["inputs"][0]["name"], "sources");
     assert!(
         !stdout(&first).contains(dir.path().to_str().expect("utf-8 path")),
         "plan must not contain absolute paths"
@@ -307,6 +311,77 @@ fn workflow_policy_flags_are_validated() {
         stderr(&parallel).contains("`--max-parallel` requires `--emit=workflow`"),
         "stderr: {}",
         stderr(&parallel)
+    );
+}
+
+#[test]
+fn workflow_plan_lists_pipeline_stages() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(
+        &dir,
+        "stages.coral",
+        "fn main() {}
+",
+    );
+    let output = run(&[
+        "--emit=workflow",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        &path,
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("valid JSON");
+    let tasks = value["tasks"].as_array().expect("tasks array");
+    let find = |id: &str| {
+        tasks
+            .iter()
+            .find(|task| task["id"] == id)
+            .unwrap_or_else(|| panic!("missing task `{id}`: {value}"))
+    };
+    let chain = [
+        "parse_file:stages.coral",
+        "cfg_expand:stages.coral",
+        "expand_macros:stages.coral",
+        "lower_hir",
+        "typeck",
+        "build_mir",
+        "borrowck",
+        "tag_check",
+        "mono_instance",
+        "codegen_unit",
+        "link",
+    ];
+    assert_eq!(
+        tasks.len(),
+        chain.len(),
+        "the plan covers every pipeline stage: {value}"
+    );
+    for pair in chain.windows(2) {
+        let deps = find(pair[1])["deps"].as_array().expect("deps array");
+        assert_eq!(deps.len(), 1, "each stage waits for its predecessor");
+        assert_eq!(deps[0], pair[0]);
+    }
+    assert!(
+        tasks
+            .iter()
+            .all(|task| task["cache"] == "content_addressed"),
+        "every stage is content-addressed"
+    );
+    assert_eq!(
+        find("parse_file:stages.coral")["inputs"][0]["kind"],
+        "source_set"
+    );
+    assert_eq!(find("link")["outputs"][0]["kind"], "binary");
+    assert_eq!(find("parse_file:stages.coral")["target"], "agnostic");
+    assert_eq!(
+        find("cfg_expand:stages.coral")["target"]["exact"],
+        "x86_64-unknown-linux-gnu"
+    );
+    assert_eq!(find("lower_hir")["target"], "agnostic");
+    assert_eq!(
+        find("mono_instance")["target"]["exact"],
+        "x86_64-unknown-linux-gnu"
     );
 }
 

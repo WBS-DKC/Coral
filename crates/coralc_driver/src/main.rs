@@ -30,7 +30,7 @@ use coralc_hir::{expand, hir};
 use coralc_lexer::{build_token_trees, lex};
 use coralc_span::{SourceMap, Span};
 use coralc_workflow::{
-    BackendPolicy, BuildParams, CacheMode, Port, PortKind, TargetPattern, Task, Workflow,
+    BackendPolicy, BuildParams, CacheMode, Port, PortKind, TargetPattern, Task, TaskId, Workflow,
 };
 use tracing_subscriber::filter::LevelFilter;
 
@@ -1742,17 +1742,154 @@ fn workflow_plan(cli: &Cli) -> Workflow {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("source");
-    let mut task = Task::new(format!("parse_file:{name}"), "parse_file");
-    task.inputs.push(Port::new("sources", PortKind::SourceSet));
-    task.outputs.push(Port::new("ast", PortKind::Ast));
-    task.outputs
-        .push(Port::new("diagnostics", PortKind::Diagnostics));
-    task.cache = CacheMode::ContentAddressed;
-    if let Some(target) = &cli.target {
-        task.target = TargetPattern::Exact(target.clone());
-    }
-    workflow.tasks.push(task);
+    let parse = TaskId::new(format!("parse_file:{name}"));
+    let cfg_expand = TaskId::new(format!("cfg_expand:{name}"));
+    let expand = TaskId::new(format!("expand_macros:{name}"));
+    let lower = TaskId::new("lower_hir");
+    let typeck = TaskId::new("typeck");
+    let build_mir = TaskId::new("build_mir");
+    let borrowck = TaskId::new("borrowck");
+    let tag_check = TaskId::new("tag_check");
+    let mono = TaskId::new("mono_instance");
+    let codegen = TaskId::new("codegen_unit");
+    let link = TaskId::new("link");
+    let agnostic = TargetPattern::Agnostic;
+    let target = match &cli.target {
+        Some(target) => TargetPattern::Exact(target.clone()),
+        None => TargetPattern::Agnostic,
+    };
+    workflow.tasks.push(stage_task(
+        &parse,
+        "parse_file",
+        &[],
+        &[("sources", PortKind::SourceSet)],
+        &[
+            ("ast", PortKind::Ast),
+            ("diagnostics", PortKind::Diagnostics),
+        ],
+        &agnostic,
+    ));
+    workflow.tasks.push(stage_task(
+        &cfg_expand,
+        "cfg_expand",
+        &[&parse],
+        &[("ast", PortKind::Ast), ("cfg", PortKind::CfgSet)],
+        &[
+            ("ast", PortKind::Ast),
+            ("diagnostics", PortKind::Diagnostics),
+        ],
+        &target,
+    ));
+    workflow.tasks.push(stage_task(
+        &expand,
+        "expand_macros",
+        &[&cfg_expand],
+        &[("ast", PortKind::Ast)],
+        &[
+            ("ast", PortKind::Ast),
+            ("diagnostics", PortKind::Diagnostics),
+        ],
+        &agnostic,
+    ));
+    workflow.tasks.push(stage_task(
+        &lower,
+        "lower_hir",
+        &[&expand],
+        &[("ast", PortKind::Ast)],
+        &[("hir", PortKind::Hir)],
+        &agnostic,
+    ));
+    workflow.tasks.push(stage_task(
+        &typeck,
+        "typeck",
+        &[&lower],
+        &[("hir", PortKind::Hir)],
+        &[
+            ("hir", PortKind::Hir),
+            ("diagnostics", PortKind::Diagnostics),
+        ],
+        &agnostic,
+    ));
+    workflow.tasks.push(stage_task(
+        &build_mir,
+        "build_mir",
+        &[&typeck],
+        &[("hir", PortKind::Hir)],
+        &[
+            ("mir", PortKind::Mir),
+            ("diagnostics", PortKind::Diagnostics),
+        ],
+        &agnostic,
+    ));
+    workflow.tasks.push(stage_task(
+        &borrowck,
+        "borrowck",
+        &[&build_mir],
+        &[("mir", PortKind::Mir)],
+        &[
+            ("mir", PortKind::Mir),
+            ("diagnostics", PortKind::Diagnostics),
+        ],
+        &agnostic,
+    ));
+    workflow.tasks.push(stage_task(
+        &tag_check,
+        "tag_check",
+        &[&borrowck],
+        &[("mir", PortKind::Mir)],
+        &[
+            ("mir", PortKind::Mir),
+            ("diagnostics", PortKind::Diagnostics),
+        ],
+        &agnostic,
+    ));
+    workflow.tasks.push(stage_task(
+        &mono,
+        "mono_instance",
+        &[&tag_check],
+        &[("mir", PortKind::Mir)],
+        &[("mono", PortKind::MonoMir)],
+        &target,
+    ));
+    workflow.tasks.push(stage_task(
+        &codegen,
+        "codegen_unit",
+        &[&mono],
+        &[("mono", PortKind::MonoMir)],
+        &[("object", PortKind::Object)],
+        &target,
+    ));
+    workflow.tasks.push(stage_task(
+        &link,
+        "link",
+        &[&codegen],
+        &[("object", PortKind::Object)],
+        &[("binary", PortKind::Binary)],
+        &target,
+    ));
     workflow
+}
+
+/// Builds one pipeline-stage task with content-addressed caching.
+fn stage_task(
+    id: &TaskId,
+    action: &str,
+    deps: &[&TaskId],
+    inputs: &[(&str, PortKind)],
+    outputs: &[(&str, PortKind)],
+    target: &TargetPattern,
+) -> Task {
+    let mut task = Task::new(id.clone(), action);
+    task.deps = deps.iter().map(|id| (*id).clone()).collect();
+    for (name, kind) in inputs {
+        task.inputs.push(Port::new(*name, *kind));
+    }
+    for (name, kind) in outputs {
+        task.outputs.push(Port::new(*name, *kind));
+    }
+    task.target = target.clone();
+    task.cache = CacheMode::ContentAddressed;
+    task
 }
 
 #[cfg(test)]

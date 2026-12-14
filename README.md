@@ -6,7 +6,7 @@ Coral 是一门面向高性能计算、人工智能训练与推理、游戏引�
 
 ## 当前阶段
 
-D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具、切片 2a 配置标签接线（`coralc --tag`/`--release`、`[tags]` 声明表与 `--tag` 透传）、切片 2b 多文件模块加载（`mod name;` → `name.coral`/`name/mod.coral`，经同一前端并入同一 crate）、切片 2c 依赖解析与 `Coral.lock`（`coralc --extern NAME=PATH` 跨包接入、path 依赖传递展开与环检测、锁文件自动维护与 `--locked` 漂移报错）、切片 2d 按模块后端映射（`coralc --backend=mixed --backend-map MODULE=BACKEND`，逐代码生成单元发射对象并统一链接）与切片 2e `[workflow]`/`[device]` 清单表接线（`coral build --emit-workflow` 输出计划、`[device] families` 派生 `gpu_<family>` 标签）与切片 2f 内容寻址缓存与链接（`coral` 对可执行产物做内容寻址缓存，键含工具链 ID/清单/源指纹/标签/后端，命中直接还原产物、不再启动 `coralc`）已落地，本机全量 CI 89 套件 672 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
+D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具、切片 2a 配置标签接线（`coralc --tag`/`--release`、`[tags]` 声明表与 `--tag` 透传）、切片 2b 多文件模块加载（`mod name;` → `name.coral`/`name/mod.coral`，经同一前端并入同一 crate）、切片 2c 依赖解析与 `Coral.lock`（`coralc --extern NAME=PATH` 跨包接入、path 依赖传递展开与环检测、锁文件自动维护与 `--locked` 漂移报错）、切片 2d 按模块后端映射（`coralc --backend=mixed --backend-map MODULE=BACKEND`，逐代码生成单元发射对象并统一链接）与切片 2e `[workflow]`/`[device]` 清单表接线（`coral build --emit-workflow` 输出计划、`[device] families` 派生 `gpu_<family>` 标签）与切片 2f 内容寻址缓存与链接（`coral` 对可执行产物做内容寻址缓存，键含工具链 ID/清单/源指纹/标签/后端，命中直接还原产物、不再启动 `coralc`）与切片 3a `--emit=workflow` 计划展开（计划覆盖 11 个流水线阶段任务的 DAG）已落地，本机全量 CI 89 套件 674 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
 
 | 阶段 | 范围 | 状态 |
 |---|---|---|
@@ -20,7 +20,7 @@ D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，
 | D7 | LLVM AOT、AOT-only 与多目标 | 已完成（Accept） |
 | D8 | JIT、分层编译与热重载 | 已关闭（review_4 为流程性 Reject：项目已入库 GitHub） |
 | D9 | GPU 异构编译 | 已完成（Accept） |
-| D10 | 工具链、优化与 v1 验收 | 进行中：切片 1（`coral` 构建工具）、2a（配置标签接线）、2b（多文件模块加载）、2c（依赖解析与 `Coral.lock`）、2d（按模块后端映射 mixed）、2e（`[workflow]`/`[device]` 清单表接线）与 2f（内容寻址缓存与链接）已落地 |
+| D10 | 工具链、优化与 v1 验收 | 进行中：切片 1（`coral` 构建工具）、2a（配置标签接线）、2b（多文件模块加载）、2c（依赖解析与 `Coral.lock`）、2d（按模块后端映射 mixed）、2e（`[workflow]`/`[device]` 清单表接线）、2f（内容寻址缓存与链接）与 3a（`--emit=workflow` 计划展开）已落地 |
 
 D9 已交付的能力（按切片归并）：
 
@@ -31,7 +31,7 @@ D9 已交付的能力（按切片归并）：
 - **切片 7a / 7b**：多家族设备注册表（`DeviceSet` 统一发现、`OpenedDevice` 分派、`gpu::raw` 原生句柄）与跨家族互操作（CUDA VMM 可导出分配 → Vulkan 存储缓冲；Vulkan 时间线信号量 → CUDA 流序信号，Windows NT 句柄路径）。
 - **切片 8 / 9a / 9b / 9c**：E-37 工作组共享内存归约（sweep 调度器保证屏障收敛）、E-18/E-21 端到端（设备切片 `.len()` → `OpArrayLength`）、E-19 内核 `Result` 错误槽（`OpAtomicCompareExchange` 首错保留）、E-39 家族限定内核与设备内联汇编（`asm!` → NVPTX `LLVMGetInlineAsm`）。
 
-D10 已交付（切片 1、2a–2f）：
+D10 已交付（切片 1、2a–2f、3a）：
 
 - `coral` 构建工具：`Coral.toml` 清单与 profile 解析（CLI > `[profile]` > `[build]` > 默认，`dev`/`release` 隐式，`opt-level` 0–3）、`build`/`run` 子命令调度 `coralc`（`--backend`/`--target`，`jit = false` 映射 `--aot-only`）、输出布局 `.coral/build/<profile>/<target|host>/<name>`、退出码约定（0 成功 / 1 诊断 / 2 用法，`run` 透传程序退出码）。
 - 配置标签接线（切片 2a）：`coralc --tag`/`--release` 并入 `CfgSet`（`#[when]`/文件标签求值与 JIT 缓存键）；`coral` 解析 `[tags]` 声明表（键须为简单标识符）并把 `--tag` 透传、`release` profile 映射 `--release`。
@@ -40,10 +40,11 @@ D10 已交付（切片 1、2a–2f）：
 - 按模块后端映射（切片 2d）：`coralc --backend=mixed --backend-map MODULE=BACKEND`（可重复，`default=BACKEND` 设兜底，缺省 LLVM）——按 `CodegenUnit` 逐模块选择 Cranelift/LLVM，每个单元独立发射对象（跨单元调用经同一 mangling 导入符号）并统一链接为单个可执行文件；`coral` 解析 `[build.backend-map]`（`backend = "mixed"` 时生效，键为 `::` 分隔模块路径，最长前缀匹配）并透传；单元对象在链接成功后清理。仅 `--emit=exe`；`--backend-map` 脱离 mixed 为用法错误。
 - `[workflow]`/`[device]` 清单表接线（切片 2e）：`[workflow]`（`cache-dir`/`keep-going`/`distribute`/`max-parallel`；`distribute` 在分布式执行落地前仅接受 `off`）与 `[device] families`（`cuda`/`metal`/`rocm`/`vulkan`，派生 `gpu_<family>` 配置标签）严格解析校验；`coral build --emit-workflow[=json]` 输出 Workflow 计划 JSON，`coralc --keep-going`/`--max-parallel` 写入计划 `policies`，`--backend` 亦可用于 `--emit=workflow`。
 - 内容寻址缓存与链接（切片 2f）：`coral build`/`run` 的可执行产物按内容寻址入库（`<cache-dir>/build/<key>/artifact`，`cache-dir` 取 `[workflow] cache-dir`，默认 `.coral/workflow`）——键为 FNV-1a 64 指纹，覆盖 `coralc --version` 工具链 ID、`Coral.toml` 原文、后端、`jit`/`release` 标志、目标、根包 `src/` 源指纹、配置标签、`[build.backend-map]` 与依赖校验和；命中直接还原产物、不再启动 `coralc`，未命中编译成功后入库（失败仅告警）；`CORAL_LOG` 置位时输出 `coral: cache: hit|miss|stored <key>`；`--emit-workflow` 不参与缓存。
+- `--emit=workflow` 计划展开（切片 3a）：计划由单任务扩为 11 阶段 DAG——`parse_file` → `cfg_expand` → `expand_macros` → `lower_hir` → `typeck` → `build_mir` → `borrowck` → `tag_check` → `mono_instance` → `codegen_unit` → `link`，逐任务声明端口（SourceSet/Ast/Hir/Mir/MonoMir/Object/Binary/Diagnostics/CfgSet）与依赖链、全部 `content_addressed`；目标相关阶段按 `--target` 记 `exact`/`agnostic`；输出仍规范化按任务 ID 排序、无绝对路径。
 
 最新验证结果：
 
-- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：89 套件 672 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 2f 后全量复验；较 D9 终树 +84 项 = 切片 1 的 13 项 + 切片 2a 的 11 项 + 切片 2b 的 17 项 + 切片 2c 的 18 项 + 切片 2d 的 12 项 + 切片 2e 的 9 项 + 切片 2f 的 4 项（`coral` 单元 2 + 端到端 2）——driver 新测试函数在默认与 LLVM 两条流水线各执行一次）。
+- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：89 套件 674 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 3a 后全量复验；较 D9 终树 +86 项 = 切片 1 的 13 项 + 切片 2a 的 11 项 + 切片 2b 的 17 项 + 切片 2c 的 18 项 + 切片 2d 的 12 项 + 切片 2e 的 9 项 + 切片 2f 的 4 项（`coral` 单元 2 + 端到端 2）+ 切片 3a 的 2 项——driver 新测试函数在默认与 LLVM 两条流水线各执行一次）。
 - Linux 虚拟机（Ubuntu、LLVM 21、lavapipe）：87 套件 585 项 0 失败（2026-12-14，D9 最终树复验）；差额 3 项为 `coralrt_gpu` 中 `#[cfg(windows)]` 门控的单元测试（NT 句柄与 `vulkan-1.dll` 装载路径）。
 - macOS 实机（Apple M5、macOS 27.2.1、rustc 1.97.0、无 LLVM → 桩路径）：78 套件 468 项 0 失败、3 项按平台跳过（arm64-Mach-O 的 JIT 缓存命中用例），`CI checks passed.`（2026-12-14，D9 最终树）。
 - GitHub Actions（ubuntu-latest + windows-latest）：run `48967077178` 两作业 success。首轮 ubuntu 失败的根因是运行器装有 Vulkan loader 但无注册 ICD，已以 `VkLoadError::NoDriver` 缺失语义修复；首轮 windows exit 1 未复现，CI 脚本已增加 `::error` 注解诊断通道。
@@ -76,7 +77,7 @@ D10 已交付（切片 1、2a–2f）：
 - `coralrt_gpu`（`runtime/`，workspace 内）：GPU 运行时——运行时动态加载 CUDA 驱动（无头文件/链接依赖，缺失时结构化 `LoadError`）、主上下文保留与线程亲和、设备缓冲区、FIFO 流与事件计时、PTX 模块装载与内核 launch（参数按 8 字节小端编组、几何越限报 `NoSuitable`）；错误槽（8 字节 ABI、设备侧首错保留）、trap 映射、统一/锁页内存与异步拷贝；Vulkan 路径（切片 6）：动态加载 `vulkan-1.dll`（Unix `libvulkan.so.1`/`libvulkan.so`）、实例/设备/计算队列、主机可见存储缓冲、DescriptorSet 0 按参数序、≤128 字节 push constant、栅栏同步提交与回读，本机 3 个 Vulkan 设备真实执行 SAXPY；多家族注册表（切片 7a：`DeviceSet` 统一发现与显式选择、`OpenedDevice` 分派、`gpu::raw` 原生句柄）与跨家族外部内存/外部事件互操作（切片 7b，Windows NT 句柄路径：CUDA VMM 可导出分配 → Vulkan 导入存储缓冲；Vulkan 时间线信号量导出 → CUDA 导入流序信号 → Vulkan `launch_waiting` 等待提交，RTX 5060 端到端验证）；工作组共享内存与屏障归约端到端（切片 8，E-37：`gpu::shared` 分块求和 4×256，每组 256.0）；E-18 `vec_add`（1<<20 元素全 3.0）与 E-21 `#[device] proc` ReLU（输出 0 2 3）端到端（切片 9a，本机全部 Vulkan 设备真实执行）；E-19 内核错误槽（NaN 报告 `NonFinite` code=1 且 payload<65536、有限输入槽清零且 `out` 复制输入；切片 9b，本机全部 Vulkan 设备真实执行）；E-39 SAXPY 端到端（切片 9c：PTX 内联 `fma.rn.f32`，本机 RTX 5060 真实执行 1024 元素全部 4.0）；`unsafe` 使用按工程规范 §5.2 登记。
 - `coralc_workflow`：确定性构建计划与本地顺序执行器。
 - `coral`：构建工具——`Coral.toml` 清单与 profile 解析、`build`/`run` 调度 `coralc`（`CORALC` 覆盖/同目录定位）、`.coral/build/` 输出布局与退出码约定、`[dependencies]` 解析与 `Coral.lock` 维护（`--locked`/`--offline`）、`[build.backend-map]` 校验与透传、`[workflow]`/`[device]` 表校验与 `build --emit-workflow` 计划输出、可执行产物的内容寻址缓存（`CORAL_LOG` 可观测）；`D10` 切片 1、2a–2f。
-- `coralc_driver`：`coralc` 命令行入口；`mod name;` 外部模块加载（`name.coral`/`name/mod.coral`，经同一前端后并入同一 crate，缺失文件与模块循环报 E-PAR-001）；`--extern NAME=PATH` 跨包整程序接入（crate 级模块，HIR 统一取号）；`--backend=mixed` 按代码生成单元逐模块发射对象（Cranelift/LLVM 可混用）并统一链接；`--emit=workflow` 计划策略开关（`--keep-going`/`--max-parallel`）。
+- `coralc_driver`：`coralc` 命令行入口；`mod name;` 外部模块加载（`name.coral`/`name/mod.coral`，经同一前端后并入同一 crate，缺失文件与模块循环报 E-PAR-001）；`--extern NAME=PATH` 跨包整程序接入（crate 级模块，HIR 统一取号）；`--backend=mixed` 按代码生成单元逐模块发射对象（Cranelift/LLVM 可混用）并统一链接；`--emit=workflow` 计划策略开关（`--keep-going`/`--max-parallel`）与全阶段计划 DAG（11 个流水线阶段任务、端口与依赖链）。
 
 ## 构建与测试
 
