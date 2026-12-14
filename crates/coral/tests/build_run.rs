@@ -705,3 +705,49 @@ cache-dir = \"artifacts-cache\"
         "the default cache location must stay unused"
     );
 }
+
+#[test]
+fn doctor_reports_toolchain_host_and_locale_packs() {
+    let dir = TempDir::new().expect("temp dir");
+    let output = coral(&["doctor"], dir.path());
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(report.contains("coral doctor"), "report: {report}");
+    assert!(report.contains("coralc: "), "report: {report}");
+    assert!(report.contains("host: "), "report: {report}");
+    for locale in ["en-US", "zh-CN"] {
+        let line = report
+            .lines()
+            .find(|line| line.trim_start().starts_with(&format!("{locale}: ")))
+            .unwrap_or_else(|| panic!("missing {locale} line in: {report}"));
+        assert!(line.contains(", 0 missing"), "{locale} line: {line}");
+    }
+    assert!(
+        report.contains("doctor: all checks passed"),
+        "report: {report}"
+    );
+}
+
+#[test]
+fn doctor_detects_a_missing_compiler() {
+    let dir = TempDir::new().expect("temp dir");
+    let missing = dir.path().join("definitely-not-coralc");
+    let output = Command::new(env!("CARGO_BIN_EXE_coral"))
+        .arg("doctor")
+        .current_dir(dir.path())
+        .env("CORALC", &missing)
+        .output()
+        .expect("spawn coral doctor");
+    assert_eq!(output.status.code(), Some(1), "a failed check exits 1");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(report.contains("coralc: FAILED"), "report: {report}");
+    assert!(
+        report.contains("doctor: 1 check(s) failed"),
+        "report: {report}"
+    );
+}

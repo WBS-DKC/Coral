@@ -6,7 +6,7 @@ Coral 是一门面向高性能计算、人工智能训练与推理、游戏引�
 
 ## 当前阶段
 
-D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具、切片 2a 配置标签接线（`coralc --tag`/`--release`、`[tags]` 声明表与 `--tag` 透传）、切片 2b 多文件模块加载（`mod name;` → `name.coral`/`name/mod.coral`，经同一前端并入同一 crate）、切片 2c 依赖解析与 `Coral.lock`（`coralc --extern NAME=PATH` 跨包接入、path 依赖传递展开与环检测、锁文件自动维护与 `--locked` 漂移报错）、切片 2d 按模块后端映射（`coralc --backend=mixed --backend-map MODULE=BACKEND`，逐代码生成单元发射对象并统一链接）与切片 2e `[workflow]`/`[device]` 清单表接线（`coral build --emit-workflow` 输出计划、`[device] families` 派生 `gpu_<family>` 标签）与切片 2f 内容寻址缓存与链接（`coral` 对可执行产物做内容寻址缓存，键含工具链 ID/清单/源指纹/标签/后端，命中直接还原产物、不再启动 `coralc`）与切片 3a `--emit=workflow` 计划展开（计划覆盖 11 个流水线阶段任务的 DAG）与切片 3b `--emit-workflow-events` 事件流（真实阶段 scheduled/started/finished/failed/blocked 的 NDJSON 事件）与切片 3c `--replay-workflow-events` 事件回放（离线校验事件日志、重建单链时间线并输出摘要/失败诊断/阻塞列表的确定性报告）与切片 3d JIT 缓存默认目录与 GC（`--emit=run` 固定档位默认 `.coral/jit-cache`，`--no-jit-cache` 禁用，写入后按条目/字节上限从旧到新驱逐）与切片 3e 查询系统核心与事件工件哈希（新增 `coralc_query`：§4.2 salsa 风格查询引擎骨架——内容哈希键、依赖边失效传播、Heavy/Pinned 驱逐与诊断缓存；事件流 `input_hash`/`output_hash` 落地为真实工件哈希；FNV-1a 内容哈希去重为共享实现）已落地，本机全量 CI 91 套件 722 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
+D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具、切片 2a 配置标签接线（`coralc --tag`/`--release`、`[tags]` 声明表与 `--tag` 透传）、切片 2b 多文件模块加载（`mod name;` → `name.coral`/`name/mod.coral`，经同一前端并入同一 crate）、切片 2c 依赖解析与 `Coral.lock`（`coralc --extern NAME=PATH` 跨包接入、path 依赖传递展开与环检测、锁文件自动维护与 `--locked` 漂移报错）、切片 2d 按模块后端映射（`coralc --backend=mixed --backend-map MODULE=BACKEND`，逐代码生成单元发射对象并统一链接）与切片 2e `[workflow]`/`[device]` 清单表接线（`coral build --emit-workflow` 输出计划、`[device] families` 派生 `gpu_<family>` 标签）与切片 2f 内容寻址缓存与链接（`coral` 对可执行产物做内容寻址缓存，键含工具链 ID/清单/源指纹/标签/后端，命中直接还原产物、不再启动 `coralc`）与切片 3a `--emit=workflow` 计划展开（计划覆盖 11 个流水线阶段任务的 DAG）与切片 3b `--emit-workflow-events` 事件流（真实阶段 scheduled/started/finished/failed/blocked 的 NDJSON 事件）与切片 3c `--replay-workflow-events` 事件回放（离线校验事件日志、重建单链时间线并输出摘要/失败诊断/阻塞列表的确定性报告）与切片 3d JIT 缓存默认目录与 GC（`--emit=run` 固定档位默认 `.coral/jit-cache`，`--no-jit-cache` 禁用，写入后按条目/字节上限从旧到新驱逐）与切片 3e 查询系统核心与事件工件哈希（新增 `coralc_query`：§4.2 salsa 风格查询引擎骨架——内容哈希键、依赖边失效传播、Heavy/Pinned 驱逐与诊断缓存；事件流 `input_hash`/`output_hash` 落地为真实工件哈希；FNV-1a 内容哈希去重为共享实现）与切片 4a `coral doctor`（工具链、宿主目标与语言包完整性核对的确定性报告，全部通过退出 0、任一失败退出 1）已落地，本机全量 CI 91 套件 725 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
 
 | 阶段 | 范围 | 状态 |
 |---|---|---|
@@ -33,7 +33,7 @@ D9 已交付的能力（按切片归并）：
 
 D10 已交付（切片 1、2a–2f、3a–3e）：
 
-- `coral` 构建工具：`Coral.toml` 清单与 profile 解析（CLI > `[profile]` > `[build]` > 默认，`dev`/`release` 隐式，`opt-level` 0–3）、`build`/`run` 子命令调度 `coralc`（`--backend`/`--target`，`jit = false` 映射 `--aot-only`）、输出布局 `.coral/build/<profile>/<target|host>/<name>`、退出码约定（0 成功 / 1 诊断 / 2 用法，`run` 透传程序退出码）。
+- `coral` 构建工具：`Coral.toml` 清单与 profile 解析（CLI > `[profile]` > `[build]` > 默认，`dev`/`release` 隐式，`opt-level` 0–3）、`build`/`run`/`doctor` 子命令（`build`/`run` 调度 `coralc`：`--backend`/`--target`，`jit = false` 映射 `--aot-only`；`doctor` 核对工具链、宿主目标与语言包完整性）、输出布局 `.coral/build/<profile>/<target|host>/<name>`、退出码约定（0 成功 / 1 诊断 / 2 用法，`run` 透传程序退出码）。
 - 配置标签接线（切片 2a）：`coralc --tag`/`--release` 并入 `CfgSet`（`#[when]`/文件标签求值与 JIT 缓存键）；`coral` 解析 `[tags]` 声明表（键须为简单标识符）并把 `--tag` 透传、`release` profile 映射 `--release`。
 - 多文件模块加载（切片 2b）：`mod name;` 从入口目录按模块路径加载 `name.coral` 或 `name/mod.coral`，加载单元经文件标签、`#[when]` 裁剪、宏展开与 HIR 降级后并入同一 crate；缺失文件与模块循环报 E-PAR-001（`resolve.missing_module_file`/`resolve.module_cycle`）；JIT 缓存键覆盖全部源文件；`--watch` 对多文件程序报用法错误。
 - 依赖解析与 `Coral.lock`（切片 2c）：`coralc --extern NAME=PATH` 把依赖包以其自身目录为 `mod` 解析根接入同一 crate（crate 级模块；HIR 统一取号的跨包单 crate 编译）；`coral [dependencies]` path 依赖传递展开、环检测与 `-`→`_` 模块名拼写；`Coral.lock` v1（name/version/源拼写/FNV-1a 64 内容指纹）在 `coral build`/`run` 时自动维护，`--locked` 拒绝缺失或漂移（退出 2），`--offline` 接受。
@@ -45,10 +45,11 @@ D10 已交付（切片 1、2a–2f、3a–3e）：
 - `--replay-workflow-events` 事件回放（切片 3c）：`coralc_workflow::replay` 逐行校验事件日志的生命周期（重复调度、未启动即终止、重复终止、同一任务混用两个目标等带行号的错误），按记录耗时重建单链时间线，输出摘要行、`target`/`wall`/关键路径、逐任务 `start -> end ms` 时间线、失败任务的结构化诊断与 `pruned`/`blocked` 列表；`coralc --replay-workflow-events <log>` 以退出码 0（回放构建无失败）/1（日志含 failed 或 blocked）/2（日志不可读、生命周期不一致或与编译/发射旗标组合）区分结果。
 - JIT 缓存默认目录与 GC（切片 3d）：`coralc --emit=run` 的固定档位在未给 `--jit-cache-dir` 时默认使用入口文件旁的 `.coral/jit-cache`（设计 §12.7），`--no-jit-cache` 禁用默认目录（与 `--jit-cache-dir` 互斥、限 `--emit=run`）；`--watch` 与 `--jit-tier=auto` 自动不参与默认缓存。每次成功写入后自动 GC：按修改时间从旧到新驱逐直至条目数 ≤ 64 且总字节 ≤ 256 MiB，清扫失败不影响运行。
 - 查询系统核心与事件工件哈希（切片 3e）：新增 `coralc_query`（设计 §4.2）——16 种查询键（与设计查询表同名）、`QueryContext`（工具链/目标/配置标签/profile/依赖摘要）内容哈希键、`QueryDb` 记忆表（输出哈希+诊断+依赖边+驱逐类）：失效沿依赖边传播至不动点，`Heavy` 条目按插入序最旧驱逐而 `Pinned` 常驻，诊断按稳定顺序缓存；`coralc_query::hash`（流式 FNV-1a 64 + 长度前缀分帧）接替 JIT 缓存、`coral` 构建缓存/`Coral.lock` 与测试的三份同体哈希。`--emit-workflow-events` 的 `input_hash`/`output_hash` 落地为真实内容哈希：parse_file 输入=入口源文本/输出=AST 转储、cfg_expand 输入=配置标签集、expand_macros 输出=展开 AST 转储、lower_hir 输出=HIR 转储、build_mir 输出=MIR 转储、mono_instance 输出=MonoMIR 转储、codegen_unit 输出=对象镜像集、link 输入=同一对象镜像集摘要/输出=链接产物字节；同输入跨运行确定、源码编辑联动变化。
+- `coral doctor` 工具链与语言包核对（切片 4a）：`coral doctor` 不要求 `Coral.toml`，输出确定性文本报告——`coralc` 探测（与构建同一发现顺序，运行 `--version` 回显版本行）、宿主目标三元组（`target_lexicon::HOST`）与内嵌语言包完整性（`Localizer::builtin()` 解析校验后逐 locale 报告目录消息总数与缺失条目，缺失逐条列出；设计 §15.2 缺失翻译不阻断编译、doctor 报告缺失）；全部通过退出 0、任一检查失败退出 1。
 
 最新验证结果：
 
-- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：91 套件 722 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 3e 后全量复验；较 D9 终树 +134 项 = 切片 1 的 13 项 + 切片 2a 的 11 项 + 切片 2b 的 17 项 + 切片 2c 的 18 项 + 切片 2d 的 12 项 + 切片 2e 的 9 项 + 切片 2f 的 4 项 + 切片 3a 的 2 项 + 切片 3b 的 11 项（`coralc_workflow` 单元 3 + driver 集成 4 个新测试函数 × 双流水线） + 切片 3c 的 10 项（`coralc_workflow` 单元 4 + driver 集成 3 个新测试函数 × 双流水线） + 切片 3d 的 12 项（driver bin 单元 3 + driver 集成 3 个新测试函数 × 双流水线） + 切片 3e 的 15 项（`coralc_query` 单元 11 + driver 集成 2 个新测试函数 × 双流水线）——driver 新测试函数在默认与 LLVM 两条流水线各执行一次）。
+- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：91 套件 725 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 4a 后全量复验；较 D9 终树 +134 项 = 切片 1 的 13 项 + 切片 2a 的 11 项 + 切片 2b 的 17 项 + 切片 2c 的 18 项 + 切片 2d 的 12 项 + 切片 2e 的 9 项 + 切片 2f 的 4 项 + 切片 3a 的 2 项 + 切片 3b 的 11 项（`coralc_workflow` 单元 3 + driver 集成 4 个新测试函数 × 双流水线） + 切片 3c 的 10 项（`coralc_workflow` 单元 4 + driver 集成 3 个新测试函数 × 双流水线） + 切片 3d 的 12 项（driver bin 单元 3 + driver 集成 3 个新测试函数 × 双流水线） + 切片 3e 的 15 项（`coralc_query` 单元 11 + driver 集成 2 个新测试函数 × 双流水线） + 切片 4a 的 3 项（`coralc_diag` 单元 1 + `coral` 端到端 2）——driver 新测试函数在默认与 LLVM 两条流水线各执行一次）。
 - Linux 虚拟机（Ubuntu、LLVM 21、lavapipe）：87 套件 585 项 0 失败（2026-12-14，D9 最终树复验）；差额 3 项为 `coralrt_gpu` 中 `#[cfg(windows)]` 门控的单元测试（NT 句柄与 `vulkan-1.dll` 装载路径）。
 - macOS 实机（Apple M5、macOS 27.2.1、rustc 1.97.0、无 LLVM → 桩路径）：78 套件 468 项 0 失败、3 项按平台跳过（arm64-Mach-O 的 JIT 缓存命中用例），`CI checks passed.`（2026-12-14，D9 最终树）。
 - GitHub Actions（ubuntu-latest + windows-latest）：run `48967077178` 两作业 success。首轮 ubuntu 失败的根因是运行器装有 Vulkan loader 但无注册 ICD，已以 `VkLoadError::NoDriver` 缺失语义修复；首轮 windows exit 1 未复现，CI 脚本已增加 `::error` 注解诊断通道。
@@ -165,7 +166,7 @@ coralc [OPTIONS] <FILE>
 ### `coral` 构建工具
 
 ```bash
-coral <build|run> [OPTIONS] [ARGS...]
+coral <build|run|doctor> [OPTIONS] [ARGS...]
 ```
 
 | 选项 | 说明 |
@@ -181,7 +182,7 @@ coral <build|run> [OPTIONS] [ARGS...]
 | `-o, --output <PATH>` | 覆盖产物路径；默认 `.coral/build/<profile>/<target\|host>/<name>[.exe]` |
 | `--emit-workflow[=json]` | 输出 Workflow 计划 JSON 而不构建可执行文件（设计 §3.5.7）；`[workflow]` 表存在时透传 `--keep-going`/`--max-parallel`；`--emit-workflow` 即 `=json`，与 `run`、`--output` 互斥 |
 
-`coralc` 定位顺序：`CORALC` 环境变量 > 与 `coral` 同目录/上级目录的 `coralc` > `PATH`。`release` profile 以 `coralc --release` 构建（启用内置 `profile_release` 标签）。退出码与 `coralc` 相同（0/1/2），`run` 透传被运行程序的退出码。
+`coralc` 定位顺序：`CORALC` 环境变量 > 与 `coral` 同目录/上级目录的 `coralc` > `PATH`。`release` profile 以 `coralc --release` 构建（启用内置 `profile_release` 标签）。退出码与 `coralc` 相同（0/1/2），`run` 透传被运行程序的退出码。`coral doctor` 无需清单：检查 `coralc` 可执行性（`--version`）、宿主目标三元组与内嵌语言包完整性（逐 locale 报告消息总数与缺失条目），全部通过退出 0、任一检查失败退出 1。
 
 依赖（草案 §9.2、设计 §14.1–14.3）：`[dependencies]` 键为源码中引用的模块名（`-` 拼写为 `_`），条目支持 `path`（相对声明方包根；传递依赖深度优先展开、环报错）与 `git` + `rev`（解析但尚未实现，报用法错误）。解析结果写入包根的 `Coral.lock`（`version = 1`；`[[package]]` 记录 name、version、`path+` 源拼写与 FNV-1a 64 内容指纹，按名字排序）：`coral build`/`run` 在锁文件缺失或漂移时自动重写，`--locked` 改为报错；`--offline` 禁止网络。每个依赖包须有 `src/lib.coral`，并以 `coralc --extern <模块>=<路径>` 接入同一整程序编译。
 

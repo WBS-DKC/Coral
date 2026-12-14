@@ -2,6 +2,7 @@
 
 mod cache;
 mod deps;
+mod doctor;
 mod manifest;
 mod pipeline;
 
@@ -37,6 +38,8 @@ enum Command {
     Build(BuildArgs),
     /// Build the package and run the executable.
     Run(RunArgs),
+    /// Check the toolchain, host target and locale packs.
+    Doctor,
 }
 
 /// Options accepted by `build` (and inherited by `run`).
@@ -132,10 +135,14 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<u8> {
-    let (args, program_args, execute) = match cli.command {
-        Command::Build(args) => (args, Vec::new(), false),
-        Command::Run(args) => (args.build, args.args, true),
-    };
+    match cli.command {
+        Command::Doctor => doctor::run(),
+        Command::Build(args) => run_build(args, Vec::new(), false),
+        Command::Run(args) => run_build(args.build, args.args, true),
+    }
+}
+
+fn run_build(args: BuildArgs, program_args: Vec<String>, execute: bool) -> Result<u8> {
     if let Some(format) = &args.emit_workflow {
         if format != "json" {
             anyhow::bail!("`--emit-workflow` only supports `json`, got `{format}`");

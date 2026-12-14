@@ -177,9 +177,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "coralc_diag",
  "coralc_lexer",
  "coralc_query",
  "serde",
+ "target-lexicon",
  "tempfile",
  "toml",
 ]

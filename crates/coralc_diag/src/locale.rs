@@ -226,6 +226,27 @@ impl Localizer {
         self.packs.contains_key(locale)
     }
 
+    /// Returns the loaded locale tags in sorted order.
+    pub fn locales(&self) -> impl Iterator<Item = &str> {
+        self.packs.keys().map(String::as_str)
+    }
+
+    /// Returns the catalog messages missing from a loaded pack, in catalog
+    /// order. An unknown locale has no pack, so every message counts as
+    /// missing (§15.2: missing translations never change compilation, but
+    /// `coral doctor` reports them).
+    #[must_use]
+    pub fn missing_messages(&self, locale: &str) -> Vec<&str> {
+        match self.packs.get(locale) {
+            Some(pack) => self
+                .catalog
+                .ids()
+                .filter(|id| !pack.messages.contains_key(*id))
+                .collect(),
+            None => self.catalog.ids().collect(),
+        }
+    }
+
     /// Selects the requested locale or falls back to `en-US`.
     #[must_use]
     pub fn select_locale<'a>(&self, requested: Option<&'a str>) -> &'a str {
@@ -427,6 +448,21 @@ mod tests {
                 assert!(pack.messages.contains_key(id), "{locale} misses {id}");
             }
         }
+    }
+
+    #[test]
+    fn missing_messages_locates_gaps_and_unknown_locales() {
+        let localizer = Localizer::builtin().expect("built-in localizer");
+        let locales = localizer.locales().collect::<Vec<_>>();
+        assert_eq!(locales, ["en-US", "zh-CN"]);
+        for locale in &locales {
+            assert!(
+                localizer.missing_messages(locale).is_empty(),
+                "{locale} is incomplete"
+            );
+        }
+        let catalog_size = localizer.catalog().ids().count();
+        assert_eq!(localizer.missing_messages("de-DE").len(), catalog_size);
     }
 
     #[test]
