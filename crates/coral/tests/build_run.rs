@@ -1,0 +1,173 @@
+//! End-to-end tests for the `coral` build tool.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::TempDir;
+
+const HELLO: &str = "fn main() -> i32 { 42 }\n";
+
+fn coral(args: &[&str], cwd: &Path) -> std::process::Output {
+    ensure_coralc();
+    Command::new(env!("CARGO_BIN_EXE_coral"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("spawn coral")
+}
+
+fn coralc_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let mut dir = dir.to_path_buf();
+        for _ in 0..2 {
+            if let Some(up) = dir.parent() {
+                dir = up.to_path_buf();
+                candidates.push(dir.join(format!("coralc{}", std::env::consts::EXE_SUFFIX)));
+            }
+        }
+    }
+    candidates
+}
+
+fn coralc_exists() -> bool {
+    if std::env::var_os("CORALC").is_some() {
+        return true;
+    }
+    if coralc_candidates().iter().any(|path| path.is_file()) {
+        return true;
+    }
+    Command::new(format!("coralc{}", std::env::consts::EXE_SUFFIX))
+        .arg("--version")
+        .output()
+        .is_ok()
+}
+
+/// Full-workspace test runs already build `coralc`; a standalone run builds it
+/// on demand so the suite is self-contained.
+fn ensure_coralc() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if coralc_exists() {
+            return;
+        }
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let status = Command::new(cargo)
+            .args([
+                "build",
+                "-p",
+                "coralc_driver",
+                "--bin",
+                "coralc",
+                "--locked",
+            ])
+            .status()
+            .expect("run cargo to build coralc");
+        assert!(status.success(), "building coralc failed");
+    });
+}
+
+fn write_package(dir: &Path, build: &str, profiles: &str, source: &str) {
+    fs::create_dir_all(dir.join("src")).expect("src dir");
+    fs::write(
+        dir.join("Coral.toml"),
+        format!("[package]\nname = \"hello\"\nversion = \"0.1.0\"\n\n[build]\n{build}\n{profiles}"),
+    )
+    .expect("manifest");
+    fs::write(dir.join("src/main.coral"), source).expect("entry");
+}
+
+fn default_build_dir(root: &Path, profile: &str) -> PathBuf {
+    root.join(".coral").join("build").join(profile).join("host")
+}
+
+#[test]
+fn build_produces_an_executable() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(dir.path(), "", "", HELLO);
+    let output = coral(&["build"], dir.path());
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let exe =
+        default_build_dir(dir.path(), "dev").join(format!("hello{}", std::env::consts::EXE_SUFFIX));
+    assert!(exe.is_file(), "missing {}", exe.display());
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains("hello"), "stdout: {printed}");
+    let status = Command::new(&exe).status().expect("run built exe");
+    assert_eq!(status.code(), Some(42));
+}
+
+#[test]
+fn run_propagates_the_program_exit_code() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(dir.path(), "", "", HELLO);
+    let output = coral(&["run"], dir.path());
+    assert_eq!(output.status.code(), Some(42));
+}
+
+#[test]
+fn release_profile_writes_into_its_own_directory() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(dir.path(), "", "", HELLO);
+    let output = coral(&["build", "--profile", "release"], dir.path());
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        default_build_dir(dir.path(), "release")
+            .join(format!("hello{}", std::env::consts::EXE_SUFFIX))
+            .is_file()
+    );
+}
+
+#[test]
+fn aot_only_flag_rejects_jit_items() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(
+        dir.path(),
+        "",
+        "",
+        "#[jit]\nfn step() -> i32 {\n    1\n}\n\nfn main() -> i32 {\n    step()\n}\n",
+    );
+    let output = coral(&["build", "--aot-only"], dir.path());
+    assert_eq!(output.status.code(), Some(1), "diagnostics expected");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("E-AOT-001"), "stderr: {stderr}");
+}
+
+#[test]
+fn unknown_backend_in_the_manifest_is_a_usage_error() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(dir.path(), "backend = \"gcc\"", "", HELLO);
+    let output = coral(&["build"], dir.path());
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("backend"), "stderr: {stderr}");
+}
+
+#[test]
+fn mixed_backend_waits_for_the_build_graph() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(dir.path(), "backend = \"mixed\"", "", HELLO);
+    let output = coral(&["build"], dir.path());
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("mixed"), "stderr: {stderr}");
+}
+
+#[test]
+fn missing_manifest_is_a_usage_error() {
+    let dir = TempDir::new().expect("temp dir");
+    let output = coral(&["build"], dir.path());
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Coral.toml"), "stderr: {stderr}");
+}

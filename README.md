@@ -6,7 +6,7 @@ Coral 是一门面向高性能计算、人工智能训练与推理、游戏引�
 
 ## 当前阶段
 
-D9（GPU 异构编译）切片 1–9c 已全部落地，`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14），D9 关闭；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。下一阶段为 D10（工具链、优化与 v1 验收）。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D9 记录，阶段状态总表见 §6。
+D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具已落地（`Coral.toml` 清单/profile 解析、`build`/`run` 调度 `coralc`、`.coral/build/` 输出），本机全量 CI 89 套件 601 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
 
 | 阶段 | 范围 | 状态 |
 |---|---|---|
@@ -20,7 +20,7 @@ D9（GPU 异构编译）切片 1–9c 已全部落地，`Coral_编译器_D9_revi
 | D7 | LLVM AOT、AOT-only 与多目标 | 已完成（Accept） |
 | D8 | JIT、分层编译与热重载 | 已关闭（review_4 为流程性 Reject：项目已入库 GitHub） |
 | D9 | GPU 异构编译 | 已完成（Accept） |
-| D10 | 工具链、优化与 v1 验收 | 未开始 |
+| D10 | 工具链、优化与 v1 验收 | 进行中：切片 1（`coral` 构建工具）已落地 |
 
 D9 已交付的能力（按切片归并）：
 
@@ -31,14 +31,18 @@ D9 已交付的能力（按切片归并）：
 - **切片 7a / 7b**：多家族设备注册表（`DeviceSet` 统一发现、`OpenedDevice` 分派、`gpu::raw` 原生句柄）与跨家族互操作（CUDA VMM 可导出分配 → Vulkan 存储缓冲；Vulkan 时间线信号量 → CUDA 流序信号，Windows NT 句柄路径）。
 - **切片 8 / 9a / 9b / 9c**：E-37 工作组共享内存归约（sweep 调度器保证屏障收敛）、E-18/E-21 端到端（设备切片 `.len()` → `OpArrayLength`）、E-19 内核 `Result` 错误槽（`OpAtomicCompareExchange` 首错保留）、E-39 家族限定内核与设备内联汇编（`asm!` → NVPTX `LLVMGetInlineAsm`）。
 
+D10 已交付（切片 1）：
+
+- `coral` 构建工具：`Coral.toml` 清单与 profile 解析（CLI > `[profile]` > `[build]` > 默认，`dev`/`release` 隐式，`opt-level` 0–3）、`build`/`run` 子命令调度 `coralc`（`--backend`/`--target`，`jit = false` 映射 `--aot-only`）、输出布局 `.coral/build/<profile>/<target|host>/<name>`、退出码约定（0 成功 / 1 诊断 / 2 用法，`run` 透传程序退出码）。
+
 最新验证结果：
 
-- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：87 套件 588 项 0 失败，`CI checks passed.`（2026-12-14 最终树复验）。
-- Linux 虚拟机（Ubuntu、LLVM 21、lavapipe）：87 套件 585 项 0 失败（2026-12-14 最终树复验）；差额 3 项为 `coralrt_gpu` 中 `#[cfg(windows)]` 门控的单元测试（NT 句柄与 `vulkan-1.dll` 装载路径）。
-- macOS 实机（Apple M5、macOS 27.2.1、rustc 1.97.0、无 LLVM → 桩路径）：78 套件 468 项 0 失败、3 项按平台跳过（arm64-Mach-O 的 JIT 缓存命中用例），`CI checks passed.`（2026-12-14）。
+- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：89 套件 601 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 1 后全量复验；较 D9 终树 +13 项即 `coral` 构建工具测试）。
+- Linux 虚拟机（Ubuntu、LLVM 21、lavapipe）：87 套件 585 项 0 失败（2026-12-14，D9 最终树复验）；差额 3 项为 `coralrt_gpu` 中 `#[cfg(windows)]` 门控的单元测试（NT 句柄与 `vulkan-1.dll` 装载路径）。
+- macOS 实机（Apple M5、macOS 27.2.1、rustc 1.97.0、无 LLVM → 桩路径）：78 套件 468 项 0 失败、3 项按平台跳过（arm64-Mach-O 的 JIT 缓存命中用例），`CI checks passed.`（2026-12-14，D9 最终树）。
 - GitHub Actions（ubuntu-latest + windows-latest）：run `48967077178` 两作业 success。首轮 ubuntu 失败的根因是运行器装有 Vulkan loader 但无注册 ICD，已以 `VkLoadError::NoDriver` 缺失语义修复；首轮 windows exit 1 未复现，CI 脚本已增加 `::error` 注解诊断通道。
 
-当前二十二个编译器 crate、三个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`、`runtime/coralrt_gpu`）与一个独立运行时包（`runtime/coralrt_core`）：
+当前二十二个编译器 crate、一个构建工具 crate（`coral`）、三个 workspace 内运行时 crate（`runtime/coralrt_jit`、`runtime/coralrt_profile`、`runtime/coralrt_gpu`）与一个独立运行时包（`runtime/coralrt_core`）：
 
 - `coralc_span`：`SourceMap`、`Span`、UTF-8 解码与行列映射。
 - `coralc_diag`：结构化诊断、诊断目录、语言包渲染、JSON 输出。
@@ -65,6 +69,7 @@ D9 已交付的能力（按切片归并）：
 - `coralrt_profile`（`runtime/`，workspace 内）：剖析计数 hub——每符号调用/侧出口原子计数、确定性 tier 决策与热阈值。
 - `coralrt_gpu`（`runtime/`，workspace 内）：GPU 运行时——运行时动态加载 CUDA 驱动（无头文件/链接依赖，缺失时结构化 `LoadError`）、主上下文保留与线程亲和、设备缓冲区、FIFO 流与事件计时、PTX 模块装载与内核 launch（参数按 8 字节小端编组、几何越限报 `NoSuitable`）；错误槽（8 字节 ABI、设备侧首错保留）、trap 映射、统一/锁页内存与异步拷贝；Vulkan 路径（切片 6）：动态加载 `vulkan-1.dll`（Unix `libvulkan.so.1`/`libvulkan.so`）、实例/设备/计算队列、主机可见存储缓冲、DescriptorSet 0 按参数序、≤128 字节 push constant、栅栏同步提交与回读，本机 3 个 Vulkan 设备真实执行 SAXPY；多家族注册表（切片 7a：`DeviceSet` 统一发现与显式选择、`OpenedDevice` 分派、`gpu::raw` 原生句柄）与跨家族外部内存/外部事件互操作（切片 7b，Windows NT 句柄路径：CUDA VMM 可导出分配 → Vulkan 导入存储缓冲；Vulkan 时间线信号量导出 → CUDA 导入流序信号 → Vulkan `launch_waiting` 等待提交，RTX 5060 端到端验证）；工作组共享内存与屏障归约端到端（切片 8，E-37：`gpu::shared` 分块求和 4×256，每组 256.0）；E-18 `vec_add`（1<<20 元素全 3.0）与 E-21 `#[device] proc` ReLU（输出 0 2 3）端到端（切片 9a，本机全部 Vulkan 设备真实执行）；E-19 内核错误槽（NaN 报告 `NonFinite` code=1 且 payload<65536、有限输入槽清零且 `out` 复制输入；切片 9b，本机全部 Vulkan 设备真实执行）；E-39 SAXPY 端到端（切片 9c：PTX 内联 `fma.rn.f32`，本机 RTX 5060 真实执行 1024 元素全部 4.0）；`unsafe` 使用按工程规范 §5.2 登记。
 - `coralc_workflow`：确定性构建计划与本地顺序执行器。
+- `coral`：构建工具——`Coral.toml` 清单与 profile 解析、`build`/`run` 调度 `coralc`（`CORALC` 覆盖/同目录定位）、`.coral/build/` 输出布局与退出码约定；`D10` 切片 1。
 - `coralc_driver`：`coralc` 命令行入口。
 
 ## 构建与测试
@@ -135,6 +140,23 @@ coralc [OPTIONS] <FILE>
 | 1 | 存在错误诊断 |
 | 2 | 用法或输入/输出错误 |
 | 3 | 内部编译器错误 |
+
+### `coral` 构建工具
+
+```bash
+coral <build|run> [OPTIONS] [ARGS...]
+```
+
+| 选项 | 说明 |
+| --- | --- |
+| `--profile <NAME>` | 构建 profile，默认 `dev`；`dev`/`release` 隐式，可在 `Coral.toml` 的 `[profile.*]` 声明更多 |
+| `--target <TRIPLE>` | 目标三元组；默认取清单 `[build].targets[0]`，否则 host |
+| `--backend <cranelift\|llvm>` | 覆盖 `[profile]`/`[build]` 的后端选择（`mixed` 需要按模块构建图，尚未实现） |
+| `--aot-only` | 生成 AOT-only 产物（映射到 `coralc --aot-only`，拒绝 `#[jit]`/`#[hot_reload]`） |
+| `--manifest-path <PATH>` | `Coral.toml` 路径，默认 `./Coral.toml` |
+| `-o, --output <PATH>` | 覆盖产物路径；默认 `.coral/build/<profile>/<target\|host>/<name>[.exe]` |
+
+`coralc` 定位顺序：`CORALC` 环境变量 > 与 `coral` 同目录/上级目录的 `coralc` > `PATH`。退出码与 `coralc` 相同（0/1/2），`run` 透传被运行程序的退出码。
 
 ## 目录
 

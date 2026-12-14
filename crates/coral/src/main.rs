@@ -1,0 +1,142 @@
+//! `coral` build tool: manifest-driven orchestration of `coralc`.
+
+mod manifest;
+mod pipeline;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+use manifest::{Backend, Manifest, Overrides};
+use pipeline::BuildOutcome;
+
+const EXIT_SUCCESS: u8 = 0;
+const EXIT_DIAGNOSTICS: u8 = 1;
+const EXIT_USAGE: u8 = 2;
+
+/// Parsed command line.
+#[derive(Debug, Parser)]
+#[command(
+    name = "coral",
+    version,
+    about = "Coral build tool",
+    disable_help_subcommand = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Build the package into an executable.
+    Build(BuildArgs),
+    /// Build the package and run the executable.
+    Run(RunArgs),
+}
+
+/// Options accepted by `build` (and inherited by `run`).
+#[derive(Debug, clap::Args)]
+struct BuildArgs {
+    /// Build profile (`dev` or `release` unless the manifest declares more).
+    #[arg(long, default_value = "dev")]
+    profile: String,
+    /// Target triple; defaults to the manifest's first target, then the host.
+    #[arg(long, value_name = "TRIPLE")]
+    target: Option<String>,
+    /// Code generator override.
+    #[arg(long, value_enum)]
+    backend: Option<BackendArg>,
+    /// Keep the product JIT-free (equivalent to `[build] jit = false`).
+    #[arg(long)]
+    aot_only: bool,
+    /// Path to `Coral.toml` (defaults to `./Coral.toml`).
+    #[arg(long, value_name = "PATH")]
+    manifest_path: Option<PathBuf>,
+    /// Write the executable to this path instead of `.coral/build/`.
+    #[arg(short, long, value_name = "PATH")]
+    output: Option<PathBuf>,
+}
+
+/// Backend name as typed on the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum BackendArg {
+    Cranelift,
+    Llvm,
+}
+
+impl From<BackendArg> for Backend {
+    fn from(value: BackendArg) -> Backend {
+        match value {
+            BackendArg::Cranelift => Backend::Cranelift,
+            BackendArg::Llvm => Backend::Llvm,
+        }
+    }
+}
+
+#[derive(Debug, clap::Args)]
+struct RunArgs {
+    #[command(flatten)]
+    build: BuildArgs,
+    /// Arguments forwarded to the built program.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let code = if error.use_stderr() {
+                EXIT_USAGE
+            } else {
+                EXIT_SUCCESS
+            };
+            let _ = error.print();
+            return ExitCode::from(code);
+        }
+    };
+    match run(cli) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("coral: {error:#}");
+            ExitCode::from(EXIT_USAGE)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<u8> {
+    let (args, program_args, execute) = match cli.command {
+        Command::Build(args) => (args, Vec::new(), false),
+        Command::Run(args) => (args.build, args.args, true),
+    };
+    let manifest_path = args
+        .manifest_path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("Coral.toml"));
+    let manifest = Manifest::load(&manifest_path)?;
+    let root = match manifest_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let overrides = Overrides {
+        profile: &args.profile,
+        target: args.target.as_deref(),
+        backend: args.backend.map(Backend::from),
+        aot_only: args.aot_only,
+        output: args.output.as_deref(),
+    };
+    let resolved = manifest.resolve(&root, &overrides)?;
+    match pipeline::build(&resolved)? {
+        BuildOutcome::Failed(code) => Ok(code),
+        BuildOutcome::Success if execute => pipeline::execute(&resolved.output, &program_args),
+        BuildOutcome::Success => {
+            if let Some(path) = resolved.output.to_str() {
+                println!("{path}");
+            }
+            Ok(EXIT_SUCCESS)
+        }
+    }
+}

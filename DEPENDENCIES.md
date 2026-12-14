@@ -1,16 +1,16 @@
 # 依赖许可证与可获取性记录
 
-本文件记录 D0 冻结、D6/D7/D8/D9 扩充的依赖集合。数据来源：
+本文件记录 D0 冻结、D6/D7/D8/D9/D10 扩充的依赖集合。数据来源：
 
 - `Cargo.lock`（提交）与 `cargo metadata --format-version 1 --locked --all-features`
-- crates.io 注册表清单中的 `license` 字段（2026-12-11 更新，156 个包 = 25 个 workspace 成员 + 131 个注册表包；D9 新增 `coralc_device`、`coralc_codegen_gpu` 与 `coralrt_gpu`，无新增第三方依赖）
+- crates.io 注册表清单中的 `license` 字段（2026-12-14 更新，163 个包 = 26 个 workspace 成员 + 137 个注册表包；D9 新增 `coralc_device`、`coralc_codegen_gpu` 与 `coralrt_gpu`，无新增第三方依赖；D10 切片 1 新增 workspace 成员 `coral` 与直接依赖 `toml =0.8.22`——`Cargo.lock` 将 `toml_edit` 锁定为 0.22.26，0.22.27 与 toml 0.8.22 上游 API 不兼容；注册表包 +6：`serde_spanned`、`toml`、`toml_datetime`、`toml_edit`、`toml_write`、`winnow`）
 - 设计冻结版本见 `Coral_编译器设计.md` 附录 D
 
 升级依赖时按 `Coral_编译器设计.md` §D.4 执行，并同步更新本文件。
 
 ## 直接依赖（workspace）
 
-D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库）、`coralc_codegen_gpu`（复用 `llvm-sys`）与 `coralrt_gpu`（动态加载 CUDA 驱动：`libc` 的 `dlopen`/`dlsym`、`windows-sys` 新增 `Win32_System_LibraryLoader`（Vulkan loader 动态加载）与 `Win32_Security`（跨家族互操作的 NT 句柄安全属性）feature，无新增第三方依赖）。
+D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规范化）；D6 新增 `cranelift-*`、`object`、`target-lexicon`；D7 新增 `llvm-sys`（feature `llvm` 门控）并启用 `cranelift-codegen` 的 `arm64` feature（macOS AArch64 构建路径）；D8 新增 `cranelift-jit`（进程内 JIT）、`libc`（`coralrt_jit` 的 Unix 可执行内存映射）与 `windows-sys`（同一 crate 的 Windows `VirtualAlloc`/`VirtualProtect` 绑定）；D9 新增 workspace 成员 `coralc_device`（仅标准库）、`coralc_codegen_gpu`（复用 `llvm-sys`）与 `coralrt_gpu`（动态加载 CUDA 驱动：`libc` 的 `dlopen`/`dlsym`、`windows-sys` 新增 `Win32_System_LibraryLoader`（Vulkan loader 动态加载）与 `Win32_Security`（跨家族互操作的 NT 句柄安全属性）feature，无新增第三方依赖）；D10 新增 `toml`（`coral` 构建工具的清单解析，传递依赖 `toml_edit`/`toml_datetime`/`serde_spanned`/`toml_write`/`winnow` 入锁）；`coral` 复用既有 `anyhow`/`clap`/`serde`，`tempfile` 沿用为 dev-dependency。
 
 | crate | 版本 | 许可证 | 获取结果 |
 | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | `serde_json` | `=1.0.140` | MIT OR Apache-2.0 | crates.io，已锁定 |
 | `target-lexicon` | `=0.13.2` | Apache-2.0 WITH LLVM-exception | crates.io，已锁定 |
 | `thiserror` | `=2.0.12` | MIT OR Apache-2.0 | crates.io，已锁定 |
+| `toml` | `=0.8.22` | MIT OR Apache-2.0 | crates.io，已锁定（`Cargo.lock` 固定 `toml_edit =0.22.26`；0.22.27 与 toml 0.8.22 上游 API 不兼容） |
 | `tracing` | `=0.1.41` | MIT | crates.io，已锁定 |
 | `tracing-subscriber` | `=0.3.19` | MIT | crates.io，已锁定 |
 | `unicode-ident` | `=1.0.18` | (MIT OR Apache-2.0) AND Unicode-3.0 | crates.io，已锁定 |
@@ -37,21 +38,21 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | `insta`（dev） | `=1.43.1` | Apache-2.0 | crates.io，已锁定 |
 | `tempfile`（dev） | `=3.20.0` | MIT OR Apache-2.0 | crates.io，已锁定 |
 
-## Cargo.lock 第三方包（131 个，按清单 `license` 字段分组）
+## Cargo.lock 第三方包（137 个，按清单 `license` 字段分组）
 
 每项格式为 `name@version`；全部来自 crates.io。
 
-### MIT OR Apache-2.0（63）
+### MIT OR Apache-2.0（68）
 
-`allocator-api2@0.2.22`, `anstream@0.6.21`, `anstyle-parse@0.2.7`, `anstyle-query@1.1.6`, `anstyle-wincon@3.0.12`, `anstyle@1.0.15`, `anyhow@1.0.98`, `arbitrary@1.5.0`, `bitflags@2.13.2`, `bumpalo@3.20.4`, `cc@1.13.0`, `cfg-if@1.0.5`, `clap@4.5.38`, `clap_builder@4.5.38`, `clap_derive@4.5.32`, `clap_lex@0.7.7`, `colorchoice@1.0.6`, `crc32fast@1.5.6`, `errno@0.3.15`, `find-msvc-tools@0.1.17`, `flate2@1.1.11`, `getrandom@0.3.4`, `gimli@0.31.1`, `hashbrown@0.15.5`, `hashbrown@0.17.2`, `heck@0.5.0`, `is_terminal_polyfill@1.70.2`, `itoa@1.0.19`, `lazy_static@1.5.1`, `libc@0.2.191`, `log@0.4.35`, `once_cell@1.21.4`, `once_cell_polyfill@1.70.2`, `proc-macro2@1.0.107`, `quote@1.0.47`, `regex-lite@0.1.9`, `semver@1.0.28`, `serde@1.0.219`, `serde_derive@1.0.219`, `serde_json@1.0.140`, `shlex@2.0.1`, `smallvec@1.16.6`, `stable_deref_trait@1.2.1`, `syn@2.0.119`, `tempfile@3.20.0`, `thiserror-impl@2.0.12`, `thiserror@2.0.12`, `thread_local@1.1.10`, `windows-link@0.101.0`, `windows-link@0.2.1`, `windows-sys@0.101.0`, `windows-sys@0.52.0`, `windows-sys@0.59.0`, `windows-sys@0.61.2`, `windows-targets@0.52.6`, `windows_aarch64_gnullvm@0.52.6`, `windows_aarch64_msvc@0.52.6`, `windows_i686_gnu@0.52.6`, `windows_i686_gnullvm@0.52.6`, `windows_i686_msvc@0.52.6`, `windows_x86_64_gnu@0.52.6`, `windows_x86_64_gnullvm@0.52.6`, `windows_x86_64_msvc@0.52.6`
+`allocator-api2@0.2.22`, `anstream@0.6.21`, `anstyle-parse@0.2.7`, `anstyle-query@1.1.6`, `anstyle-wincon@3.0.12`, `anstyle@1.0.15`, `anyhow@1.0.98`, `arbitrary@1.5.0`, `bitflags@2.13.2`, `bumpalo@3.20.4`, `cc@1.13.0`, `cfg-if@1.0.5`, `clap@4.5.38`, `clap_builder@4.5.38`, `clap_derive@4.5.32`, `clap_lex@0.7.7`, `colorchoice@1.0.6`, `crc32fast@1.5.6`, `errno@0.3.15`, `find-msvc-tools@0.1.17`, `flate2@1.1.11`, `getrandom@0.3.4`, `gimli@0.31.1`, `hashbrown@0.15.5`, `hashbrown@0.17.2`, `heck@0.5.0`, `is_terminal_polyfill@1.70.2`, `itoa@1.0.19`, `lazy_static@1.5.1`, `libc@0.2.191`, `log@0.4.35`, `once_cell@1.21.4`, `once_cell_polyfill@1.70.2`, `proc-macro2@1.0.107`, `quote@1.0.47`, `regex-lite@0.1.9`, `semver@1.0.28`, `serde@1.0.219`, `serde_derive@1.0.219`, `serde_json@1.0.140`, `serde_spanned@0.6.9`, `shlex@2.0.1`, `smallvec@1.16.6`, `stable_deref_trait@1.2.1`, `syn@2.0.119`, `tempfile@3.20.0`, `thiserror-impl@2.0.12`, `thiserror@2.0.12`, `thread_local@1.1.10`, `toml@0.8.22`, `toml_datetime@0.6.11`, `toml_edit@0.22.26`, `toml_write@0.1.2`, `windows-link@0.101.0`, `windows-link@0.2.1`, `windows-sys@0.101.0`, `windows-sys@0.52.0`, `windows-sys@0.59.0`, `windows-sys@0.61.2`, `windows-targets@0.52.6`, `windows_aarch64_gnullvm@0.52.6`, `windows_aarch64_msvc@0.52.6`, `windows_i686_gnu@0.52.6`, `windows_i686_gnullvm@0.52.6`, `windows_i686_msvc@0.52.6`, `windows_x86_64_gnu@0.52.6`, `windows_x86_64_gnullvm@0.52.6`, `windows_x86_64_msvc@0.52.6`
 
 ### Apache-2.0 WITH LLVM-exception（20）
 
 `cranelift-assembler-x64-meta@0.121.2`, `cranelift-assembler-x64@0.121.2`, `cranelift-bforest@0.121.2`, `cranelift-bitset@0.121.2`, `cranelift-codegen-meta@0.121.2`, `cranelift-codegen-shared@0.121.2`, `cranelift-codegen@0.121.0`, `cranelift-control@0.121.2`, `cranelift-entity@0.121.2`, `cranelift-frontend@0.121.0`, `cranelift-isle@0.121.0`, `cranelift-jit@0.121.0`, `cranelift-module@0.121.0`, `cranelift-native@0.121.0`, `cranelift-object@0.121.0`, `cranelift-srcgen@0.121.2`, `regalloc2@0.12.2`, `target-lexicon@0.13.2`, `wasmtime-jit-icache-coherence@34.0.0`, `wasmtime-math@34.0.0`
 
-### MIT（17）
+### MIT（18）
 
-`console@0.15.11`, `libm@0.2.16`, `llvm-sys@211.0.0`, `nu-ansi-term@0.46.0`, `overload@0.1.1`, `region@3.0.2`, `ruzstd@0.8.3`, `sharded-slab@0.1.7`, `simd-adler32@0.3.10`, `strsim@0.11.1`, `tracing-attributes@0.1.31`, `tracing-core@0.1.36`, `tracing-log@0.2.0`, `tracing-subscriber@0.3.19`, `tracing@0.1.41`, `twox-hash@2.1.5`, `valuable@0.1.1`
+`console@0.15.11`, `libm@0.2.16`, `llvm-sys@211.0.0`, `nu-ansi-term@0.46.0`, `overload@0.1.1`, `region@3.0.2`, `ruzstd@0.8.3`, `sharded-slab@0.1.7`, `simd-adler32@0.3.10`, `strsim@0.11.1`, `tracing-attributes@0.1.31`, `tracing-core@0.1.36`, `tracing-log@0.2.0`, `tracing-subscriber@0.3.19`, `tracing@0.1.41`, `twox-hash@2.1.5`, `valuable@0.1.1`, `winnow@0.7.15`
 
 ### Apache-2.0 OR MIT（9）
 
@@ -100,7 +101,6 @@ D0 冻结集合如下；D2 新增 `unicode-normalization`（名称解析 NFC 规
 | --- | --- | --- |
 | `gimli` | `0.32.2` | MIT OR Apache-2.0 |
 | `addr2line` | `0.25.1` | Apache-2.0 OR MIT |
-| `toml` | `0.8.22` | MIT OR Apache-2.0 |
 | `salsa` | `0.23.0` | Apache-2.0 OR MIT |
 | `rustc-hash` | `2.1.1` | Apache-2.0 OR MIT |
 | `blake3` | `1.8.2` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception |

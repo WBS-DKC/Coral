@@ -1,0 +1,88 @@
+//! Locates `coralc` and runs the build/execute steps.
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+use crate::manifest::Resolved;
+
+/// Outcome of a compiler invocation.
+pub(crate) enum BuildOutcome {
+    Success,
+    Failed(u8),
+}
+
+/// The `coralc` executable: `CORALC` override, a sibling of `coral`, then
+/// `PATH`.
+pub(crate) fn coralc_command() -> PathBuf {
+    if let Some(path) = env::var_os("CORALC") {
+        return PathBuf::from(path);
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let mut candidates = vec![dir.join(format!("coralc{}", env::consts::EXE_SUFFIX))];
+        if let Some(up) = dir.parent() {
+            candidates.push(up.join(format!("coralc{}", env::consts::EXE_SUFFIX)));
+        }
+        for candidate in candidates {
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("coralc")
+}
+
+/// Compiles the addressed package into its executable.
+pub(crate) fn build(resolved: &Resolved) -> Result<BuildOutcome> {
+    if let Some(parent) = resolved.output.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create `{}`", parent.display()))?;
+    }
+    let coralc = coralc_command();
+    let mut command = Command::new(&coralc);
+    command
+        .arg(&resolved.entry)
+        .arg("--emit=exe")
+        .arg("--backend")
+        .arg(resolved.backend.as_str())
+        .arg("-o")
+        .arg(&resolved.output);
+    if let Some(target) = &resolved.target {
+        command.arg("--target").arg(target);
+    }
+    if !resolved.jit {
+        command.arg("--aot-only");
+    }
+    let status = command.status().with_context(|| {
+        format!(
+            "failed to spawn `{}`; build it with `cargo build -p coralc_driver` or set `CORALC`",
+            coralc.display()
+        )
+    })?;
+    if status.success() {
+        Ok(BuildOutcome::Success)
+    } else {
+        match status.code() {
+            Some(code) => Ok(BuildOutcome::Failed(
+                u8::try_from(code).unwrap_or(super::EXIT_DIAGNOSTICS),
+            )),
+            None => bail!("`{}` terminated without an exit code", coralc.display()),
+        }
+    }
+}
+
+/// Runs a built program, forwarding its exit code.
+pub(crate) fn execute(exe: &Path, args: &[String]) -> Result<u8> {
+    let status = Command::new(exe)
+        .args(args)
+        .status()
+        .with_context(|| format!("failed to spawn `{}`", exe.display()))?;
+    Ok(match status.code() {
+        Some(code) => u8::try_from(code).unwrap_or(1),
+        None => 1,
+    })
+}
