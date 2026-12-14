@@ -68,7 +68,9 @@ fn architecture(triple: &str) -> Result<(u32, Endianness), CodegenError> {
     };
     let arch = triple.split('-').next().ok_or_else(unsupported)?;
     let shape = match arch {
-        "x86_64" | "amd64" | "aarch64" | "riscv64" | "riscv64gc" | "powerpc64le" => {
+        // `arm64` is Apple's spelling of `aarch64`; LLVM reports it (with the
+        // OS version suffix) as the default triple on macOS hosts.
+        "x86_64" | "amd64" | "aarch64" | "arm64" | "riscv64" | "riscv64gc" | "powerpc64le" => {
             (64, Endianness::Little)
         }
         "aarch64_be" | "powerpc64" | "s390x" => (64, Endianness::Big),
@@ -103,6 +105,10 @@ mod tests {
         assert_eq!(target.object_format(), ObjectFormat::Elf);
         let apple = Target::new("aarch64-apple-darwin").expect("known triple");
         assert_eq!(apple.object_format(), ObjectFormat::MachO);
+        // LLVM's default triple on an Apple silicon host.
+        let host = Target::new("arm64-apple-darwin27.2.0").expect("known triple");
+        assert_eq!(host.pointer_width, 64);
+        assert_eq!(host.object_format(), ObjectFormat::MachO);
         let wasm = Target::new("wasm32-unknown-unknown").expect("known triple");
         assert_eq!(wasm.pointer_width, 32);
         assert_eq!(wasm.object_format(), ObjectFormat::Wasm);

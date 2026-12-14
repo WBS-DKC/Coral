@@ -51,6 +51,10 @@ fn builtin_tags_from_target() {
     assert!(linux.contains("profile_release"));
     assert!(!linux.contains("target_windows"));
 
+    let apple = CfgSet::from_target(Some("arm64-apple-darwin27.2.0"), false);
+    assert!(apple.contains("target_macos"));
+    assert!(apple.contains("arch_aarch64"));
+
     let unknown = CfgSet::from_target(Some("wasm32-unknown-unknown"), false);
     assert!(unknown.is_empty());
 

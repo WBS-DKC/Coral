@@ -74,7 +74,8 @@ impl CfgSet {
             }
             if triple.starts_with("x86_64") {
                 set.insert("arch_x86_64");
-            } else if triple.starts_with("aarch64") {
+            } else if triple.starts_with("aarch64") || triple.starts_with("arm64") {
+                // `arm64` is Apple's spelling of `aarch64`.
                 set.insert("arch_aarch64");
             }
         }
