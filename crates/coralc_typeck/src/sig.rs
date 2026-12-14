@@ -18,7 +18,7 @@ use coralc_hir::hir::{
     HirProc, HirTraitItemKind,
 };
 use coralc_lexer::token::{Punct, TokenKind, TokenTree};
-use coralc_span::{SourceFile, Span};
+use coralc_span::{Sources, Span};
 
 use crate::body;
 use crate::elision;
@@ -213,12 +213,12 @@ pub(crate) struct Facts {
 }
 
 /// Checks one crate and collects signatures and diagnostics.
-pub(crate) fn check(krate: &HirCrate, source: &SourceFile) -> CheckOutput {
+pub(crate) fn check(krate: &HirCrate, sources: Sources<'_>) -> CheckOutput {
     let table = ItemTable::build(krate);
     let traits = trait_env::collect(krate, &table);
     let mut checker = Checker {
         table: &table,
-        source,
+        sources,
         diagnostics: Vec::new(),
         facts: Facts {
             traits,
@@ -233,14 +233,14 @@ pub(crate) fn check(krate: &HirCrate, source: &SourceFile) -> CheckOutput {
     let Checker {
         mut diagnostics,
         facts,
-        source,
+        sources,
         table: _,
     } = checker;
     // `proc` templates are collected in their own pass so that calls checked
     // before the definition in source order still see them.
-    let proc_inference = body::check_proc_records(krate, &table, &facts, source);
+    let proc_inference = body::check_proc_records(krate, &table, &facts, sources);
     let (body_diagnostics, bodies, proc_inference) =
-        body::check(krate, &table, &facts, proc_inference, source);
+        body::check(krate, &table, &facts, proc_inference, sources);
     diagnostics.extend(body_diagnostics);
     report_proc_recursion(&facts, &bodies, &mut diagnostics);
     let signature_by_hir = facts.sig_by_hir.clone();
@@ -319,7 +319,7 @@ fn report_proc_recursion(
 
 struct Checker<'a> {
     table: &'a ItemTable,
-    source: &'a SourceFile,
+    sources: Sources<'a>,
     diagnostics: Vec<Diagnostic>,
     facts: Facts,
 }
@@ -791,7 +791,7 @@ impl Checker<'_> {
         match &attr.kind.input {
             None => None,
             Some(AttributeInput::Paren(trees)) => {
-                match parse_family_tokens(trees, self.source, attr.span) {
+                match parse_family_tokens(trees, self.sources, attr.span) {
                     Ok(family) => Some(family),
                     Err((detail, span)) => {
                         self.diagnostics.push(
@@ -1082,7 +1082,7 @@ impl Checker<'_> {
             };
             trees.iter().any(|tree| match tree {
                 TokenTree::Token(token) if matches!(token.kind, TokenKind::Ident) => {
-                    matches!(token.text(self.source), "Clone" | "Copy")
+                    matches!(self.sources.text(token.span), "Clone" | "Copy")
                 }
                 _ => false,
             })
@@ -1362,7 +1362,7 @@ fn attr_segments(attr: &Attribute) -> Option<Vec<String>> {
 
 fn parse_family_tokens(
     trees: &[TokenTree],
-    source: &SourceFile,
+    sources: Sources<'_>,
     fallback: Span,
 ) -> Result<Family, (String, Span)> {
     let mut tokens = trees.iter();
@@ -1378,7 +1378,7 @@ fn parse_family_tokens(
             name_token.span,
         ));
     }
-    let key = name_token.text(source);
+    let key = sources.text(name_token.span);
     if key != "family" {
         return Err((
             format!(
@@ -1411,7 +1411,7 @@ fn parse_family_tokens(
             value_token.span,
         ));
     }
-    let name = value_token.text(source);
+    let name = sources.text(value_token.span);
     match name {
         "cuda" => Ok(Family::Cuda),
         "rocm" => Ok(Family::Rocm),

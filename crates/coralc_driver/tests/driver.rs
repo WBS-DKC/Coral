@@ -2147,3 +2147,209 @@ mod jit_cache {
         );
     }
 }
+
+mod multi_file {
+    use super::*;
+
+    /// Writes a fixture file below `dir`, creating parent directories.
+    fn write_at(dir: &TempDir, relative: &str, contents: &str) -> String {
+        let path = dir.path().join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("fixture directory");
+        }
+        fs::write(&path, contents).expect("write fixture");
+        path.to_str().expect("utf-8 path").to_owned()
+    }
+
+    #[test]
+    fn external_module_compiles_and_runs() {
+        let dir = TempDir::new().expect("temp dir");
+        write_at(
+            &dir,
+            "math.coral",
+            "pub fn add(left: i32, right: i32) -> i32 {\n    left + right\n}\n",
+        );
+        let Some(code) = compile_and_run(
+            &dir,
+            "main.coral",
+            "mod math;\n\nfn main() -> i32 {\n    math::add(20, 22)\n}\n",
+        ) else {
+            return;
+        };
+        assert_eq!(code, 42);
+    }
+
+    #[test]
+    fn subdirectory_module_form_loads() {
+        let dir = TempDir::new().expect("temp dir");
+        write_at(&dir, "util/mod.coral", "pub mod calc;\n");
+        write_at(&dir, "util/calc.coral", "pub fn answer() -> i32 { 42 }\n");
+        let Some(code) = compile_and_run(
+            &dir,
+            "main.coral",
+            "mod util;\n\nfn main() -> i32 {\n    util::calc::answer()\n}\n",
+        ) else {
+            return;
+        };
+        assert_eq!(code, 42);
+    }
+
+    #[test]
+    fn missing_module_file_is_reported() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(
+            &dir,
+            "main.coral",
+            "mod missing;\n\nfn main() -> i32 { 0 }\n",
+        );
+        let output = run(&["--check", &path]);
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = stderr(&output);
+        assert!(stderr.contains("E-PAR-001"), "stderr: {stderr}");
+        assert!(
+            stderr.contains("module file for `mod missing;` not found"),
+            "stderr: {stderr}"
+        );
+    }
+
+    #[test]
+    fn loading_the_entry_file_again_is_a_cycle() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = write(&dir, "main.coral", "mod main;\n\nfn main() -> i32 { 0 }\n");
+        let output = run(&["--check", &path]);
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = stderr(&output);
+        assert!(
+            stderr.contains("already being loaded"),
+            "the loader must reject re-entering the entry file: {stderr}"
+        );
+    }
+
+    #[test]
+    fn unit_file_tags_stay_local() {
+        let dir = TempDir::new().expect("temp dir");
+        write_at(
+            &dir,
+            "hw.coral",
+            "#![tags(gpu)]\n\npub fn always() -> i32 { 3 }\n\n\
+             #[when(gpu)]\npub fn only_gpu() -> i32 { 7 }\n",
+        );
+        write_at(
+            &dir,
+            "other.coral",
+            "pub fn always() -> i32 { 3 }\n\n\
+             #[when(gpu)]\npub fn gated() -> i32 { 5 }\n",
+        );
+        let ok = write(
+            &dir,
+            "tagged_ok.coral",
+            "mod hw;\nmod other;\n\nfn main() -> i32 {\n    hw::only_gpu() + other::always()\n}\n",
+        );
+        let output = run(&["--check", &ok]);
+        assert!(
+            output.status.success(),
+            "the file tag enables `#[when(gpu)]` in its own file: {}",
+            stderr(&output)
+        );
+        let bad = write(
+            &dir,
+            "tagged_bad.coral",
+            "mod hw;\nmod other;\n\nfn main() -> i32 {\n    hw::only_gpu() + other::gated()\n}\n",
+        );
+        let output = run(&["--check", &bad]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stderr(&output).contains("cannot resolve value `other::gated`"),
+            "file tags must not leak into other units: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn pruned_module_declarations_are_not_loaded() {
+        let dir = TempDir::new().expect("temp dir");
+        write_at(&dir, "broken.coral", "pub fn { this is not valid\n");
+        let path = write(
+            &dir,
+            "main.coral",
+            "#[when(gpu)]\nmod broken;\n\nfn main() -> i32 { 0 }\n",
+        );
+        let output = run(&["--check", &path]);
+        assert!(
+            output.status.success(),
+            "a pruned `mod` item must not load its file: {}",
+            stderr(&output)
+        );
+        let tagged = run(&["--check", "--tag", "gpu", &path]);
+        assert_eq!(tagged.status.code(), Some(1));
+        assert!(
+            !stderr(&tagged).contains("module file"),
+            "with the tag enabled the file exists and its syntax error surfaces: {}",
+            stderr(&tagged)
+        );
+    }
+
+    #[test]
+    fn watch_rejects_multi_file_programs() {
+        let dir = TempDir::new().expect("temp dir");
+        write_at(&dir, "math.coral", "pub fn add() -> i32 { 1 }\n");
+        let path = write(
+            &dir,
+            "main.coral",
+            "mod math;\n\nfn main() -> i32 {\n    math::add()\n}\n",
+        );
+        let output = run(&["--emit=run", "--watch", &path]);
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = stderr(&output);
+        assert!(
+            stderr.contains("`--watch`") && stderr.contains("single module file"),
+            "stderr: {stderr}"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        all(target_os = "macos", target_arch = "aarch64"),
+        ignore = "Mach-O arm64 cached images use relocations the loader rejects by design"
+    )]
+    fn jit_cache_covers_unit_file_contents() {
+        let dir = TempDir::new().expect("temp dir");
+        write_at(&dir, "math.coral", "pub fn value() -> i32 { 12 }\n");
+        let path = write(
+            &dir,
+            "main.coral",
+            "mod math;\n\nfn main() -> i32 {\n    math::value()\n}\n",
+        );
+        let cache = dir.path().join("jit-cache");
+        let cache_text = cache.to_str().expect("utf-8 path");
+        let args = ["--emit=run", "--jit-cache-dir", cache_text, &path];
+        let first = run_with_env(&args, "CORAL_LOG", "debug");
+        assert_eq!(first.status.code(), Some(12), "stderr: {}", stderr(&first));
+        assert!(stderr(&first).contains("wrote the JIT cache entry"));
+        let second = run_with_env(&args, "CORAL_LOG", "debug");
+        assert_eq!(
+            second.status.code(),
+            Some(12),
+            "stderr: {}",
+            stderr(&second)
+        );
+        assert!(
+            stderr(&second).contains("loaded the program from the JIT cache"),
+            "stderr: {}",
+            stderr(&second)
+        );
+        write_at(&dir, "math.coral", "pub fn value() -> i32 { 25 }\n");
+        let third = run_with_env(&args, "CORAL_LOG", "debug");
+        assert_eq!(
+            third.status.code(),
+            Some(25),
+            "a changed unit file must not reuse the old image: {}",
+            stderr(&third)
+        );
+        assert!(
+            !stderr(&third).contains("loaded the program from the JIT cache"),
+            "the cache key must include unit file contents: {}",
+            stderr(&third)
+        );
+    }
+}

@@ -18,7 +18,7 @@ use coralc_mir::model::{
     AggregateKind, Body, Callee, Local, Mutability, Operand, Place, Projection, Rvalue,
     StatementKind, Storage, Terminator, TerminatorKind,
 };
-use coralc_span::{SourceFile, Span};
+use coralc_span::{Sources, Span};
 
 use crate::assert;
 use crate::construct::{self, Constructor};
@@ -51,7 +51,8 @@ pub struct TagOutput {
 
 /// Runs the complete tag analysis over a lowered crate and its MIR bodies.
 #[must_use]
-pub fn check(krate: &HirCrate, bodies: &[Body], source: &SourceFile) -> TagOutput {
+pub fn check<'a>(krate: &HirCrate, bodies: &[Body], sources: impl Into<Sources<'a>>) -> TagOutput {
+    let sources = sources.into();
     let (index, mut diagnostics) = TagIndex::build(krate);
     let (summaries, summary_diagnostics) = summary::build(krate, &index);
     diagnostics.extend(summary_diagnostics);
@@ -68,7 +69,7 @@ pub fn check(krate: &HirCrate, bodies: &[Body], source: &SourceFile) -> TagOutpu
             );
         }
     }
-    let constructors = construct::build(krate, source);
+    let constructors = construct::build(krate, sources);
     let mut reports = Vec::new();
     for body in bodies {
         let flow = Flow::new(body, &index, &summaries, &constructors);

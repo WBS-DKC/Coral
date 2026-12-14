@@ -192,6 +192,10 @@ pub const RESOLVE_UNKNOWN_IMPORT: &str = "resolve.unknown_import";
 pub const RESOLVE_PRIVATE_IMPORT: &str = "resolve.private_import";
 /// A module unit does not correspond to an external module declaration.
 pub const RESOLVE_ORPHAN_MODULE: &str = "resolve.orphan_module";
+/// Neither candidate file of a `mod name;` declaration exists.
+pub const RESOLVE_MISSING_MODULE_FILE: &str = "resolve.missing_module_file";
+/// A `mod name;` declaration would load a file already being loaded.
+pub const RESOLVE_MODULE_CYCLE: &str = "resolve.module_cycle";
 /// Type uncertainty and unknown type-level names.
 pub const TY_CODE: &str = "E-TY-001";
 /// Signature annotation failures.
@@ -491,6 +495,8 @@ pub const RESOLVE_MESSAGE_IDS: &[&str] = &[
     RESOLVE_UNKNOWN_IMPORT,
     RESOLVE_PRIVATE_IMPORT,
     RESOLVE_ORPHAN_MODULE,
+    RESOLVE_MISSING_MODULE_FILE,
+    RESOLVE_MODULE_CYCLE,
 ];
 
 /// All type checking message identifiers.
@@ -653,6 +659,8 @@ pub const ALL_MESSAGE_IDS: &[&str] = &[
     RESOLVE_UNKNOWN_IMPORT,
     RESOLVE_PRIVATE_IMPORT,
     RESOLVE_ORPHAN_MODULE,
+    RESOLVE_MISSING_MODULE_FILE,
+    RESOLVE_MODULE_CYCLE,
     TY_UNKNOWN_TYPE,
     TY_UNKNOWN_LIFETIME,
     TY_DUPLICATE_GENERIC,

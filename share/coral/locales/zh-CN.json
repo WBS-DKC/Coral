@@ -2,6 +2,9 @@
   "schema": "coral-diagnostics-1",
   "locale": "zh-CN",
   "messages": {
+    "aot.jit_attribute_forbidden": {
+      "text": "AOT-only 构建不允许 `#[{attribute}]`（项 `{item}`）；请移除该属性或去掉 `--aot-only`"
+    },
     "cfg.invalid_expression": {
       "text": "配置标签表达式无效"
     },
@@ -10,12 +13,6 @@
     },
     "cfg.invalid_when": {
       "text": "`#[when]` 需要括号包裹的配置标签表达式"
-    },
-    "aot.jit_attribute_forbidden": {
-      "text": "AOT-only 构建不允许 `#[{attribute}]`（项 `{item}`）；请移除该属性或去掉 `--aot-only`"
-    },
-    "target.cross_link_unsupported": {
-      "text": "无法在当前主机（`{host}`）为 `{target}` 链接可执行文件；请用 `--emit=obj` 产出目标文件并在目标机上链接，或通过 `CORAL_LINKER` 指定交叉链接器"
     },
     "io.read_failed": {
       "text": "无法读取 `{path}`：{error}"
@@ -218,6 +215,12 @@
     "resolve.duplicate": {
       "text": "{namespace} 命名空间中的 `{name}` 重复定义"
     },
+    "resolve.missing_module_file": {
+      "text": "找不到 `mod {name};` 对应的模块文件（已查找 `{coral}` 与 `{mod_coral}`）"
+    },
+    "resolve.module_cycle": {
+      "text": "加载模块 `{path}` 会递归进入 `{file}`，该文件已在加载栈中"
+    },
     "resolve.orphan_module": {
       "text": "模块单元 `{path}` 没有匹配的外部模块声明"
     },
@@ -332,6 +335,9 @@
     "tag.unexpected_modifier": {
       "text": "标签 `{name}` 声明了 `{modifier}`，但其原子并非全部带有该修饰符"
     },
+    "target.cross_link_unsupported": {
+      "text": "无法在当前主机（`{host}`）为 `{target}` 链接可执行文件；请用 `--emit=obj` 产出目标文件并在目标机上链接，或通过 `CORAL_LINKER` 指定交叉链接器"
+    },
     "ty.await_outside_async": {
       "text": "`.await` 只能在 `async fn` 中使用"
     },
@@ -359,11 +365,11 @@
     "ty.copy_required": {
       "text": "类型 `{ty}` 未实现 `Copy` 或 `Clone`；深拷贝需要其中之一——请改用 `<-` 移动或实现 `Clone`"
     },
-    "ty.device_async": {
-      "text": "`{name}` 标记为设备代码，不能是 `async`"
-    },
     "ty.device_asm": {
       "text": "内联汇编违规：{detail}"
+    },
+    "ty.device_async": {
+      "text": "`{name}` 标记为设备代码，不能是 `async`"
     },
     "ty.device_builtin": {
       "text": "设备内建误用：{detail}"

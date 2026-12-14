@@ -3,6 +3,7 @@
 mod cli;
 mod jit_cache;
 mod link;
+mod loader;
 mod render;
 
 use std::collections::hash_map::DefaultHasher;
@@ -27,7 +28,7 @@ use coralc_diag::{Diagnostic, Localizer, Severity, messages, sort_diagnostics};
 use coralc_hir::cfg as hir_cfg;
 use coralc_hir::{expand, hir};
 use coralc_lexer::{build_token_trees, lex};
-use coralc_span::{SourceFile, SourceMap, Span};
+use coralc_span::{SourceMap, Span};
 use coralc_workflow::{
     BackendPolicy, BuildParams, CacheMode, Port, PortKind, TargetPattern, Task, Workflow,
 };
@@ -218,10 +219,12 @@ fn run(cli: Cli) -> Result<u8> {
         )
     ) || check_only
     {
-        let Some(source) = sources.file(file) else {
-            bail!("source file not registered");
+        let parsed = {
+            let Some(source) = sources.file(file) else {
+                bail!("source file not registered");
+            };
+            coralc_parser::parse(source, &lexed.tokens)
         };
-        let parsed = coralc_parser::parse(source, &lexed.tokens);
         let mut diagnostics = parsed.diagnostics;
         sort_diagnostics(&mut diagnostics);
         write_diagnostics(
@@ -248,7 +251,7 @@ fn run(cli: Cli) -> Result<u8> {
             }
             Some(Emit::Hir) => {
                 let Some(krate) =
-                    lower_frontend(&parsed.file, source, &cli, &sources, &localizer, &locale)?
+                    lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
@@ -261,19 +264,17 @@ fn run(cli: Cli) -> Result<u8> {
             }
             Some(Emit::Mir) => {
                 let Some(krate) =
-                    lower_frontend(&parsed.file, source, &cli, &sources, &localizer, &locale)?
+                    lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
-                let Some(pipeline) =
-                    check_pipeline(&krate, source, &cli, &sources, &localizer, &locale)?
+                let Some(pipeline) = check_pipeline(&krate, &cli, &sources, &localizer, &locale)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
                 if run_tags(
                     &krate,
                     &pipeline.bodies,
-                    source,
                     &cli,
                     &sources,
                     &localizer,
@@ -297,19 +298,17 @@ fn run(cli: Cli) -> Result<u8> {
             }
             Some(Emit::TagState) => {
                 let Some(krate) =
-                    lower_frontend(&parsed.file, source, &cli, &sources, &localizer, &locale)?
+                    lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
-                let Some(pipeline) =
-                    check_pipeline(&krate, source, &cli, &sources, &localizer, &locale)?
+                let Some(pipeline) = check_pipeline(&krate, &cli, &sources, &localizer, &locale)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
                 let Some(tags) = run_tags(
                     &krate,
                     &pipeline.bodies,
-                    source,
                     &cli,
                     &sources,
                     &localizer,
@@ -336,19 +335,17 @@ fn run(cli: Cli) -> Result<u8> {
             }
             Some(Emit::Obj | Emit::Exe | Emit::Run) => {
                 let Some(krate) =
-                    lower_frontend(&parsed.file, source, &cli, &sources, &localizer, &locale)?
+                    lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
-                let Some(pipeline) =
-                    check_pipeline(&krate, source, &cli, &sources, &localizer, &locale)?
+                let Some(pipeline) = check_pipeline(&krate, &cli, &sources, &localizer, &locale)?
                 else {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
                 if run_tags(
                     &krate,
                     &pipeline.bodies,
-                    source,
                     &cli,
                     &sources,
                     &localizer,
@@ -362,8 +359,17 @@ fn run(cli: Cli) -> Result<u8> {
                     return Ok(EXIT_DIAGNOSTICS);
                 };
                 if cli.emit == Some(Emit::Run) {
+                    if cli.watch && sources.files().count() > 1 {
+                        eprintln!(
+                            "coralc: `--watch` hot reload needs a single module file, but `{}` loads {} files; drop `--watch` or inline the modules",
+                            cli.input.display(),
+                            sources.files().count()
+                        );
+                        return Ok(EXIT_USAGE);
+                    }
                     let scope = hot_reload_scope(&krate);
-                    return run_jit_program(&cli, mono, &bytes, &scope, &locale);
+                    let cache_input = source_bundle(&sources);
+                    return run_jit_program(&cli, mono, &bytes, &cache_input, &scope, &locale);
                 }
                 let image = compile_image(&cli, &mono)?;
                 if cli.emit == Some(Emit::Exe) {
@@ -376,19 +382,17 @@ fn run(cli: Cli) -> Result<u8> {
         }
         if check_only {
             let Some(krate) =
-                lower_frontend(&parsed.file, source, &cli, &sources, &localizer, &locale)?
+                lower_frontend(&parsed.file, file, &cli, &mut sources, &localizer, &locale)?
             else {
                 return Ok(EXIT_DIAGNOSTICS);
             };
-            let Some(pipeline) =
-                check_pipeline(&krate, source, &cli, &sources, &localizer, &locale)?
+            let Some(pipeline) = check_pipeline(&krate, &cli, &sources, &localizer, &locale)?
             else {
                 return Ok(EXIT_DIAGNOSTICS);
             };
             if run_tags(
                 &krate,
                 &pipeline.bodies,
-                source,
                 &cli,
                 &sources,
                 &localizer,
@@ -428,35 +432,70 @@ fn config_tags(cli: &Cli) -> hir_cfg::CfgSet {
     cfg
 }
 
+/// Length-prefixed concatenation of every registered source text.
+///
+/// The JIT cache key must cover unit files loaded through `mod` declarations,
+/// not just the entry file. Length prefixes keep the encoding unambiguous.
+fn source_bundle(sources: &SourceMap) -> Vec<u8> {
+    let mut bundle = Vec::new();
+    for file in sources.files() {
+        bundle.extend_from_slice(&(file.len() as u64).to_le_bytes());
+        bundle.extend_from_slice(file.text().as_bytes());
+    }
+    bundle
+}
+
 fn lower_frontend(
     parsed: &AstFile,
-    source: &SourceFile,
+    file: coralc_span::FileId,
     cli: &Cli,
-    sources: &SourceMap,
+    sources: &mut SourceMap,
     localizer: &Localizer,
     locale: &str,
 ) -> Result<Option<hir::HirCrate>> {
     let base = config_tags(cli);
-    let cfg = match hir_cfg::cfg_for_file(&base, parsed, source) {
-        Ok(cfg) => cfg,
-        Err(mut diagnostics) => {
-            sort_diagnostics(&mut diagnostics);
-            write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
-            return Ok(None);
+    let cfg = {
+        let Some(source) = sources.file(file) else {
+            bail!("source file not registered");
+        };
+        match hir_cfg::cfg_for_file(&base, parsed, source) {
+            Ok(cfg) => cfg,
+            Err(mut diagnostics) => {
+                sort_diagnostics(&mut diagnostics);
+                write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
+                return Ok(None);
+            }
         }
     };
-    let expanded = expand::expand(parsed, &cfg, source);
-    let mut diagnostics = expanded.diagnostics;
-    sort_diagnostics(&mut diagnostics);
-    write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
-    if diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == Severity::Error)
-    {
-        return Ok(None);
-    }
-    let lowered = hir::lower(&expanded.file, &cfg, source);
-    let mut diagnostics = lowered.diagnostics;
+    let mut krate = {
+        let Some(source) = sources.file(file) else {
+            bail!("source file not registered");
+        };
+        let expanded = expand::expand(parsed, &cfg, source);
+        let mut diagnostics = expanded.diagnostics;
+        sort_diagnostics(&mut diagnostics);
+        write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
+        if diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+        {
+            return Ok(None);
+        }
+        let lowered = hir::lower(&expanded.file, &cfg, source);
+        let mut diagnostics = lowered.diagnostics;
+        sort_diagnostics(&mut diagnostics);
+        write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
+        if diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+        {
+            return Ok(None);
+        }
+        lowered.krate
+    };
+    let root_dir = cli.input.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let mut diagnostics =
+        loader::load_external_modules(&mut krate, &root_dir, &cli.input, &base, sources);
     sort_diagnostics(&mut diagnostics);
     write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
     if diagnostics
@@ -466,7 +505,7 @@ fn lower_frontend(
         return Ok(None);
     }
     if cli.aot_only {
-        let mut diagnostics = aot_only_diagnostics(&lowered.krate);
+        let mut diagnostics = aot_only_diagnostics(&krate);
         sort_diagnostics(&mut diagnostics);
         write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
         if diagnostics
@@ -476,7 +515,7 @@ fn lower_frontend(
             return Ok(None);
         }
     }
-    Ok(Some(lowered.krate))
+    Ok(Some(krate))
 }
 
 /// Rejects `#[jit]`/`#[hot_reload]` callables in an AOT-only build (§13.6).
@@ -657,7 +696,6 @@ struct CheckedPipeline {
 
 fn check_pipeline(
     krate: &hir::HirCrate,
-    source: &SourceFile,
     cli: &Cli,
     sources: &SourceMap,
     localizer: &Localizer,
@@ -673,7 +711,7 @@ fn check_pipeline(
     {
         return Ok(None);
     }
-    let checked = coralc_typeck::check_crate(krate, source);
+    let checked = coralc_typeck::check_crate(krate, sources);
     let mut diagnostics = checked.diagnostics.clone();
     sort_diagnostics(&mut diagnostics);
     write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
@@ -683,7 +721,7 @@ fn check_pipeline(
     {
         return Ok(None);
     }
-    let bodies = coralc_mir::build(krate, &checked, source);
+    let bodies = coralc_mir::build(krate, &checked, sources);
     let mut diagnostics = coralc_borrowck::check(&bodies, &checked);
     sort_diagnostics(&mut diagnostics);
     write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
@@ -747,6 +785,7 @@ fn run_jit_program(
     cli: &Cli,
     mono: coralc_mono::MonoOutput,
     source_bytes: &[u8],
+    cache_input: &[u8],
     scope: &HotScope,
     locale: &str,
 ) -> Result<u8> {
@@ -791,7 +830,7 @@ fn run_jit_program(
         (
             dir,
             jit_cache::key(
-                source_bytes,
+                cache_input,
                 &host.triple,
                 tier,
                 &config,
@@ -1317,10 +1356,10 @@ fn reload_frontend(
         tracing::debug!("hot reload rejected: the source is not valid UTF-8");
         return Ok(None);
     };
-    let Some(source) = sources.file(file) else {
-        bail!("source file not registered");
-    };
     let lexed = {
+        let Some(source) = sources.file(file) else {
+            bail!("source file not registered");
+        };
         let mut output = lex(source);
         let trees = build_token_trees(source, &output.tokens);
         output.diagnostics.extend(trees.diagnostics);
@@ -1335,7 +1374,12 @@ fn reload_frontend(
     {
         return Ok(None);
     }
-    let parsed = coralc_parser::parse(source, &lexed.tokens);
+    let parsed = {
+        let Some(source) = sources.file(file) else {
+            bail!("source file not registered");
+        };
+        coralc_parser::parse(source, &lexed.tokens)
+    };
     let mut diagnostics = parsed.diagnostics;
     sort_diagnostics(&mut diagnostics);
     write_diagnostics(&diagnostics, cli.error_format, &sources, &localizer, locale)?;
@@ -1345,24 +1389,14 @@ fn reload_frontend(
     {
         return Ok(None);
     }
-    let Some(krate) = lower_frontend(&parsed.file, source, cli, &sources, &localizer, locale)?
+    let Some(krate) = lower_frontend(&parsed.file, file, cli, &mut sources, &localizer, locale)?
     else {
         return Ok(None);
     };
-    let Some(pipeline) = check_pipeline(&krate, source, cli, &sources, &localizer, locale)? else {
+    let Some(pipeline) = check_pipeline(&krate, cli, &sources, &localizer, locale)? else {
         return Ok(None);
     };
-    if run_tags(
-        &krate,
-        &pipeline.bodies,
-        source,
-        cli,
-        &sources,
-        &localizer,
-        locale,
-    )?
-    .is_none()
-    {
+    if run_tags(&krate, &pipeline.bodies, cli, &sources, &localizer, locale)?.is_none() {
         return Ok(None);
     }
     let scope = hot_reload_scope(&krate);
@@ -1470,13 +1504,12 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
 fn run_tags(
     krate: &hir::HirCrate,
     bodies: &[coralc_mir::Body],
-    source: &SourceFile,
     cli: &Cli,
     sources: &SourceMap,
     localizer: &Localizer,
     locale: &str,
 ) -> Result<Option<coralc_tags::TagOutput>> {
-    let output = coralc_tags::check(krate, bodies, source);
+    let output = coralc_tags::check(krate, bodies, sources);
     let mut diagnostics = output.diagnostics.clone();
     sort_diagnostics(&mut diagnostics);
     write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;

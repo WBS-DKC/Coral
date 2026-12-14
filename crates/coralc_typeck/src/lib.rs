@@ -18,7 +18,7 @@ pub mod ty;
 
 use coralc_diag::Diagnostic;
 use coralc_hir::hir::{HirCrate, HirId};
-use coralc_span::{SourceFile, Span};
+use coralc_span::{Sources, Span};
 
 pub use sig::{DeviceAttr, DeviceKind, FENCE_ORDERS, FENCE_SCOPES, ThreadBuiltin};
 pub use ty::{
@@ -172,6 +172,6 @@ pub enum ParamSig {
 
 /// Checks one lowered crate.
 #[must_use]
-pub fn check_crate(krate: &HirCrate, source: &SourceFile) -> CheckOutput {
-    sig::check(krate, source)
+pub fn check_crate<'a>(krate: &HirCrate, sources: impl Into<Sources<'a>>) -> CheckOutput {
+    sig::check(krate, sources.into())
 }

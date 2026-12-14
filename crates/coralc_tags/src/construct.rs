@@ -17,7 +17,7 @@ use coralc_hir::hir::{
     HirTraitItemKind,
 };
 use coralc_lexer::token::{LiteralKind, Punct, TokenKind, TokenTree};
-use coralc_span::{SourceFile, Span};
+use coralc_span::{Sources, Span};
 
 use crate::state::Truth;
 
@@ -89,9 +89,9 @@ pub fn direction(values: &[i128]) -> (Truth, Truth) {
 
 /// Collects constructor kinds for every macro invocation in the crate.
 #[must_use]
-pub fn build(krate: &HirCrate, source: &SourceFile) -> BTreeMap<u32, Constructor> {
+pub fn build<'a>(krate: &HirCrate, sources: impl Into<Sources<'a>>) -> BTreeMap<u32, Constructor> {
     let mut walker = Walker {
-        source,
+        sources: sources.into(),
         constructors: BTreeMap::new(),
     };
     walker.items(&krate.items);
@@ -99,7 +99,7 @@ pub fn build(krate: &HirCrate, source: &SourceFile) -> BTreeMap<u32, Constructor
 }
 
 struct Walker<'a> {
-    source: &'a SourceFile,
+    sources: Sources<'a>,
     constructors: BTreeMap<u32, Constructor>,
 }
 
@@ -292,11 +292,11 @@ impl Walker<'_> {
         match path_last_name(path) {
             Some("vec") => {
                 self.constructors
-                    .insert(span.start, vec_constructor(tree, self.source));
+                    .insert(span.start, vec_constructor(tree, self.sources));
             }
             Some("format") => {
                 self.constructors
-                    .insert(span.start, format_constructor(tree, self.source));
+                    .insert(span.start, format_constructor(tree, self.sources));
             }
             _ => {}
         }
@@ -313,7 +313,7 @@ fn path_last_name(path: &ExprPath) -> Option<&str> {
     }
 }
 
-fn vec_constructor(tree: &TokenTree, source: &SourceFile) -> Constructor {
+fn vec_constructor(tree: &TokenTree, sources: Sources<'_>) -> Constructor {
     let TokenTree::Delimited { children, .. } = tree else {
         return Constructor::Opaque;
     };
@@ -329,7 +329,7 @@ fn vec_constructor(tree: &TokenTree, source: &SourceFile) -> Constructor {
             if is_punct(child, Punct::Semi) {
                 return Constructor::Repeated;
             }
-            match int_element(children, &mut index, source) {
+            match int_element(children, &mut index, sources) {
                 Some(value) => values.push(value),
                 None => return Constructor::Opaque,
             }
@@ -354,31 +354,29 @@ fn vec_constructor(tree: &TokenTree, source: &SourceFile) -> Constructor {
 }
 
 /// Parses one integer element, advancing `index` past it.
-fn int_element(children: &[TokenTree], index: &mut usize, source: &SourceFile) -> Option<i128> {
+fn int_element(children: &[TokenTree], index: &mut usize, sources: Sources<'_>) -> Option<i128> {
     let child = children.get(*index)?;
     if let TokenTree::Token(token) = child
         && let TokenKind::Literal(kind @ LiteralKind::Int { .. }) = &token.kind
     {
         *index += 1;
-        return int_value(kind, token.span, source);
+        return int_value(kind, token.span, sources);
     }
     if is_punct(child, Punct::Minus)
         && let Some(TokenTree::Token(token)) = children.get(*index + 1)
         && let TokenKind::Literal(kind @ LiteralKind::Int { .. }) = &token.kind
     {
         *index += 2;
-        return int_value(kind, token.span, source).and_then(i128::checked_neg);
+        return int_value(kind, token.span, sources).and_then(i128::checked_neg);
     }
     None
 }
 
-fn int_value(kind: &LiteralKind, span: Span, source: &SourceFile) -> Option<i128> {
+fn int_value(kind: &LiteralKind, span: Span, sources: Sources<'_>) -> Option<i128> {
     let LiteralKind::Int { .. } = kind else {
         return None;
     };
-    let text = source
-        .text()
-        .get(usize::try_from(span.start).ok()?..usize::try_from(span.end).ok()?)?;
+    let text = sources.span_text(span)?;
     parse_int_constant(text)
 }
 
@@ -386,7 +384,7 @@ fn is_punct(tree: &TokenTree, punct: Punct) -> bool {
     matches!(tree, TokenTree::Token(token) if token.kind == TokenKind::Punct(punct))
 }
 
-fn format_constructor(tree: &TokenTree, source: &SourceFile) -> Constructor {
+fn format_constructor(tree: &TokenTree, sources: Sources<'_>) -> Constructor {
     let TokenTree::Delimited { children, .. } = tree else {
         return Constructor::InterpolatedString;
     };
@@ -394,10 +392,7 @@ fn format_constructor(tree: &TokenTree, source: &SourceFile) -> Constructor {
         if let TokenTree::Token(token) = child
             && let TokenKind::Literal(LiteralKind::String | LiteralKind::RawString) = &token.kind
         {
-            let text = source.text().get(
-                usize::try_from(token.span.start).unwrap_or(0)
-                    ..usize::try_from(token.span.end).unwrap_or(0),
-            );
+            let text = sources.span_text(token.span);
             if text.is_some_and(|text| text.contains('{')) {
                 return Constructor::InterpolatedString;
             }

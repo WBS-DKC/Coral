@@ -22,7 +22,7 @@ use coralc_hir::hir::{
     HirItemKind, HirModuleBody, HirPlace, HirPlaceKind, HirStmtKind, HirStructExprFieldValue,
 };
 use coralc_lexer::token::{FloatSuffix, ImaginarySuffix, LiteralKind as LexicalKind, TokenTree};
-use coralc_span::{SourceFile, Span};
+use coralc_span::{Sources, Span};
 
 use crate::env::{ItemTable, ModuleLookup};
 use crate::infer::{Inference, float_suffix_ty, int_suffix_ty, is_integer, is_numeric};
@@ -46,13 +46,13 @@ pub(crate) fn check(
     table: &ItemTable,
     facts: &Facts,
     proc_inference: BTreeMap<usize, ProcInference>,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) -> (
     Vec<Diagnostic>,
     Vec<TypedBody>,
     BTreeMap<usize, ProcInference>,
 ) {
-    let mut checker = BodyChecker::new(table, facts, proc_inference, source);
+    let mut checker = BodyChecker::new(table, facts, proc_inference, sources);
     checker.items(&krate.items, &[]);
     (checker.diagnostics, checker.bodies, checker.proc_inference)
 }
@@ -67,9 +67,9 @@ pub(crate) fn check_proc_records(
     krate: &HirCrate,
     table: &ItemTable,
     facts: &Facts,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) -> BTreeMap<usize, ProcInference> {
-    let mut checker = BodyChecker::new(table, facts, BTreeMap::new(), source);
+    let mut checker = BodyChecker::new(table, facts, BTreeMap::new(), sources);
     checker.items(&krate.items, &[]);
     checker.proc_inference
 }
@@ -129,7 +129,7 @@ impl Space {
 struct BodyChecker<'a> {
     table: &'a ItemTable,
     facts: &'a Facts,
-    source: &'a SourceFile,
+    sources: Sources<'a>,
     diagnostics: Vec<Diagnostic>,
     bodies: Vec<TypedBody>,
     module: Vec<String>,
@@ -172,12 +172,12 @@ impl<'a> BodyChecker<'a> {
         table: &'a ItemTable,
         facts: &'a Facts,
         proc_inference: BTreeMap<usize, ProcInference>,
-        source: &'a SourceFile,
+        sources: Sources<'a>,
     ) -> Self {
         BodyChecker {
             table,
             facts,
-            source,
+            sources,
             diagnostics: Vec::new(),
             bodies: Vec::new(),
             module: Vec::new(),
@@ -601,7 +601,14 @@ impl BodyChecker<'_> {
         if self.unsafe_depth == 0 {
             self.push_asm_error(span, "`asm!` must appear inside an `unsafe` block");
         }
-        let invocation = match inline_asm::parse_invocation(tree, self.source) {
+        let Some(file) = self.sources.file_of(tree.span()) else {
+            self.push_asm_error(
+                tree.span(),
+                "`asm!` tokens do not belong to the compiled sources",
+            );
+            return;
+        };
+        let invocation = match inline_asm::parse_invocation(tree, file) {
             Ok(invocation) => invocation,
             Err((detail, error_span)) => {
                 self.push_asm_error(error_span, detail);

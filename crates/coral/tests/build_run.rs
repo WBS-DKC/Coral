@@ -221,3 +221,26 @@ fn release_profile_enables_the_profile_release_tag() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn multi_file_packages_build_through_the_manifest() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(
+        dir.path(),
+        "",
+        "",
+        "mod math;\n\nfn main() -> i32 {\n    math::add(20, 22)\n}\n",
+    );
+    fs::write(
+        dir.path().join("src/math.coral"),
+        "pub fn add(left: i32, right: i32) -> i32 {\n    left + right\n}\n",
+    )
+    .expect("unit file");
+    let output = coral(&["run"], dir.path());
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

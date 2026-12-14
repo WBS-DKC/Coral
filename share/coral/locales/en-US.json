@@ -2,6 +2,9 @@
   "schema": "coral-diagnostics-1",
   "locale": "en-US",
   "messages": {
+    "aot.jit_attribute_forbidden": {
+      "text": "`#[{attribute}]` is not allowed in an AOT-only build (item `{item}`); remove the attribute or drop `--aot-only`"
+    },
     "cfg.invalid_expression": {
       "text": "invalid configuration tag expression"
     },
@@ -10,12 +13,6 @@
     },
     "cfg.invalid_when": {
       "text": "`#[when]` requires a parenthesized configuration tag expression"
-    },
-    "aot.jit_attribute_forbidden": {
-      "text": "`#[{attribute}]` is not allowed in an AOT-only build (item `{item}`); remove the attribute or drop `--aot-only`"
-    },
-    "target.cross_link_unsupported": {
-      "text": "cannot link an executable for `{target}` on this host (`{host}`); emit the object with `--emit=obj` and link it on the target, or set `CORAL_LINKER` to a cross linker"
     },
     "io.read_failed": {
       "text": "cannot read `{path}`: {error}"
@@ -218,6 +215,12 @@
     "resolve.duplicate": {
       "text": "duplicate definition of `{name}` in the {namespace} namespace"
     },
+    "resolve.missing_module_file": {
+      "text": "module file for `mod {name};` not found; looked for `{coral}` and `{mod_coral}`"
+    },
+    "resolve.module_cycle": {
+      "text": "loading module `{path}` would recurse into `{file}`, which is already being loaded"
+    },
     "resolve.orphan_module": {
       "text": "module unit `{path}` has no matching external module declaration"
     },
@@ -332,6 +335,9 @@
     "tag.unexpected_modifier": {
       "text": "tag `{name}` declares `{modifier}` but not all of its atoms have it"
     },
+    "target.cross_link_unsupported": {
+      "text": "cannot link an executable for `{target}` on this host (`{host}`); emit the object with `--emit=obj` and link it on the target, or set `CORAL_LINKER` to a cross linker"
+    },
     "ty.await_outside_async": {
       "text": "`.await` is only allowed inside an `async fn`"
     },
@@ -359,11 +365,11 @@
     "ty.copy_required": {
       "text": "the type `{ty}` does not implement `Copy` or `Clone`; deep copy requires one of them — use `<-` to move or implement `Clone`"
     },
-    "ty.device_async": {
-      "text": "`{name}` is marked as device code and cannot be `async`"
-    },
     "ty.device_asm": {
       "text": "inline assembly violation: {detail}"
+    },
+    "ty.device_async": {
+      "text": "`{name}` is marked as device code and cannot be `async`"
     },
     "ty.device_builtin": {
       "text": "device builtin misuse: {detail}"

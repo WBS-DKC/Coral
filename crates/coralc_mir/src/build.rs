@@ -35,7 +35,7 @@ use coralc_hir::hir::{
     HirStructExprFieldValue,
 };
 use coralc_lexer::token::{Delimiter, LiteralKind, Punct, Token, TokenKind, TokenTree};
-use coralc_span::{SourceFile, Span};
+use coralc_span::{Sources, Span};
 use coralc_typeck::{
     CheckOutput, CopyClass, GenericArgTy, ItemSignature, ParamSig, Region, ThreadBuiltin, Ty,
     TypedBody, UintTy,
@@ -55,7 +55,7 @@ type EnumVariants = BTreeMap<String, Vec<String>>;
 /// Crate-wide lowering context shared by every body.
 struct LowerCtx<'a> {
     checked: &'a CheckOutput,
-    source: &'a SourceFile,
+    sources: Sources<'a>,
     enums: &'a EnumVariants,
 }
 
@@ -64,13 +64,14 @@ struct LowerCtx<'a> {
 pub fn build<'a>(
     krate: &'a HirCrate,
     checked: &'a CheckOutput,
-    source: &'a SourceFile,
+    sources: impl Into<Sources<'a>>,
 ) -> Vec<Body> {
+    let sources = sources.into();
     let mut enums = EnumVariants::new();
     collect_enums(&krate.items, &mut enums);
     let ctx = LowerCtx {
         checked,
-        source,
+        sources,
         enums: &enums,
     };
     let mut bodies = Vec::new();
@@ -206,7 +207,7 @@ struct Builder<'a> {
     checked: &'a CheckOutput,
     enums: &'a EnumVariants,
     hir_body: Option<&'a HirBlock>,
-    source: &'a SourceFile,
+    sources: Sources<'a>,
     locals: Vec<LocalDecl>,
     blocks: Vec<BasicBlock>,
     current: BlockId,
@@ -239,7 +240,7 @@ impl<'a> Builder<'a> {
     ) -> Self {
         let checked = ctx.checked;
         let enums = ctx.enums;
-        let source = ctx.source;
+        let sources = ctx.sources;
         let record = checked.proc_inference.get(&index);
         let ret_ty = signature
             .ret
@@ -303,7 +304,7 @@ impl<'a> Builder<'a> {
             checked,
             enums,
             hir_body: Some(hir_body),
-            source,
+            sources,
             locals,
             blocks: vec![BasicBlock::default()],
             current: 0,
@@ -333,7 +334,7 @@ impl<'a> Builder<'a> {
         typed: &'a TypedBody,
         checked: &'a CheckOutput,
         enums: &'a EnumVariants,
-        source: &'a SourceFile,
+        sources: Sources<'a>,
         captures: &[Capture],
         params: &[ClosureParam],
         param_tys: &[Ty],
@@ -402,7 +403,7 @@ impl<'a> Builder<'a> {
             checked,
             enums,
             hir_body: None,
-            source,
+            sources,
             locals,
             blocks: vec![BasicBlock::default()],
             current: 0,
@@ -1176,11 +1177,11 @@ impl<'a> Builder<'a> {
     /// but arguments named by bare identifiers are read so borrow checking
     /// sees them (for example the operands of `println!`).
     fn lower_macro_call(&mut self, expr: &HirExpr, name: &MacroName, tree: &TokenTree) -> Operand {
-        if let Some(invocation) = asm_invocation(name, tree, self.source) {
+        if let Some(invocation) = asm_invocation(name, tree, self.sources) {
             return self.lower_inline_asm(expr, &invocation);
         }
         let local = self.new_temp(self.ty(expr), expr.span);
-        if let Some((intrinsic, text)) = print_intrinsic(name, tree, self.source) {
+        if let Some((intrinsic, text)) = print_intrinsic(name, tree, self.sources) {
             let target = self.new_block();
             self.terminate(
                 TerminatorKind::Call {
@@ -1195,7 +1196,7 @@ impl<'a> Builder<'a> {
             self.current = target;
             return self.temp_operand(local);
         }
-        for name in macro_local_reads(tree, self.source) {
+        for name in macro_local_reads(tree, self.sources) {
             if let Some(place) = self.lookup(&name) {
                 self.emit(
                     StatementKind::Assign(
@@ -1714,7 +1715,7 @@ impl<'a> Builder<'a> {
         for param in params {
             add_pattern_names(&param.kind.pattern, scopes.last_mut().expect("scope"));
         }
-        walk_closure_body(body, &mut scopes, &mut uses, self.source);
+        walk_closure_body(body, &mut scopes, &mut uses, self.sources);
         let mut captures = Vec::new();
         let mut operands = Vec::new();
         for name in &uses.free {
@@ -1774,7 +1775,7 @@ impl<'a> Builder<'a> {
             self.typed,
             self.checked,
             self.enums,
-            self.source,
+            self.sources,
             &captures,
             params,
             &param_tys,
@@ -2671,7 +2672,7 @@ fn expr_path_name(path: &ExprPath) -> String {
 fn asm_invocation(
     name: &MacroName,
     tree: &TokenTree,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) -> Option<AsmInvocation> {
     let MacroName::Path(path) = name else {
         return None;
@@ -2679,7 +2680,8 @@ fn asm_invocation(
     if plain_segments(path).last().map(String::as_str) != Some("asm") {
         return None;
     }
-    inline_asm::parse_invocation(tree, source).ok()
+    let file = sources.file_of(tree.span())?;
+    inline_asm::parse_invocation(tree, file).ok()
 }
 
 /// Lowercase hex encoding; intrinsic names carry no delimiters of their own,
@@ -2700,7 +2702,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 fn print_intrinsic(
     name: &MacroName,
     tree: &TokenTree,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) -> Option<(&'static str, String)> {
     let MacroName::Path(path) = name else {
         return None;
@@ -2739,10 +2741,10 @@ fn print_intrinsic(
         }
         Some(_) => false,
     };
-    trailing_ok.then(|| (intrinsic, token.text(source).to_owned()))
+    trailing_ok.then(|| (intrinsic, sources.text(token.span).to_owned()))
 }
 
-fn macro_local_reads(tree: &TokenTree, source: &SourceFile) -> Vec<String> {
+fn macro_local_reads(tree: &TokenTree, sources: Sources<'_>) -> Vec<String> {
     let mut tokens = Vec::new();
     flatten_tokens(tree, &mut tokens);
     let mut reads = Vec::new();
@@ -2765,7 +2767,7 @@ fn macro_local_reads(tree: &TokenTree, source: &SourceFile) -> Vec<String> {
         if after_separator || before_separator {
             continue;
         }
-        let name = token.text(source);
+        let name = sources.text(token.span);
         if !name.is_empty() {
             reads.push(name.to_owned());
         }
@@ -2988,11 +2990,11 @@ fn walk_closure_body(
     body: &HirClosureBody,
     scopes: &mut Vec<BTreeSet<String>>,
     uses: &mut ClosureUses,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) {
     match body {
-        HirClosureBody::Expr(expr) => walk_expr(expr, scopes, uses, source),
-        HirClosureBody::Block { block, .. } => walk_block(block, scopes, uses, source),
+        HirClosureBody::Expr(expr) => walk_expr(expr, scopes, uses, sources),
+        HirClosureBody::Block { block, .. } => walk_block(block, scopes, uses, sources),
     }
 }
 
@@ -3000,14 +3002,14 @@ fn walk_block(
     block: &HirBlock,
     scopes: &mut Vec<BTreeSet<String>>,
     uses: &mut ClosureUses,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) {
     scopes.push(BTreeSet::new());
     for statement in &block.kind.statements {
-        walk_stmt(statement, scopes, uses, source);
+        walk_stmt(statement, scopes, uses, sources);
     }
     if let Some(tail) = &block.kind.tail {
-        walk_expr(tail, scopes, uses, source);
+        walk_expr(tail, scopes, uses, sources);
     }
     scopes.pop();
 }
@@ -3016,17 +3018,17 @@ fn walk_stmt(
     statement: &HirStmt,
     scopes: &mut Vec<BTreeSet<String>>,
     uses: &mut ClosureUses,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) {
     match &statement.kind {
         HirStmtKind::Empty | HirStmtKind::InnerAttribute(_) | HirStmtKind::Item(_) => {}
         HirStmtKind::Let { pattern, init, .. } => {
-            walk_expr(&init.value, scopes, uses, source);
+            walk_expr(&init.value, scopes, uses, sources);
             add_pattern_names(pattern, scopes.last_mut().expect("scope"));
         }
-        HirStmtKind::CompileAssert(expr) => walk_expr(expr, scopes, uses, source),
-        HirStmtKind::Trust { place, .. } => walk_hir_place(place, scopes, uses, source),
-        HirStmtKind::Expr { expr, .. } => walk_expr(expr, scopes, uses, source),
+        HirStmtKind::CompileAssert(expr) => walk_expr(expr, scopes, uses, sources),
+        HirStmtKind::Trust { place, .. } => walk_hir_place(place, scopes, uses, sources),
+        HirStmtKind::Expr { expr, .. } => walk_expr(expr, scopes, uses, sources),
     }
 }
 
@@ -3034,16 +3036,16 @@ fn walk_hir_place(
     place: &HirPlace,
     scopes: &mut Vec<BTreeSet<String>>,
     uses: &mut ClosureUses,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) {
     match &place.kind {
         HirPlaceKind::Path(path) => note_path_read(path, scopes, uses),
-        HirPlaceKind::Field { base, .. } => walk_hir_place(base, scopes, uses, source),
+        HirPlaceKind::Field { base, .. } => walk_hir_place(base, scopes, uses, sources),
         HirPlaceKind::Index { base, index } => {
-            walk_hir_place(base, scopes, uses, source);
-            walk_expr(index, scopes, uses, source);
+            walk_hir_place(base, scopes, uses, sources);
+            walk_expr(index, scopes, uses, sources);
         }
-        HirPlaceKind::Deref(inner) => walk_hir_place(inner, scopes, uses, source),
+        HirPlaceKind::Deref(inner) => walk_hir_place(inner, scopes, uses, sources),
     }
 }
 
@@ -3051,7 +3053,7 @@ fn walk_expr(
     expr: &HirExpr,
     scopes: &mut Vec<BTreeSet<String>>,
     uses: &mut ClosureUses,
-    source: &SourceFile,
+    sources: Sources<'_>,
 ) {
     match &expr.kind {
         HirExprKind::Literal(_) => {}
@@ -3063,56 +3065,56 @@ fn walk_expr(
                         note_read(&name.kind.name, scopes, uses);
                     }
                     HirStructExprFieldValue::Explicit { value, .. } => {
-                        walk_expr(value, scopes, uses, source);
+                        walk_expr(value, scopes, uses, sources);
                     }
                 }
             }
         }
-        HirExprKind::Paren(inner) => walk_expr(inner, scopes, uses, source),
+        HirExprKind::Paren(inner) => walk_expr(inner, scopes, uses, sources),
         HirExprKind::Tuple { items, .. } | HirExprKind::Array { items, .. } => {
             for item in items {
-                walk_expr(item, scopes, uses, source);
+                walk_expr(item, scopes, uses, sources);
             }
         }
         HirExprKind::Repeat { value, count } => {
-            walk_expr(value, scopes, uses, source);
-            walk_expr(count, scopes, uses, source);
+            walk_expr(value, scopes, uses, sources);
+            walk_expr(count, scopes, uses, sources);
         }
         HirExprKind::Block(block) | HirExprKind::Unsafe(block) | HirExprKind::TryBlock(block) => {
-            walk_block(block, scopes, uses, source);
+            walk_block(block, scopes, uses, sources);
         }
         HirExprKind::If {
             condition,
             then_branch,
             else_branch,
         } => {
-            walk_expr(condition, scopes, uses, source);
-            walk_block(then_branch, scopes, uses, source);
+            walk_expr(condition, scopes, uses, sources);
+            walk_block(then_branch, scopes, uses, sources);
             if let Some(else_branch) = else_branch {
                 match &else_branch.kind {
-                    HirElseBranchKind::If(expr) => walk_expr(expr, scopes, uses, source),
-                    HirElseBranchKind::Block(block) => walk_block(block, scopes, uses, source),
+                    HirElseBranchKind::If(expr) => walk_expr(expr, scopes, uses, sources),
+                    HirElseBranchKind::Block(block) => walk_block(block, scopes, uses, sources),
                 }
             }
         }
         HirExprKind::Match { scrutinee, arms } => {
-            walk_expr(scrutinee, scopes, uses, source);
+            walk_expr(scrutinee, scopes, uses, sources);
             for arm in arms {
                 scopes.push(BTreeSet::new());
                 add_pattern_names(&arm.kind.pattern, scopes.last_mut().expect("scope"));
                 if let Some(guard) = &arm.kind.guard {
-                    walk_expr(guard, scopes, uses, source);
+                    walk_expr(guard, scopes, uses, sources);
                 }
-                walk_expr(&arm.kind.body, scopes, uses, source);
+                walk_expr(&arm.kind.body, scopes, uses, sources);
                 scopes.pop();
             }
         }
-        HirExprKind::Loop { body, .. } => walk_block(body, scopes, uses, source),
+        HirExprKind::Loop { body, .. } => walk_block(body, scopes, uses, sources),
         HirExprKind::While {
             condition, body, ..
         } => {
-            walk_expr(condition, scopes, uses, source);
-            walk_block(body, scopes, uses, source);
+            walk_expr(condition, scopes, uses, sources);
+            walk_block(body, scopes, uses, sources);
         }
         HirExprKind::For {
             pattern,
@@ -3120,10 +3122,10 @@ fn walk_expr(
             body,
             ..
         } => {
-            walk_expr(iterator, scopes, uses, source);
+            walk_expr(iterator, scopes, uses, sources);
             scopes.push(BTreeSet::new());
             add_pattern_names(pattern, scopes.last_mut().expect("scope"));
-            walk_block(body, scopes, uses, source);
+            walk_block(body, scopes, uses, sources);
             scopes.pop();
         }
         HirExprKind::Closure { params, body, .. } => {
@@ -3131,36 +3133,36 @@ fn walk_expr(
             for param in params {
                 add_pattern_names(&param.kind.pattern, scopes.last_mut().expect("scope"));
             }
-            walk_closure_body(body, scopes, uses, source);
+            walk_closure_body(body, scopes, uses, sources);
             scopes.pop();
         }
         HirExprKind::Launch {
             grid, block, args, ..
         } => {
-            walk_expr(grid, scopes, uses, source);
-            walk_expr(block, scopes, uses, source);
+            walk_expr(grid, scopes, uses, sources);
+            walk_expr(block, scopes, uses, sources);
             for arg in args {
-                walk_expr(arg, scopes, uses, source);
+                walk_expr(arg, scopes, uses, sources);
             }
         }
         HirExprKind::MacroCall { tree, .. } => {
-            for name in macro_local_reads(tree, source) {
+            for name in macro_local_reads(tree, sources) {
                 note_read(&name, scopes, uses);
             }
         }
         HirExprKind::Return(value) => {
             if let Some(value) = value {
-                walk_expr(value, scopes, uses, source);
+                walk_expr(value, scopes, uses, sources);
             }
         }
         HirExprKind::Break { value, .. } => {
             if let Some(value) = value {
-                walk_expr(value, scopes, uses, source);
+                walk_expr(value, scopes, uses, sources);
             }
         }
         HirExprKind::Continue { .. } => {}
         HirExprKind::Unary { op, operand } => {
-            walk_expr(operand, scopes, uses, source);
+            walk_expr(operand, scopes, uses, sources);
             if matches!(op, UnaryOpKind::Ref { mutable: true })
                 && let Some(name) = expr_root_name(operand)
             {
@@ -3168,47 +3170,47 @@ fn walk_expr(
             }
         }
         HirExprKind::Binary { left, right, .. } => {
-            walk_expr(left, scopes, uses, source);
-            walk_expr(right, scopes, uses, source);
+            walk_expr(left, scopes, uses, sources);
+            walk_expr(right, scopes, uses, sources);
         }
-        HirExprKind::Cast { expr: inner, .. } => walk_expr(inner, scopes, uses, source),
+        HirExprKind::Cast { expr: inner, .. } => walk_expr(inner, scopes, uses, sources),
         HirExprKind::Assign { left, right, .. } => {
-            walk_expr(right, scopes, uses, source);
-            walk_expr(left, scopes, uses, source);
+            walk_expr(right, scopes, uses, sources);
+            walk_expr(left, scopes, uses, sources);
             if let Some(name) = expr_root_name(left) {
                 note_write(&name, scopes, uses);
             }
         }
         HirExprKind::Range { start, end, .. } => {
             if let Some(start) = start {
-                walk_expr(start, scopes, uses, source);
+                walk_expr(start, scopes, uses, sources);
             }
             if let Some(end) = end {
-                walk_expr(end, scopes, uses, source);
+                walk_expr(end, scopes, uses, sources);
             }
         }
         HirExprKind::Field { base, .. } | HirExprKind::TupleField { base, .. } => {
-            walk_expr(base, scopes, uses, source);
+            walk_expr(base, scopes, uses, sources);
         }
         HirExprKind::Index { base, index } => {
-            walk_expr(base, scopes, uses, source);
-            walk_expr(index, scopes, uses, source);
+            walk_expr(base, scopes, uses, sources);
+            walk_expr(index, scopes, uses, sources);
         }
         HirExprKind::Call { callee, args } => {
-            walk_expr(callee, scopes, uses, source);
+            walk_expr(callee, scopes, uses, sources);
             for arg in args {
-                walk_expr(arg, scopes, uses, source);
+                walk_expr(arg, scopes, uses, sources);
             }
         }
         HirExprKind::MethodCall { receiver, args, .. } => {
-            walk_expr(receiver, scopes, uses, source);
+            walk_expr(receiver, scopes, uses, sources);
             for arg in args {
-                walk_expr(arg, scopes, uses, source);
+                walk_expr(arg, scopes, uses, sources);
             }
         }
         HirExprKind::Await { base } | HirExprKind::Propagate { base } => {
-            walk_expr(base, scopes, uses, source);
+            walk_expr(base, scopes, uses, sources);
         }
-        HirExprKind::TagCheck { expr: inner, .. } => walk_expr(inner, scopes, uses, source),
+        HirExprKind::TagCheck { expr: inner, .. } => walk_expr(inner, scopes, uses, sources),
     }
 }

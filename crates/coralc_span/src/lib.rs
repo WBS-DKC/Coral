@@ -353,6 +353,59 @@ impl SourceMap {
     pub fn span_text(&self, span: Span) -> Option<&str> {
         self.file(span.file)?.span_text(span)
     }
+
+    /// Iterates over registered files in registration order.
+    pub fn files(&self) -> impl Iterator<Item = &SourceFile> {
+        self.files.iter()
+    }
+}
+
+/// File-aware text lookup for stages that may see spans from several files.
+///
+/// Spans carry the identity of their owning file; [`Sources::Single`] only
+/// knows one file while [`Sources::Map`] resolves every registered file.
+#[derive(Clone, Copy, Debug)]
+pub enum Sources<'a> {
+    /// A single source file; spans from other files resolve to [`None`].
+    Single(&'a SourceFile),
+    /// Every file registered for the current compilation.
+    Map(&'a SourceMap),
+}
+
+impl<'a> Sources<'a> {
+    /// Returns the file owning `span`.
+    #[must_use]
+    pub fn file_of(self, span: Span) -> Option<&'a SourceFile> {
+        match self {
+            Sources::Single(file) => (span.file == file.id()).then_some(file),
+            Sources::Map(map) => map.file(span.file),
+        }
+    }
+
+    /// Returns the text covered by `span`, when it belongs to a known file.
+    #[must_use]
+    pub fn span_text(self, span: Span) -> Option<&'a str> {
+        self.file_of(span)?.span_text(span)
+    }
+
+    /// Returns the text covered by `span`, empty when the span does not
+    /// belong to a known file (mirrors the token-text fallback).
+    #[must_use]
+    pub fn text(self, span: Span) -> &'a str {
+        self.span_text(span).unwrap_or_default()
+    }
+}
+
+impl<'a> From<&'a SourceFile> for Sources<'a> {
+    fn from(file: &'a SourceFile) -> Self {
+        Sources::Single(file)
+    }
+}
+
+impl<'a> From<&'a SourceMap> for Sources<'a> {
+    fn from(map: &'a SourceMap) -> Self {
+        Sources::Map(map)
+    }
 }
 
 #[cfg(test)]

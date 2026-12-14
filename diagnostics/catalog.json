@@ -2,6 +2,15 @@
   "schema": "coral-diagnostics-1",
   "catalog_version": 1,
   "messages": {
+    "aot.jit_attribute_forbidden": {
+      "code": "E-AOT-001",
+      "severity": "error",
+      "stage": "driver",
+      "args": {
+        "attribute": "string",
+        "item": "string"
+      }
+    },
     "cfg.invalid_expression": {
       "code": "E-PAR-001",
       "severity": "error",
@@ -19,24 +28,6 @@
       "severity": "error",
       "stage": "cfg",
       "args": {}
-    },
-    "aot.jit_attribute_forbidden": {
-      "code": "E-AOT-001",
-      "severity": "error",
-      "stage": "driver",
-      "args": {
-        "attribute": "string",
-        "item": "string"
-      }
-    },
-    "target.cross_link_unsupported": {
-      "code": "E-TGT-001",
-      "severity": "error",
-      "stage": "driver",
-      "args": {
-        "target": "string",
-        "host": "string"
-      }
     },
     "io.read_failed": {
       "code": "E-IO-001",
@@ -517,6 +508,25 @@
         "namespace": "string"
       }
     },
+    "resolve.missing_module_file": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "resolve",
+      "args": {
+        "name": "string",
+        "coral": "string",
+        "mod_coral": "string"
+      }
+    },
+    "resolve.module_cycle": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "resolve",
+      "args": {
+        "path": "string",
+        "file": "string"
+      }
+    },
     "resolve.orphan_module": {
       "code": "E-PAR-001",
       "severity": "error",
@@ -820,6 +830,15 @@
         "name": "string"
       }
     },
+    "target.cross_link_unsupported": {
+      "code": "E-TGT-001",
+      "severity": "error",
+      "stage": "driver",
+      "args": {
+        "target": "string",
+        "host": "string"
+      }
+    },
     "ty.await_outside_async": {
       "code": "E-TY-019",
       "severity": "error",
@@ -885,20 +904,20 @@
         "ty": "string"
       }
     },
-    "ty.device_async": {
-      "code": "E-TY-013",
-      "severity": "error",
-      "stage": "typeck",
-      "args": {
-        "name": "string"
-      }
-    },
     "ty.device_asm": {
       "code": "E-TY-022",
       "severity": "error",
       "stage": "typeck",
       "args": {
         "detail": "string"
+      }
+    },
+    "ty.device_async": {
+      "code": "E-TY-013",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "name": "string"
       }
     },
     "ty.device_builtin": {
@@ -1053,12 +1072,6 @@
         "position": "string"
       }
     },
-    "ty.proc_return_inference": {
-      "code": "E-TY-012",
-      "severity": "error",
-      "stage": "typeck",
-      "args": {}
-    },
     "ty.proc_recursion": {
       "code": "E-TY-021",
       "severity": "error",
@@ -1066,6 +1079,12 @@
       "args": {
         "name": "string"
       }
+    },
+    "ty.proc_return_inference": {
+      "code": "E-TY-012",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {}
     },
     "ty.ref_return_region": {
       "code": "E-TY-009",
