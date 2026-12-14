@@ -9,8 +9,6 @@ pub const LEX_CODE: &str = "E-PAR-001";
 pub const PARSE_CODE: &str = "E-PAR-001";
 /// Input/output failures.
 pub const IO_CODE: &str = "E-IO-001";
-/// Internal compiler errors.
-pub const ICE_CODE: &str = "E-ICE-001";
 /// Undefined tag reference or built-in tag redefinition.
 pub const TAG_UNDEFINED_CODE: &str = "E-TAG-001";
 /// Cyclic tag definition.
