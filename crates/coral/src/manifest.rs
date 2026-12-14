@@ -36,6 +36,24 @@ pub(crate) struct Package {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) version: Option<String>,
+    /// Accepted for draft §9.2 manifests; the first generation has one
+    /// edition, so only its shape is validated.
+    #[serde(default)]
+    pub(crate) edition: Option<String>,
+}
+
+/// One `[dependencies]` entry (draft §9.2). Exactly one of `path` and `git`
+/// may be present; git sources are parsed but rejected until fetch support
+/// lands.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Dependency {
+    #[serde(default)]
+    pub(crate) path: Option<String>,
+    #[serde(default)]
+    pub(crate) git: Option<String>,
+    #[serde(default)]
+    pub(crate) rev: Option<String>,
 }
 
 /// The `[build]` table holding the baseline configuration.
@@ -77,6 +95,10 @@ pub(crate) struct Manifest {
     /// through `coral build --tag <NAME>` (draft §9.2).
     #[serde(default)]
     pub(crate) tags: BTreeMap<String, Vec<String>>,
+    /// `[dependencies]`: dependency table keyed by the module name the
+    /// dependency's items live under (draft §9.2).
+    #[serde(default)]
+    pub(crate) dependencies: BTreeMap<String, Dependency>,
 }
 
 /// Command-line overrides applied on top of a manifest.
@@ -87,6 +109,8 @@ pub(crate) struct Overrides<'a> {
     pub(crate) aot_only: bool,
     pub(crate) output: Option<&'a Path>,
     pub(crate) tags: &'a [String],
+    pub(crate) locked: bool,
+    pub(crate) offline: bool,
 }
 
 /// A fully resolved build request.
@@ -101,6 +125,10 @@ pub(crate) struct Resolved {
     pub(crate) tags: Vec<String>,
     /// Whether the selected profile is `release` (`coralc --release`).
     pub(crate) release: bool,
+    /// `--locked`: reject dependency drift instead of rewriting `Coral.lock`.
+    pub(crate) locked: bool,
+    /// `--offline`: resolve dependencies without network access.
+    pub(crate) offline: bool,
 }
 
 impl Manifest {
@@ -120,6 +148,11 @@ impl Manifest {
             && version.trim().is_empty()
         {
             bail!("`package.version` must not be empty when present");
+        }
+        if let Some(edition) = &self.package.edition
+            && edition.trim().is_empty()
+        {
+            bail!("`package.edition` must not be empty when present");
         }
         let profile = self.select_profile(overrides.profile)?;
         if let Some(level) = profile.opt_level
@@ -179,6 +212,8 @@ impl Manifest {
             output,
             tags: overrides.tags.to_vec(),
             release,
+            locked: overrides.locked,
+            offline: overrides.offline,
         })
     }
 
@@ -245,6 +280,8 @@ mod tests {
             aot_only: false,
             output: None,
             tags: &[],
+            locked: false,
+            offline: false,
         }
     }
 

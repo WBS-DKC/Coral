@@ -80,6 +80,35 @@ fn write_package(dir: &Path, build: &str, profiles: &str, source: &str) {
     fs::write(dir.join("src/main.coral"), source).expect("entry");
 }
 
+/// Writes a root package whose manifest carries a `[dependencies]` table.
+fn write_root_with_dependencies(dir: &Path, dependencies: &str, source: &str) {
+    fs::create_dir_all(dir.join("src")).expect("src dir");
+    fs::write(
+        dir.join("Coral.toml"),
+        format!(
+            "[package]\nname = \"hello\"\nversion = \"0.1.0\"\n\n[dependencies]\n{dependencies}"
+        ),
+    )
+    .expect("manifest");
+    fs::write(dir.join("src/main.coral"), source).expect("entry");
+}
+
+/// Writes a dependency package (`Coral.toml`, `src/lib.coral`).
+fn write_lib_package(dir: &Path, name: &str, dependencies: &str, source: &str) {
+    fs::create_dir_all(dir.join("src")).expect("dep src dir");
+    let table = if dependencies.is_empty() {
+        String::new()
+    } else {
+        format!("\n[dependencies]\n{dependencies}")
+    };
+    fs::write(
+        dir.join("Coral.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"0.2.0\"\n{table}\n"),
+    )
+    .expect("dep manifest");
+    fs::write(dir.join("src/lib.coral"), source).expect("dep entry");
+}
+
 fn default_build_dir(root: &Path, profile: &str) -> PathBuf {
     root.join(".coral").join("build").join(profile).join("host")
 }
@@ -240,6 +269,235 @@ fn multi_file_packages_build_through_the_manifest() {
     assert_eq!(
         output.status.code(),
         Some(42),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn path_dependency_builds_runs_and_writes_the_lock() {
+    let dir = TempDir::new().expect("temp dir");
+    let app = dir.path().join("app");
+    write_lib_package(
+        &dir.path().join("utils"),
+        "utils",
+        "",
+        "pub fn answer() -> i32 { 40 }\n",
+    );
+    write_root_with_dependencies(
+        &app,
+        "utils = { path = \"../utils\" }\n",
+        "fn main() -> i32 {\n    utils::answer() + 2\n}\n",
+    );
+    let output = coral(&["run"], &app);
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lock = fs::read_to_string(app.join("Coral.lock")).expect("lock file");
+    for expected in [
+        "version = 1",
+        "[[package]]",
+        "name = \"utils\"",
+        "version = \"0.2.0\"",
+        "source = \"path+../utils\"",
+        "checksum = \"",
+    ] {
+        assert!(lock.contains(expected), "lock misses `{expected}`:\n{lock}");
+    }
+}
+
+#[test]
+fn transitive_dependencies_are_spliced_in() {
+    let dir = TempDir::new().expect("temp dir");
+    let app = dir.path().join("app");
+    write_lib_package(
+        &dir.path().join("leaf"),
+        "leaf",
+        "",
+        "pub fn value() -> i32 { 22 }\n",
+    );
+    write_lib_package(
+        &dir.path().join("mid"),
+        "mid",
+        "leaf = { path = \"../leaf\" }\n",
+        "pub fn step() -> i32 { 20 }\n",
+    );
+    write_root_with_dependencies(
+        &app,
+        "mid = { path = \"../mid\" }\n",
+        "fn main() -> i32 {\n    mid::step() + leaf::value()\n}\n",
+    );
+    let output = coral(&["run"], &app);
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lock = fs::read_to_string(app.join("Coral.lock")).expect("lock file");
+    assert_eq!(
+        lock.matches("[[package]]").count(),
+        2,
+        "both packages must be pinned:\n{lock}"
+    );
+    assert!(lock.contains("name = \"leaf\""), "lock:\n{lock}");
+    assert!(lock.contains("name = \"mid\""), "lock:\n{lock}");
+}
+
+#[test]
+fn hyphenated_dependency_keys_import_with_underscores() {
+    let dir = TempDir::new().expect("temp dir");
+    let app = dir.path().join("app");
+    write_lib_package(
+        &dir.path().join("coral-math"),
+        "coral-math",
+        "",
+        "pub fn value() -> i32 { 42 }\n",
+    );
+    write_root_with_dependencies(
+        &app,
+        "coral-math = { path = \"../coral-math\" }\n",
+        "fn main() -> i32 {\n    coral_math::value()\n}\n",
+    );
+    let output = coral(&["run"], &app);
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn dependency_cycles_are_rejected() {
+    let dir = TempDir::new().expect("temp dir");
+    let app = dir.path().join("app");
+    write_lib_package(
+        &dir.path().join("a"),
+        "a",
+        "b = { path = \"../b\" }\n",
+        "pub fn a() -> i32 { 1 }\n",
+    );
+    write_lib_package(
+        &dir.path().join("b"),
+        "b",
+        "a = { path = \"../a\" }\n",
+        "pub fn b() -> i32 { 2 }\n",
+    );
+    write_root_with_dependencies(
+        &app,
+        "a = { path = \"../a\" }\n",
+        "fn main() -> i32 {\n    a::a()\n}\n",
+    );
+    let output = coral(&["build"], &app);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("dependency cycle"), "stderr: {stderr}");
+}
+
+#[test]
+fn locked_flag_detects_dependency_drift() {
+    let dir = TempDir::new().expect("temp dir");
+    let app = dir.path().join("app");
+    let utils = dir.path().join("utils");
+    write_lib_package(&utils, "utils", "", "pub fn answer() -> i32 { 42 }\n");
+    write_root_with_dependencies(
+        &app,
+        "utils = { path = \"../utils\" }\n",
+        "fn main() -> i32 {\n    utils::answer()\n}\n",
+    );
+    let output = coral(&["build", "--locked"], &app);
+    assert_eq!(output.status.code(), Some(2), "no lock exists yet");
+    let output = coral(&["build"], &app);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = coral(&["build", "--locked"], &app);
+    assert!(
+        output.status.success(),
+        "a fresh lock must pass --locked: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pinned = fs::read_to_string(app.join("Coral.lock")).expect("lock file");
+    fs::write(
+        utils.join("src/lib.coral"),
+        "pub fn answer() -> i32 { 43 }\n",
+    )
+    .expect("edit dependency");
+    let output = coral(&["build", "--locked"], &app);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Coral.lock"), "stderr: {stderr}");
+    let output = coral(&["build"], &app);
+    assert!(
+        output.status.success(),
+        "without --locked the lock is refreshed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let refreshed = fs::read_to_string(app.join("Coral.lock")).expect("lock file");
+    assert_ne!(
+        pinned, refreshed,
+        "the checksum must change with the source"
+    );
+}
+
+#[test]
+fn unsupported_or_broken_dependencies_are_usage_errors() {
+    let dir = TempDir::new().expect("temp dir");
+    let app = dir.path().join("app");
+    write_root_with_dependencies(
+        &app,
+        "math = { git = \"https://example.com/math\", rev = \"9f2c1a\" }\n",
+        "fn main() -> i32 { 0 }\n",
+    );
+    let output = coral(&["build"], &app);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("not implemented yet"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = coral(&["build", "--offline"], &app);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--offline"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    write_root_with_dependencies(
+        &app,
+        "missing = { path = \"../missing\" }\n",
+        "fn main() -> i32 { 0 }\n",
+    );
+    let output = coral(&["build"], &app);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("does not exist"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let no_lib = dir.path().join("no-lib");
+    fs::create_dir_all(no_lib.join("src")).expect("src dir");
+    fs::write(
+        no_lib.join("Coral.toml"),
+        "[package]\nname = \"no-lib\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    fs::write(no_lib.join("src/main.coral"), "fn main() -> i32 { 0 }\n").expect("entry");
+    write_root_with_dependencies(
+        &app,
+        "no-lib = { path = \"../no-lib\" }\n",
+        "fn main() -> i32 { 0 }\n",
+    );
+    let output = coral(&["build"], &app);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("src/lib.coral"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );

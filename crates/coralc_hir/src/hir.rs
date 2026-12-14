@@ -708,21 +708,39 @@ pub struct LowerOutput {
     pub krate: HirCrate,
     /// Configuration diagnostics encountered while pruning.
     pub diagnostics: Vec<Diagnostic>,
+    /// Number of HIR ids this lowering allocated.
+    pub node_count: u32,
 }
 
 /// Lowers a configuration-pruned AST into the HIR.
 #[must_use]
 pub fn lower(file: &coralc_ast::items::File, cfg: &CfgSet, source: &SourceFile) -> LowerOutput {
+    lower_from(file, cfg, source, 0)
+}
+
+/// Lowers with the id space starting at `base`.
+///
+/// Units spliced into one crate must not reuse ids: type-checking tables key
+/// items by [`HirId`] across the whole crate, so the loader threads the
+/// running node count through every unit.
+#[must_use]
+pub fn lower_from(
+    file: &coralc_ast::items::File,
+    cfg: &CfgSet,
+    source: &SourceFile,
+    base: u32,
+) -> LowerOutput {
     let mut lowerer = Lowerer {
         cfg,
         source,
-        next_id: 0,
+        next_id: base,
         diagnostics: Vec::new(),
     };
     let items = lowerer.lower_items(&file.kind.items);
     LowerOutput {
         krate: HirCrate { items },
         diagnostics: lowerer.diagnostics,
+        node_count: lowerer.next_id - base,
     }
 }
 

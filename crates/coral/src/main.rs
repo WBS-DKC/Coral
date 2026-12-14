@@ -1,5 +1,6 @@
 //! `coral` build tool: manifest-driven orchestration of `coralc`.
 
+mod deps;
 mod manifest;
 mod pipeline;
 
@@ -56,6 +57,13 @@ struct BuildArgs {
     /// `coralc --tag`.
     #[arg(long = "tag", value_name = "TAG")]
     tags: Vec<String>,
+    /// Require `Coral.lock` to match the resolved dependency graph; refuse
+    /// to rewrite it.
+    #[arg(long)]
+    locked: bool,
+    /// Resolve dependencies without network access.
+    #[arg(long)]
+    offline: bool,
     /// Path to `Coral.toml` (defaults to `./Coral.toml`).
     #[arg(long, value_name = "PATH")]
     manifest_path: Option<PathBuf>,
@@ -132,9 +140,13 @@ fn run(cli: Cli) -> Result<u8> {
         aot_only: args.aot_only,
         output: args.output.as_deref(),
         tags: &args.tags,
+        locked: args.locked,
+        offline: args.offline,
     };
     let resolved = manifest.resolve(&root, &overrides)?;
-    match pipeline::build(&resolved)? {
+    let packages = deps::plan(&root, &manifest, resolved.offline)?;
+    deps::sync_lock(&root, &packages, resolved.locked)?;
+    match pipeline::build(&resolved, &packages)? {
         BuildOutcome::Failed(code) => Ok(code),
         BuildOutcome::Success if execute => pipeline::execute(&resolved.output, &program_args),
         BuildOutcome::Success => {

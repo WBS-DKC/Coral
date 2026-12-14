@@ -6,6 +6,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::deps::DepPackage;
 use crate::manifest::Resolved;
 
 /// Outcome of a compiler invocation.
@@ -36,8 +37,9 @@ pub(crate) fn coralc_command() -> PathBuf {
     PathBuf::from("coralc")
 }
 
-/// Compiles the addressed package into its executable.
-pub(crate) fn build(resolved: &Resolved) -> Result<BuildOutcome> {
+/// Compiles the addressed package into its executable, splicing every
+/// resolved dependency in as a crate-level `--extern` module.
+pub(crate) fn build(resolved: &Resolved, packages: &[DepPackage]) -> Result<BuildOutcome> {
     if let Some(parent) = resolved.output.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create `{}`", parent.display()))?;
@@ -62,6 +64,11 @@ pub(crate) fn build(resolved: &Resolved) -> Result<BuildOutcome> {
     }
     if !resolved.jit {
         command.arg("--aot-only");
+    }
+    for package in packages {
+        command
+            .arg("--extern")
+            .arg(format!("{}={}", package.module, package.lib.display()));
     }
     let status = command.status().with_context(|| {
         format!(

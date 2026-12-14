@@ -1,6 +1,7 @@
 //! Command-line surface of `coralc`.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, ValueEnum};
 
@@ -121,6 +122,10 @@ pub(crate) struct Cli {
     /// emitted by another Coral backend (repeatable).
     #[arg(long = "link-object", value_name = "PATH")]
     pub(crate) link_objects: Vec<PathBuf>,
+    /// Splice another package's root module into this crate as `NAME`
+    /// (`--extern NAME=PATH`, repeatable).
+    #[arg(long = "extern", value_name = "NAME=PATH")]
+    pub(crate) externs: Vec<String>,
     /// Write the emitted object to this path instead of the default.
     #[arg(short, long, value_name = "PATH")]
     pub(crate) output: Option<PathBuf>,
@@ -200,5 +205,47 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     if cli.tags.iter().any(|tag| tag.trim().is_empty()) {
         return Err("`--tag` must not be empty".to_owned());
     }
+    let mut extern_names = BTreeSet::new();
+    for entry in &cli.externs {
+        let Some((name, path)) = entry.split_once('=') else {
+            return Err(format!("`--extern` expects `NAME=PATH`, got `{entry}`"));
+        };
+        if !is_module_identifier(name) {
+            return Err(format!(
+                "`--extern` name `{name}` must be a simple identifier"
+            ));
+        }
+        if path.is_empty() {
+            return Err(format!("`--extern {name}=` must name a source file"));
+        }
+        if !Path::new(path).is_file() {
+            return Err(format!("`--extern {name}=` path `{path}` is not a file"));
+        }
+        if !extern_names.insert(name) {
+            return Err(format!(
+                "`--extern` name `{name}` is declared more than once"
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Splits validated `--extern NAME=PATH` arguments into name/path pairs.
+pub(crate) fn extern_pairs(cli: &Cli) -> Vec<(String, PathBuf)> {
+    cli.externs
+        .iter()
+        .map(|entry| {
+            let (name, path) = entry.split_once('=').expect("`--extern` was validated");
+            (name.to_owned(), PathBuf::from(path))
+        })
+        .collect()
+}
+
+/// Whether `name` is spellable as a single module identifier.
+fn is_module_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|rest| rest.is_alphanumeric() || rest == '_')
 }

@@ -2213,6 +2213,169 @@ mod multi_file {
     }
 
     #[test]
+    fn spliced_units_get_distinct_item_ids() {
+        let dir = TempDir::new().expect("temp dir");
+        write_at(
+            &dir,
+            "math.coral",
+            "pub fn f() -> f32 {
+    1.5
+}
+",
+        );
+        // The unit's first item shares id 0 with the entry's first item if ids
+        // restart per file; body checking then reads the wrong signature.
+        let path = write(
+            &dir,
+            "main.coral",
+            "fn main() -> i32 {
+    0
+}
+
+mod math;
+",
+        );
+        let output = run(&["--check", &path]);
+        assert!(
+            output.status.success(),
+            "entry and unit items must not share ids: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn extern_package_module_is_spliced_in() {
+        let dir = TempDir::new().expect("temp dir");
+        let dep = write_at(&dir, "dep.coral", "pub fn answer() -> i32 { 42 }\n");
+        let extern_flag = format!("dep={dep}");
+        let Some(executable) = compile_executable_with(
+            &dir,
+            "main.coral",
+            "fn main() -> i32 {\n    dep::answer()\n}\n",
+            &["--extern", &extern_flag],
+        ) else {
+            return;
+        };
+        let status = Command::new(&executable)
+            .status()
+            .expect("the compiled program should run");
+        assert_eq!(status.code(), Some(42));
+    }
+
+    #[test]
+    fn extern_package_resolves_its_own_module_files() {
+        let dir = TempDir::new().expect("temp dir");
+        write_at(
+            &dir,
+            "vendor/dep/util.coral",
+            "pub fn value() -> i32 { 7 }\n",
+        );
+        let lib = write_at(&dir, "vendor/dep/lib.coral", "pub mod util;\n");
+        let extern_flag = format!("dep={lib}");
+        let Some(executable) = compile_executable_with(
+            &dir,
+            "main.coral",
+            "fn main() -> i32 {\n    dep::util::value() * 6\n}\n",
+            &["--extern", &extern_flag],
+        ) else {
+            return;
+        };
+        let status = Command::new(&executable)
+            .status()
+            .expect("the compiled program should run");
+        assert_eq!(status.code(), Some(42));
+    }
+
+    #[test]
+    fn extern_package_generics_monomorphize_across_packages() {
+        let dir = TempDir::new().expect("temp dir");
+        let dep = write_at(
+            &dir,
+            "dep.coral",
+            "pub fn identity<T>(value: T) -> T {\n    value\n}\n",
+        );
+        let extern_flag = format!("dep={dep}");
+        let Some(executable) = compile_executable_with(
+            &dir,
+            "main.coral",
+            "fn main() -> i32 {\n    dep::identity(40) + 2\n}\n",
+            &["--extern", &extern_flag],
+        ) else {
+            return;
+        };
+        let status = Command::new(&executable)
+            .status()
+            .expect("the compiled program should run");
+        assert_eq!(status.code(), Some(42));
+    }
+
+    #[test]
+    fn extern_package_private_items_stay_private() {
+        let dir = TempDir::new().expect("temp dir");
+        let dep = write_at(&dir, "dep.coral", "fn secret() -> i32 { 1 }\n");
+        let extern_flag = format!("dep={dep}");
+        let path = write(
+            &dir,
+            "main.coral",
+            "use dep::secret;\n\nfn main() -> i32 {\n    secret()\n}\n",
+        );
+        let output = run(&["--check", "--extern", &extern_flag, &path]);
+        assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("`secret` is private"),
+            "stderr: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
+    fn malformed_or_duplicate_extern_flags_are_usage_errors() {
+        let dir = TempDir::new().expect("temp dir");
+        let first = write_at(&dir, "first.coral", "pub fn value() -> i32 { 1 }\n");
+        let second = write_at(&dir, "second.coral", "pub fn value() -> i32 { 2 }\n");
+        let path = write(&dir, "main.coral", "fn main() -> i32 { 0 }\n");
+        let output = run(&["--check", "--extern", "dep", &path]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            stderr(&output).contains("NAME=PATH"),
+            "stderr: {}",
+            stderr(&output)
+        );
+        let output = run(&["--check", "--extern", "1bad=first.coral", &path]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            stderr(&output).contains("simple identifier"),
+            "stderr: {}",
+            stderr(&output)
+        );
+        let missing = dir.path().join("missing.coral");
+        let missing_flag = format!("dep={}", missing.display());
+        let output = run(&["--check", "--extern", &missing_flag, &path]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            stderr(&output).contains("not a file"),
+            "stderr: {}",
+            stderr(&output)
+        );
+        let first_flag = format!("dep={first}");
+        let second_flag = format!("dep={second}");
+        let output = run(&[
+            "--check",
+            "--extern",
+            &first_flag,
+            "--extern",
+            &second_flag,
+            &path,
+        ]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            stderr(&output).contains("more than once"),
+            "stderr: {}",
+            stderr(&output)
+        );
+    }
+
+    #[test]
     fn loading_the_entry_file_again_is_a_cycle() {
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "main.coral", "mod main;\n\nfn main() -> i32 { 0 }\n");

@@ -7,24 +7,34 @@
 //! inline module bodies, so every later stage sees one crate. Diagnostic
 //! cycles through module files are rejected by tracking the files currently
 //! being loaded.
+//!
+//! `--extern NAME=PATH` dependency packages are loaded the same way: the
+//! dependency's root file is lowered with its own directory as the root for
+//! its `mod` declarations and spliced in as a crate-level `NAME` module, so
+//! one whole-program crate combines the package and all its dependencies.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use coralc_ast::node::{Ident, IdentKind, NodeId};
 use coralc_diag::{Diagnostic, Severity, messages};
 use coralc_hir::cfg as hir_cfg;
-use coralc_hir::hir::{HirItem, HirItemKind, HirModuleBody};
+use coralc_hir::hir::{self as hir_mod, HirId, HirItem, HirItemKind, HirModule, HirModuleBody};
 use coralc_hir::{expand, hir};
 use coralc_lexer::{build_token_trees, lex};
-use coralc_span::{SourceMap, Span};
+use coralc_span::{FileId, SourceMap, Span};
 
 /// Loads every external module file reachable from `krate`, splicing the
-/// lowered unit items into the tree and collecting unit diagnostics.
+/// lowered unit items into the tree, and appends one crate-level module per
+/// `--extern` dependency. Unit diagnostics are collected and returned.
 pub(crate) fn load_external_modules(
     krate: &mut hir::HirCrate,
     root_dir: &Path,
     entry: &Path,
+    entry_file: FileId,
+    base_id: u32,
     base_cfg: &hir_cfg::CfgSet,
+    externs: &[(String, PathBuf)],
     sources: &mut SourceMap,
 ) -> Vec<Diagnostic> {
     let ctx = LoadCtx {
@@ -35,8 +45,29 @@ pub(crate) fn load_external_modules(
         sources,
         diagnostics: Vec::new(),
         stack: vec![fs::canonicalize(entry).unwrap_or_else(|_| entry.to_path_buf())],
+        next_id: base_id,
     };
     walk_items(&mut krate.items, &ctx, &mut Vec::new(), &mut state);
+    for (name, lib) in externs {
+        let decl_span = Span::empty(entry_file, 0);
+        let extern_ctx = LoadCtx {
+            root_dir: lib.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            cfg: base_cfg.clone(),
+        };
+        let items = load_unit(lib, decl_span, name, &[], &extern_ctx, &mut state);
+        let item = HirItem {
+            id: HirId::new(state.next_id),
+            span: decl_span,
+            kind: HirItemKind::Module(HirModule {
+                attrs: Vec::new(),
+                visibility: None,
+                name: Ident::new(NodeId::new(0), decl_span, IdentKind { name: name.clone() }),
+                body: HirModuleBody::Inline(items),
+            }),
+        };
+        state.next_id += 1;
+        krate.items.push(item);
+    }
     state.diagnostics
 }
 
@@ -51,6 +82,8 @@ struct LoadState<'a> {
     sources: &'a mut SourceMap,
     diagnostics: Vec<Diagnostic>,
     stack: Vec<PathBuf>,
+    /// First free [`coralc_hir::hir::HirId`] for the next spliced unit.
+    next_id: u32,
 }
 
 /// Resolves external module declarations below `items`.
@@ -75,7 +108,10 @@ fn walk_items(
                 let coral = dir.join(format!("{name}.coral"));
                 let mod_coral = dir.join(&name).join("mod.coral");
                 let loaded = match [&coral, &mod_coral].into_iter().find(|path| path.is_file()) {
-                    Some(path) => load_unit(path, item.span, module_path, ctx, state),
+                    Some(path) => {
+                        let decl_path = module_path.join("::");
+                        load_unit(path, item.span, &decl_path, module_path, ctx, state)
+                    }
                     None => {
                         state.diagnostics.push(
                             Diagnostic::error(
@@ -98,9 +134,13 @@ fn walk_items(
 }
 
 /// Lowers one unit file and recurses into its own module declarations.
+///
+/// `decl_path` names the declaring module chain for cycle diagnostics;
+/// `module_path` is the base for resolving this unit's own `mod` files.
 fn load_unit(
     path: &Path,
     decl_span: Span,
+    decl_path: &str,
     module_path: &[String],
     ctx: &LoadCtx,
     state: &mut LoadState<'_>,
@@ -113,7 +153,7 @@ fn load_unit(
                 messages::RESOLVE_MODULE_CYCLE,
                 decl_span,
             )
-            .with_arg("path", module_path.join("::"))
+            .with_arg("path", decl_path)
             .with_arg("file", path.display().to_string()),
         );
         return Vec::new();
@@ -194,7 +234,8 @@ fn lower_unit(file: coralc_span::FileId, ctx: &LoadCtx, state: &mut LoadState<'_
         state.diagnostics.append(&mut local);
         return Vec::new();
     }
-    let lowered = hir::lower(&expanded.file, &cfg, source);
+    let lowered = hir_mod::lower_from(&expanded.file, &cfg, source, state.next_id);
+    state.next_id += lowered.node_count;
     let failed = has_errors(&lowered.diagnostics);
     local.extend(lowered.diagnostics);
     state.diagnostics.append(&mut local);

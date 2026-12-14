@@ -467,7 +467,7 @@ fn lower_frontend(
             }
         }
     };
-    let mut krate = {
+    let krate = {
         let Some(source) = sources.file(file) else {
             bail!("source file not registered");
         };
@@ -491,11 +491,14 @@ fn lower_frontend(
         {
             return Ok(None);
         }
-        lowered.krate
+        (lowered.krate, lowered.node_count)
     };
+    let (mut krate, node_count) = krate;
     let root_dir = cli.input.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let mut diagnostics =
-        loader::load_external_modules(&mut krate, &root_dir, &cli.input, &base, sources);
+    let externs = cli::extern_pairs(cli);
+    let mut diagnostics = loader::load_external_modules(
+        &mut krate, &root_dir, &cli.input, file, node_count, &base, &externs, sources,
+    );
     sort_diagnostics(&mut diagnostics);
     write_diagnostics(&diagnostics, cli.error_format, sources, localizer, locale)?;
     if diagnostics
