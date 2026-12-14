@@ -171,3 +171,53 @@ fn missing_manifest_is_a_usage_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Coral.toml"), "stderr: {stderr}");
 }
+
+#[test]
+fn tag_flag_controls_conditional_compilation() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(
+        dir.path(),
+        "",
+        "",
+        "#[when(experimental)]\nfn value() -> i32 {\n    7\n}\n\n#[when(!experimental)]\nfn value() -> i32 {\n    3\n}\n\nfn main() -> i32 {\n    value()\n}\n",
+    );
+    let output = coral(&["run"], dir.path());
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = coral(&["run", "--tag", "experimental"], dir.path());
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn release_profile_enables_the_profile_release_tag() {
+    let dir = TempDir::new().expect("temp dir");
+    write_package(
+        dir.path(),
+        "",
+        "",
+        "#[when(profile_release)]\nfn value() -> i32 {\n    9\n}\n\n#[when(!profile_release)]\nfn value() -> i32 {\n    1\n}\n\nfn main() -> i32 {\n    value()\n}\n",
+    );
+    let output = coral(&["run"], dir.path());
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output = coral(&["run", "--profile", "release"], dir.path());
+    assert_eq!(
+        output.status.code(),
+        Some(9),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

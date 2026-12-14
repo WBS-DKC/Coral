@@ -54,6 +54,12 @@ pub(crate) fn build(resolved: &Resolved) -> Result<BuildOutcome> {
     if let Some(target) = &resolved.target {
         command.arg("--target").arg(target);
     }
+    if resolved.release {
+        command.arg("--release");
+    }
+    for tag in &resolved.tags {
+        command.arg("--tag").arg(tag);
+    }
     if !resolved.jit {
         command.arg("--aot-only");
     }

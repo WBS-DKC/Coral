@@ -63,8 +63,8 @@ pub(crate) struct Profile {
 }
 
 /// Parsed manifest root. Unknown top-level tables are tolerated so that
-/// declared-but-not-yet-wired tables such as `[tags]` or `[workflow]` do not
-/// reject an otherwise valid manifest.
+/// declared-but-not-yet-wired tables such as `[workflow]` or `[device]` do
+/// not reject an otherwise valid manifest.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Manifest {
     pub(crate) package: Package,
@@ -72,6 +72,11 @@ pub(crate) struct Manifest {
     pub(crate) build: BuildSection,
     #[serde(default)]
     pub(crate) profile: BTreeMap<String, Profile>,
+    /// `[tags]`: custom configuration tags declared by the package. Values
+    /// are reserved for future default-value semantics; activation happens
+    /// through `coral build --tag <NAME>` (draft §9.2).
+    #[serde(default)]
+    pub(crate) tags: BTreeMap<String, Vec<String>>,
 }
 
 /// Command-line overrides applied on top of a manifest.
@@ -81,6 +86,7 @@ pub(crate) struct Overrides<'a> {
     pub(crate) backend: Option<Backend>,
     pub(crate) aot_only: bool,
     pub(crate) output: Option<&'a Path>,
+    pub(crate) tags: &'a [String],
 }
 
 /// A fully resolved build request.
@@ -91,6 +97,10 @@ pub(crate) struct Resolved {
     pub(crate) jit: bool,
     pub(crate) target: Option<String>,
     pub(crate) output: PathBuf,
+    /// Custom configuration tags passed through to `coralc --tag`.
+    pub(crate) tags: Vec<String>,
+    /// Whether the selected profile is `release` (`coralc --release`).
+    pub(crate) release: bool,
 }
 
 impl Manifest {
@@ -116,6 +126,11 @@ impl Manifest {
             && level > 3
         {
             bail!("`opt-level` must be 0 through 3, got {level}");
+        }
+        for name in self.tags.keys() {
+            if !is_tag_identifier(name) {
+                bail!("`[tags]` key `{name}` must be a simple identifier");
+            }
         }
         let backend = overrides
             .backend
@@ -152,12 +167,18 @@ impl Manifest {
                     executable_suffix(target.as_deref())
                 )),
         };
+        if overrides.tags.iter().any(|tag| tag.trim().is_empty()) {
+            bail!("`--tag` must not be empty");
+        }
+        let release = overrides.profile == "release";
         Ok(Resolved {
             entry,
             backend,
             jit,
             target,
             output,
+            tags: overrides.tags.to_vec(),
+            release,
         })
     }
 
@@ -182,6 +203,15 @@ fn executable_suffix(target: Option<&str>) -> &'static str {
         Some(_) => "",
         None => std::env::consts::EXE_SUFFIX,
     }
+}
+
+/// Whether `name` is spellable as a single `#[when]` identifier.
+fn is_tag_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|rest| rest.is_alphanumeric() || rest == '_')
 }
 
 #[cfg(test)]
@@ -214,6 +244,7 @@ mod tests {
             backend: None,
             aot_only: false,
             output: None,
+            tags: &[],
         }
     }
 
@@ -307,5 +338,41 @@ mod tests {
         let manifest = parse(&manifest_text("", ""));
         let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
         assert!(error.to_string().contains("src/main.coral"), "{error}");
+    }
+
+    #[test]
+    fn tags_and_release_resolve_into_the_build_request() {
+        let dir = root_with_entry();
+        let manifest = parse(&manifest_text("", "[tags]\nexperimental = []\n"));
+        assert!(manifest.tags.contains_key("experimental"));
+        let tags = vec!["experimental".to_owned()];
+        let mut cli = overrides("dev");
+        cli.tags = &tags;
+        let resolved = manifest.resolve(dir.path(), &cli).expect("resolves");
+        assert_eq!(resolved.tags, ["experimental"]);
+        assert!(!resolved.release);
+        let resolved = manifest
+            .resolve(dir.path(), &overrides("release"))
+            .expect("resolves");
+        assert!(resolved.release);
+    }
+
+    #[test]
+    fn empty_tag_override_is_a_usage_error() {
+        let dir = root_with_entry();
+        let manifest = parse(&manifest_text("", ""));
+        let tags = vec![String::new()];
+        let mut cli = overrides("dev");
+        cli.tags = &tags;
+        let error = manifest.resolve(dir.path(), &cli).unwrap_err();
+        assert!(error.to_string().contains("--tag"), "{error}");
+    }
+
+    #[test]
+    fn declared_tags_must_be_identifiers() {
+        let dir = root_with_entry();
+        let manifest = parse(&manifest_text("", "[tags]\n1bad = []\n"));
+        let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
+        assert!(error.to_string().contains("simple identifier"), "{error}");
     }
 }

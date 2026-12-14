@@ -6,7 +6,7 @@ Coral 是一门面向高性能计算、人工智能训练与推理、游戏引�
 
 ## 当前阶段
 
-D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具已落地（`Coral.toml` 清单/profile 解析、`build`/`run` 调度 `coralc`、`.coral/build/` 输出），本机全量 CI 89 套件 601 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
+D9（GPU 异构编译）已关闭：`Coral_编译器_D9_review_1.md`（Reject，13 项）修复后经 `Coral_编译器_D9_review_2.md` 通过（**Accept**，2026-12-14）；macOS（Apple M5）实机原生全量 CI 已于 2026-12-14 全绿。D10（工具链、优化与 v1 验收）已启动：切片 1 `coral` 构建工具与切片 2a 配置标签接线（`coralc --tag`/`--release`、`[tags]` 声明表与 `--tag` 透传）已落地，本机全量 CI 89 套件 612 项 0 失败。逐切片的实现细节、验证命令与输出摘要见 [`开发路线图.md`](开发路线图.md) §7 D10/D9 记录，阶段状态总表见 §6。
 
 | 阶段 | 范围 | 状态 |
 |---|---|---|
@@ -31,13 +31,14 @@ D9 已交付的能力（按切片归并）：
 - **切片 7a / 7b**：多家族设备注册表（`DeviceSet` 统一发现、`OpenedDevice` 分派、`gpu::raw` 原生句柄）与跨家族互操作（CUDA VMM 可导出分配 → Vulkan 存储缓冲；Vulkan 时间线信号量 → CUDA 流序信号，Windows NT 句柄路径）。
 - **切片 8 / 9a / 9b / 9c**：E-37 工作组共享内存归约（sweep 调度器保证屏障收敛）、E-18/E-21 端到端（设备切片 `.len()` → `OpArrayLength`）、E-19 内核 `Result` 错误槽（`OpAtomicCompareExchange` 首错保留）、E-39 家族限定内核与设备内联汇编（`asm!` → NVPTX `LLVMGetInlineAsm`）。
 
-D10 已交付（切片 1）：
+D10 已交付（切片 1 与 2a）：
 
 - `coral` 构建工具：`Coral.toml` 清单与 profile 解析（CLI > `[profile]` > `[build]` > 默认，`dev`/`release` 隐式，`opt-level` 0–3）、`build`/`run` 子命令调度 `coralc`（`--backend`/`--target`，`jit = false` 映射 `--aot-only`）、输出布局 `.coral/build/<profile>/<target|host>/<name>`、退出码约定（0 成功 / 1 诊断 / 2 用法，`run` 透传程序退出码）。
+- 配置标签接线（切片 2a）：`coralc --tag`/`--release` 并入 `CfgSet`（`#[when]`/文件标签求值与 JIT 缓存键）；`coral` 解析 `[tags]` 声明表（键须为简单标识符）并把 `--tag` 透传、`release` profile 映射 `--release`。
 
 最新验证结果：
 
-- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：89 套件 601 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 1 后全量复验；较 D9 终树 +13 项即 `coral` 构建工具测试）。
+- 本机（Windows、RTX 5060 Laptop、LLVM 21.1.8 `/MD`）：89 套件 612 项 0 失败，`CI checks passed.`（2026-12-14，D10 切片 2a 后全量复验；较 D9 终树 +24 项 = 切片 1 的 13 项 + 切片 2a 的 11 项——切片 2a 的 8 个测试函数中 driver 套件在默认与 LLVM 两条流水线各执行一次）。
 - Linux 虚拟机（Ubuntu、LLVM 21、lavapipe）：87 套件 585 项 0 失败（2026-12-14，D9 最终树复验）；差额 3 项为 `coralrt_gpu` 中 `#[cfg(windows)]` 门控的单元测试（NT 句柄与 `vulkan-1.dll` 装载路径）。
 - macOS 实机（Apple M5、macOS 27.2.1、rustc 1.97.0、无 LLVM → 桩路径）：78 套件 468 项 0 失败、3 项按平台跳过（arm64-Mach-O 的 JIT 缓存命中用例），`CI checks passed.`（2026-12-14，D9 最终树）。
 - GitHub Actions（ubuntu-latest + windows-latest）：run `48967077178` 两作业 success。首轮 ubuntu 失败的根因是运行器装有 Vulkan loader 但无注册 ICD，已以 `VkLoadError::NoDriver` 缺失语义修复；首轮 windows exit 1 未复现，CI 脚本已增加 `::error` 注解诊断通道。
@@ -117,6 +118,8 @@ coralc [OPTIONS] <FILE>
 | `--error-format human\|json` | 诊断格式，默认 `human` |
 | `--locale <LOCALE>` | 人类可读诊断的语言，例如 `zh-CN` |
 | `--target <TRIPLE>` | 记录目标三元组并写入 Workflow 计划 |
+| `--tag <TAG>` | 启用自定义配置标签（可重复）；参与 `#[when]` 与文件标签求值，并计入 JIT 缓存键 |
+| `--release` | 启用内置 `profile_release` 配置标签 |
 | `--backend <cranelift\|llvm>` | `--emit=obj`/`--emit=exe` 使用的代码生成器，默认 `cranelift`；选择 `llvm` 需要以 `--features llvm` 构建的 `coralc`（见 《Windows 主机 LLVM 部署指南》（本地文档，不随仓库分发）） |
 | `--aot-only` | 拒绝 `#[jit]`/`#[hot_reload]` 项（E-AOT-001），确保产物不含 JIT 运行时符号 |
 | `--jit-tier <0\|1\|auto>` | `--emit=run` 的分层策略：`0` 快速最小优化（默认），`1` 同源 MonoMIR 优化编译，`auto` 以插桩 JIT-0 运行并把热函数提升到 JIT-1 |
@@ -153,10 +156,11 @@ coral <build|run> [OPTIONS] [ARGS...]
 | `--target <TRIPLE>` | 目标三元组；默认取清单 `[build].targets[0]`，否则 host |
 | `--backend <cranelift\|llvm>` | 覆盖 `[profile]`/`[build]` 的后端选择（`mixed` 需要按模块构建图，尚未实现） |
 | `--aot-only` | 生成 AOT-only 产物（映射到 `coralc --aot-only`，拒绝 `#[jit]`/`#[hot_reload]`） |
+| `--tag <TAG>` | 启用自定义配置标签（可重复，透传 `coralc --tag`） |
 | `--manifest-path <PATH>` | `Coral.toml` 路径，默认 `./Coral.toml` |
 | `-o, --output <PATH>` | 覆盖产物路径；默认 `.coral/build/<profile>/<target\|host>/<name>[.exe]` |
 
-`coralc` 定位顺序：`CORALC` 环境变量 > 与 `coral` 同目录/上级目录的 `coralc` > `PATH`。退出码与 `coralc` 相同（0/1/2），`run` 透传被运行程序的退出码。
+`coralc` 定位顺序：`CORALC` 环境变量 > 与 `coral` 同目录/上级目录的 `coralc` > `PATH`。`release` profile 以 `coralc --release` 构建（启用内置 `profile_release` 标签）。退出码与 `coralc` 相同（0/1/2），`run` 透传被运行程序的退出码。
 
 ## 目录
 

@@ -418,6 +418,16 @@ fn run(cli: Cli) -> Result<u8> {
     Ok(EXIT_SUCCESS)
 }
 
+/// Built-in configuration tags for the selected target and profile, plus
+/// every custom tag supplied with `--tag`.
+fn config_tags(cli: &Cli) -> hir_cfg::CfgSet {
+    let mut cfg = hir_cfg::CfgSet::from_target(cli.target.as_deref(), cli.release);
+    for tag in &cli.tags {
+        cfg.insert(tag.as_str());
+    }
+    cfg
+}
+
 fn lower_frontend(
     parsed: &AstFile,
     source: &SourceFile,
@@ -426,7 +436,7 @@ fn lower_frontend(
     localizer: &Localizer,
     locale: &str,
 ) -> Result<Option<hir::HirCrate>> {
-    let base = hir_cfg::CfgSet::from_target(cli.target.as_deref(), false);
+    let base = config_tags(cli);
     let cfg = match hir_cfg::cfg_for_file(&base, parsed, source) {
         Ok(cfg) => cfg,
         Err(mut diagnostics) => {
@@ -777,10 +787,7 @@ fn run_jit_program(
         ),
     };
     let cache = cli.jit_cache_dir.as_ref().map(|dir| {
-        let config = hir_cfg::CfgSet::from_target(cli.target.as_deref(), false)
-            .iter()
-            .collect::<Vec<_>>()
-            .join(",");
+        let config = config_tags(cli).iter().collect::<Vec<_>>().join(",");
         (
             dir,
             jit_cache::key(

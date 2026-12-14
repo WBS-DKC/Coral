@@ -52,6 +52,10 @@ struct BuildArgs {
     /// Keep the product JIT-free (equivalent to `[build] jit = false`).
     #[arg(long)]
     aot_only: bool,
+    /// Enable a custom configuration tag (repeatable); passed to
+    /// `coralc --tag`.
+    #[arg(long = "tag", value_name = "TAG")]
+    tags: Vec<String>,
     /// Path to `Coral.toml` (defaults to `./Coral.toml`).
     #[arg(long, value_name = "PATH")]
     manifest_path: Option<PathBuf>,
@@ -127,6 +131,7 @@ fn run(cli: Cli) -> Result<u8> {
         backend: args.backend.map(Backend::from),
         aot_only: args.aot_only,
         output: args.output.as_deref(),
+        tags: &args.tags,
     };
     let resolved = manifest.resolve(&root, &overrides)?;
     match pipeline::build(&resolved)? {

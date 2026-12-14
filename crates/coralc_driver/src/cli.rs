@@ -89,6 +89,13 @@ pub(crate) struct Cli {
     /// Record a target triple for planning.
     #[arg(long, value_name = "TRIPLE")]
     pub(crate) target: Option<String>,
+    /// Enable a custom configuration tag (repeatable); contributes to
+    /// `#[when]` and file tag evaluation.
+    #[arg(long = "tag", value_name = "TAG")]
+    pub(crate) tags: Vec<String>,
+    /// Enable the built-in `profile_release` configuration tag.
+    #[arg(long)]
+    pub(crate) release: bool,
     /// Code generator used by `--emit=obj` and `--emit=exe`.
     #[arg(long, value_enum, default_value_t = BackendChoice::Cranelift)]
     pub(crate) backend: BackendChoice,
@@ -189,6 +196,9 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     }
     if !cli.link_objects.is_empty() && cli.emit != Some(Emit::Exe) {
         return Err("`--link-object` requires `--emit=exe`".to_owned());
+    }
+    if cli.tags.iter().any(|tag| tag.trim().is_empty()) {
+        return Err("`--tag` must not be empty".to_owned());
     }
     Ok(())
 }

@@ -89,6 +89,47 @@ fn check_reports_body_type_errors() {
 }
 
 #[test]
+fn tag_flag_prunes_conditional_items() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(
+        &dir,
+        "cfg.coral",
+        "#[when(experimental)]\nfn value() -> i32 {\n    7\n}\n\n#[when(!experimental)]\nfn value() -> i32 {\n    3\n}\n\nfn main() -> i32 {\n    value()\n}\n",
+    );
+    let output = run(&["--emit=run", &path]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let output = run(&["--emit=run", "--tag", "experimental", &path]);
+    assert_eq!(output.status.code(), Some(7), "stderr: {}", stderr(&output));
+}
+
+#[test]
+fn release_flag_enables_the_profile_release_tag() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(
+        &dir,
+        "release.coral",
+        "#[when(profile_release)]\nfn value() -> i32 {\n    9\n}\n\n#[when(!profile_release)]\nfn value() -> i32 {\n    1\n}\n\nfn main() -> i32 {\n    value()\n}\n",
+    );
+    let output = run(&["--emit=run", &path]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let output = run(&["--emit=run", "--release", &path]);
+    assert_eq!(output.status.code(), Some(9), "stderr: {}", stderr(&output));
+}
+
+#[test]
+fn empty_tag_is_a_usage_error() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "ok.coral", "fn main() -> i32 {\n    0\n}\n");
+    let output = run(&["--check", "--tag", "", &path]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("`--tag`"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn check_reports_trait_obligation_errors() {
     let dir = TempDir::new().expect("temp dir");
     let path = write(
