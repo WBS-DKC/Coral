@@ -548,9 +548,7 @@ mod tests {
         let scheduled_only = text_of(&[TaskEvent::scheduled(task.clone(), "host", true)]);
         let error = Replay::parse(&scheduled_only).expect_err("scheduled but truncated");
         assert!(
-            error
-                .to_string()
-                .contains("scheduled but never terminated"),
+            error.to_string().contains("scheduled but never terminated"),
             "{error}"
         );
         let truncated = text_of(&[

@@ -118,7 +118,10 @@ fn prune_with(dir: &Path, max_entries: usize, max_bytes: u64) -> std::io::Result
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "coraljc") {
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "coraljc")
+        {
             continue;
         }
         let Ok(metadata) = entry.metadata() else {
