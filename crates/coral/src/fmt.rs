@@ -16,6 +16,7 @@ use coralc_lexer::lex;
 use coralc_lexer::token::{Keyword, Punct, Token, TokenKind};
 use coralc_span::{SourceFile, SourceMap};
 
+use crate::fsutil;
 use crate::{EXIT_DIAGNOSTICS, EXIT_SUCCESS};
 
 /// One indent step.
@@ -89,7 +90,7 @@ pub(crate) fn run(check: bool, paths: &[PathBuf]) -> Result<u8> {
                 changed += 1;
                 if check {
                     println!("would reformat {display}");
-                } else if let Err(error) = fs::write(file, &formatted) {
+                } else if let Err(error) = fsutil::write_atomic(file, formatted.as_bytes()) {
                     failed += 1;
                     eprintln!("coral: cannot write {display}: {error}");
                 } else {
@@ -114,23 +115,36 @@ fn collect(path: &std::path::Path, files: &mut Vec<PathBuf>) -> Result<()> {
     let metadata = fs::metadata(path)
         .map_err(|error| anyhow!("cannot access `{}`: {error}", path.display()))?;
     if metadata.is_dir() {
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(path)
-            .map_err(|error| anyhow!("cannot read `{}`: {error}", path.display()))?
-        {
-            let entry =
-                entry.map_err(|error| anyhow!("cannot read `{}`: {error}", path.display()))?;
-            entries.push(entry.path());
-        }
-        entries.sort();
-        for entry in entries {
-            collect(&entry, files)?;
-        }
+        collect_dir(path, files)?;
     } else if path
         .extension()
         .is_some_and(|extension| extension == "coral")
     {
         files.push(path.to_path_buf());
+    }
+    Ok(())
+}
+
+/// Collects one directory's entries; only real directories are descended, so a
+/// self-referential link cannot loop the walk.
+fn collect_dir(dir: &std::path::Path, files: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries = Vec::new();
+    for entry in
+        fs::read_dir(dir).map_err(|error| anyhow!("cannot read `{}`: {error}", dir.display()))?
+    {
+        let entry = entry.map_err(|error| anyhow!("cannot read `{}`: {error}", dir.display()))?;
+        entries.push(entry.path());
+    }
+    entries.sort();
+    for entry in entries {
+        if fsutil::is_plain_dir(&entry) {
+            collect_dir(&entry, files)?;
+        } else if entry
+            .extension()
+            .is_some_and(|extension| extension == "coral")
+        {
+            files.push(entry);
+        }
     }
     Ok(())
 }

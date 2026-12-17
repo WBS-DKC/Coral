@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use coralc_metadata::Metadata;
 
 use crate::deps::{self, LockStatus};
-use crate::manifest::{Manifest, Overrides};
+use crate::manifest::{Backend, Manifest, Overrides};
 use crate::pipeline;
 
 /// Outcome of the metadata probe.
@@ -35,11 +35,8 @@ pub(crate) fn run(
     target: Option<&str>,
     tags: &[String],
 ) -> Result<u8> {
-    let manifest = Manifest::load(manifest_path)?;
-    let root = manifest_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
+    let source = Manifest::load(manifest_path)?;
+    let root = source.root();
     let overrides = Overrides {
         profile,
         target,
@@ -50,14 +47,18 @@ pub(crate) fn run(
         locked: false,
         offline: false,
     };
-    let resolved = manifest.resolve(&root, &overrides)?;
-    let packages = deps::plan(&root, &manifest, resolved.offline)?;
+    let resolved = source.resolve(&overrides)?;
+    let packages = deps::plan(&root, &source.manifest, resolved.offline)?;
     let lock = deps::lock_status(&root, &packages);
     let probe = probe_metadata(&resolved, &packages)?;
 
     let mut report = String::new();
     report.push_str("coral audit\n");
-    report.push_str(&format!("package: {}\n", manifest.package.name.trim()));
+    report.push_str(&format!(
+        "package: {}\n",
+        source.manifest.package.name.trim()
+    ));
+    report.push_str(&format!("manifest: {}\n", resolved.manifest.display()));
     report.push_str(&format!("profile: {profile}\n"));
     report.push_str(&format!("tags: {}\n", tags_line(&resolved.tags)));
     match &lock {
@@ -191,6 +192,26 @@ fn probe_metadata(
     let coralc = pipeline::coralc_command();
     let mut command = Command::new(&coralc);
     command.arg(&resolved.entry).arg("--emit=metadata");
+    match resolved.backend {
+        // `--backend-map` needs `--backend=mixed`, and `mixed` needs `--emit=exe`,
+        // so a metadata probe cannot carry the map; the module names alone decide
+        // metadata, only the availability of `llvm` does not.
+        Backend::Mixed => {
+            let required = if resolved
+                .backend_map
+                .values()
+                .any(|backend| backend == "llvm")
+            {
+                "llvm"
+            } else {
+                "cranelift"
+            };
+            command.arg("--backend").arg(required);
+        }
+        backend => {
+            command.arg("--backend").arg(backend.as_str());
+        }
+    }
     if resolved.release {
         command.arg("--release");
     }

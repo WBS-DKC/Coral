@@ -172,6 +172,10 @@ pub(crate) struct Overrides<'a> {
 pub(crate) struct Resolved {
     /// Package root (the directory holding `Coral.toml`).
     pub(crate) root: PathBuf,
+    /// The manifest file this build was resolved from (`--manifest-path`).
+    pub(crate) manifest: PathBuf,
+    /// Exact text of `manifest`; the cache key hashes what was parsed.
+    pub(crate) manifest_text: String,
     pub(crate) entry: PathBuf,
     pub(crate) backend: Backend,
     pub(crate) jit: bool,
@@ -206,18 +210,68 @@ impl Resolved {
     }
 }
 
-impl Manifest {
-    pub(crate) fn load(manifest_path: &Path) -> Result<Manifest> {
-        let text = fs::read_to_string(manifest_path)
-            .with_context(|| format!("cannot read `{}`", manifest_path.display()))?;
-        toml::from_str(&text)
-            .with_context(|| format!("invalid manifest `{}`", manifest_path.display()))
+/// One loaded `Coral.toml`: where it came from, its exact text and the parse.
+///
+/// The text travels with the parse so the build cache key covers the manifest
+/// the build actually used, which `--manifest-path` can name differently from
+/// `Coral.toml`.
+pub(crate) struct ManifestSource {
+    /// Path the manifest was loaded from.
+    pub(crate) path: PathBuf,
+    /// Text read from `path`.
+    pub(crate) text: String,
+    /// Parsed manifest.
+    pub(crate) manifest: Manifest,
+}
+
+impl ManifestSource {
+    /// Package root: the directory holding the manifest.
+    pub(crate) fn root(&self) -> PathBuf {
+        match self.path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        }
     }
 
     /// Resolves CLI overrides and the selected profile into a build request.
+    pub(crate) fn resolve(&self, overrides: &Overrides<'_>) -> Result<Resolved> {
+        self.manifest
+            .resolve_at(&self.root(), &self.path, &self.text, overrides)
+    }
+}
+
+impl Manifest {
+    pub(crate) fn load(manifest_path: &Path) -> Result<ManifestSource> {
+        let text = fs::read_to_string(manifest_path)
+            .with_context(|| format!("cannot read `{}`", manifest_path.display()))?;
+        let manifest = toml::from_str(&text)
+            .with_context(|| format!("invalid manifest `{}`", manifest_path.display()))?;
+        Ok(ManifestSource {
+            path: manifest_path.to_path_buf(),
+            text,
+            manifest,
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn resolve(&self, root: &Path, overrides: &Overrides<'_>) -> Result<Resolved> {
-        if self.package.name.trim().is_empty() {
-            bail!("`package.name` must not be empty");
+        self.resolve_at(root, &root.join("Coral.toml"), "", overrides)
+    }
+
+    /// Resolves CLI overrides and the selected profile into a build request.
+    fn resolve_at(
+        &self,
+        root: &Path,
+        manifest: &Path,
+        manifest_text: &str,
+        overrides: &Overrides<'_>,
+    ) -> Result<Resolved> {
+        if !is_path_component(self.package.name.trim()) {
+            bail!(
+                "`package.name` `{}` must be one path component: not empty, no `/`, `\\` or `:`, \
+                 not `.` or `..`",
+                self.package.name
+            );
         }
         if let Some(version) = &self.package.version
             && version.trim().is_empty()
@@ -229,11 +283,20 @@ impl Manifest {
         {
             bail!("`package.edition` must not be empty when present");
         }
+        if !is_path_component(overrides.profile) {
+            bail!(
+                "profile `{}` must be one path component: no `/`, `\\` or `:`",
+                overrides.profile
+            );
+        }
         let profile = self.select_profile(overrides.profile)?;
-        if let Some(level) = profile.opt_level
-            && level > 3
-        {
-            bail!("`opt-level` must be 0 through 3, got {level}");
+        if let Some(level) = profile.opt_level {
+            bail!(
+                "`[profile.{}] opt-level = {level}` is not supported yet: nothing consumes an \
+                 optimization level, so the key is rejected instead of silently ignored \
+                 (`--release` selects the release profile)",
+                overrides.profile
+            );
         }
         for name in self.tags.keys() {
             if !is_tag_identifier(name) {
@@ -283,6 +346,11 @@ impl Manifest {
             .target
             .map(str::to_owned)
             .or_else(|| self.build.targets.first().cloned());
+        if let Some(triple) = &target
+            && !is_path_component(triple)
+        {
+            bail!("target `{triple}` must be one path component: no `/`, `\\` or `:`");
+        }
         let entry = root.join("src").join("main.coral");
         if !entry.is_file() {
             bail!(
@@ -316,6 +384,8 @@ impl Manifest {
         let release = overrides.profile == "release";
         Ok(Resolved {
             root: root.to_path_buf(),
+            manifest: manifest.to_path_buf(),
+            manifest_text: manifest_text.to_owned(),
             entry,
             backend,
             jit,
@@ -351,6 +421,14 @@ fn executable_suffix(target: Option<&str>) -> &'static str {
         Some(_) => "",
         None => std::env::consts::EXE_SUFFIX,
     }
+}
+
+/// Whether `value` is safe as one path component of a generated output path.
+///
+/// `PathBuf::join` lets an absolute component replace the base and `..` climb
+/// out of the package, so every manifest-derived component is checked here.
+pub(crate) fn is_path_component(value: &str) -> bool {
+    !value.is_empty() && !value.contains(['/', '\\', ':']) && !matches!(value, "." | "..")
 }
 
 /// Whether `name` is spellable as a single `#[when]` identifier.
@@ -642,5 +720,80 @@ mod tests {
         let manifest = parse(&manifest_text("", "[tags]\n1bad = []\n"));
         let error = manifest.resolve(dir.path(), &overrides("dev")).unwrap_err();
         assert!(error.to_string().contains("simple identifier"), "{error}");
+    }
+
+    #[test]
+    fn a_hostile_name_cannot_escape_the_package_root() {
+        let dir = root_with_entry();
+        for name in [
+            "pwn/../../../../tmp/pwn",
+            "x/../../y",
+            "..",
+            ".",
+            "",
+            "C:\\\\temp\\\\pwn",
+            "/etc/passwd",
+        ] {
+            let manifest = parse(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\n\n"
+            ));
+            let error = manifest
+                .resolve(dir.path(), &overrides("dev"))
+                .expect_err("`{name}` must not name an output");
+            assert!(
+                error.to_string().contains("one path component"),
+                "`{name}`: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hostile_profile_or_target_cannot_escape_the_output_path() {
+        let dir = root_with_entry();
+        let manifest = parse(&manifest_text("", "[profile.\"x/../../y\"]\njit = false\n"));
+        let error = manifest
+            .resolve(dir.path(), &overrides("x/../../y"))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("profile `x/../../y` must be one path component"),
+            "{error}"
+        );
+
+        let manifest = parse(&manifest_text("", ""));
+        let mut cli = overrides("dev");
+        cli.target = Some("../../outside");
+        let error = manifest.resolve(dir.path(), &cli).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("target `../../outside` must be one path component"),
+            "{error}"
+        );
+
+        // A declared profile whose *table name* escapes is rejected too, even
+        // though the manifest itself is otherwise valid.
+        let manifest = parse(&manifest_text("", "[profile.\"a:b\"]\njit = true\n"));
+        let mut cli = overrides("a:b");
+        cli.target = Some("x86_64-pc-windows-msvc");
+        let error = manifest.resolve(dir.path(), &cli).unwrap_err();
+        assert!(error.to_string().contains("profile `a:b`"), "{error}");
+    }
+
+    #[test]
+    fn loading_keeps_the_manifest_path_and_its_exact_text() {
+        let dir = root_with_entry();
+        let text = manifest_text("jit = true", "");
+        let alt = dir.path().join("Alt.toml");
+        fs::write(&alt, &text).expect("alt manifest");
+        let source = Manifest::load(&alt).expect("loads");
+        assert_eq!(source.path, alt);
+        assert_eq!(source.text, text);
+        assert_eq!(source.root(), dir.path());
+        let resolved = source.resolve(&overrides("dev")).expect("resolves");
+        assert_eq!(resolved.manifest, alt);
+        assert_eq!(resolved.manifest_text, text);
+        assert!(resolved.output.starts_with(dir.path()));
     }
 }

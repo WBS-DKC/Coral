@@ -5,6 +5,7 @@ mod cache;
 mod deps;
 mod doctor;
 mod fmt;
+mod fsutil;
 mod lsp;
 mod manifest;
 mod pipeline;
@@ -213,11 +214,8 @@ fn run_doc(args: DocArgs) -> Result<u8> {
     let manifest_path = args
         .manifest_path
         .unwrap_or_else(|| PathBuf::from("Coral.toml"));
-    let manifest = Manifest::load(&manifest_path)?;
-    let root = match manifest_path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
+    let source = Manifest::load(&manifest_path)?;
+    let root = source.root();
     let overrides = Overrides {
         profile: "dev",
         target: None,
@@ -228,15 +226,20 @@ fn run_doc(args: DocArgs) -> Result<u8> {
         locked: false,
         offline: false,
     };
-    let resolved = manifest.resolve(&root, &overrides)?;
-    let name = manifest.package.name.trim().to_owned();
-    if name.is_empty() || name.contains(['/', '\\']) || matches!(name.as_str(), "." | "..") {
-        anyhow::bail!("`package.name` `{name}` cannot name a document directory");
-    }
+    let resolved = source.resolve(&overrides)?;
+    // Documents are rendered from the same crate graph a build compiles:
+    // without the dependency `--extern` splices, any `dep::item` reference
+    // in the entry source fails with E-CORE-003.
+    let packages = deps::plan(&root, &source.manifest, resolved.offline)?;
     let out_dir = args
         .output
         .unwrap_or_else(|| root.join(".coral").join("doc"));
-    pipeline::doc(&resolved, &name, &out_dir)
+    pipeline::doc(
+        &resolved,
+        &packages,
+        source.manifest.package.name.trim(),
+        &out_dir,
+    )
 }
 
 fn run_fmt(args: FmtArgs) -> Result<u8> {
@@ -244,12 +247,7 @@ fn run_fmt(args: FmtArgs) -> Result<u8> {
         let manifest_path = args
             .manifest_path
             .unwrap_or_else(|| PathBuf::from("Coral.toml"));
-        Manifest::load(&manifest_path)?;
-        let root = match manifest_path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
-        vec![root.join("src")]
+        vec![Manifest::load(&manifest_path)?.root().join("src")]
     } else {
         args.paths
     };
@@ -273,11 +271,8 @@ fn run_build(args: BuildArgs, program_args: Vec<String>, execute: bool) -> Resul
         .manifest_path
         .clone()
         .unwrap_or_else(|| PathBuf::from("Coral.toml"));
-    let manifest = Manifest::load(&manifest_path)?;
-    let root = match manifest_path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
+    let source = Manifest::load(&manifest_path)?;
+    let root = source.root();
     let overrides = Overrides {
         profile: &args.profile,
         target: args.target.as_deref(),
@@ -288,8 +283,8 @@ fn run_build(args: BuildArgs, program_args: Vec<String>, execute: bool) -> Resul
         locked: args.locked,
         offline: args.offline,
     };
-    let resolved = manifest.resolve(&root, &overrides)?;
-    let packages = deps::plan(&root, &manifest, resolved.offline)?;
+    let resolved = source.resolve(&overrides)?;
+    let packages = deps::plan(&root, &source.manifest, resolved.offline)?;
     deps::sync_lock(&root, &packages, resolved.locked)?;
     match pipeline::build(&resolved, &packages, workflow)? {
         BuildOutcome::Failed(code) => Ok(code),

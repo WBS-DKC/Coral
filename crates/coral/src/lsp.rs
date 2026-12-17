@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use coralc_diag::{Diagnostic, FALLBACK_LOCALE, Localizer, Severity};
 use coralc_lexer::build_token_trees;
 use coralc_span::{SourceFile, SourceMap, Span};
@@ -55,12 +55,24 @@ pub(crate) fn run() -> Result<u8> {
 #[derive(Debug)]
 enum Incoming {
     Message(Value),
-    Malformed,
+    /// A frame the protocol layer could not turn into a request; the reason is
+    /// reported to the client and the session continues.
+    Malformed(&'static str),
 }
 
+/// Largest frame body the server reads. Whatever is connected to stdin must not
+/// be able to make the server allocate an announced size.
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 /// Reads one `Content-Length`-framed JSON message; `None` ends the stream.
+///
+/// Framing faults come back as `Incoming::Malformed` instead of as errors:
+/// ending here would drop the editor's session over one bad frame, while the
+/// base protocol asks for ignoring unknown headers and reporting parse errors.
 fn read_message(input: &mut impl BufRead) -> Result<Option<Incoming>> {
     let mut content_length: Option<usize> = None;
+    let mut fault: Option<&'static str> = None;
+    let mut started = false;
     let mut line = String::new();
     loop {
         line.clear();
@@ -68,36 +80,63 @@ fn read_message(input: &mut impl BufRead) -> Result<Option<Incoming>> {
             .read_line(&mut line)
             .context("reading an LSP header line")?;
         if read == 0 {
-            if content_length.is_none() {
-                return Ok(None);
-            }
-            bail!("unexpected end of input inside an LSP header block");
+            return Ok(if started {
+                Some(Incoming::Malformed(
+                    "unexpected end of input in a header block",
+                ))
+            } else {
+                None
+            });
         }
+        started = true;
         let header = line.trim_end_matches(['\r', '\n']);
         if header.is_empty() {
             break;
         }
         let Some((name, value)) = header.split_once(':') else {
-            bail!("malformed LSP header `{header}`");
+            continue;
         };
         if name.eq_ignore_ascii_case("content-length") {
-            let value = value.trim();
-            content_length = Some(
-                value
-                    .parse()
-                    .with_context(|| format!("invalid Content-Length `{value}`"))?,
-            );
+            match value.trim().parse::<usize>() {
+                Ok(length) if length <= MAX_FRAME_BYTES => content_length = Some(length),
+                Ok(_) => fault = Some("Content-Length exceeds the frame limit"),
+                Err(_) => fault = Some("Content-Length is not a byte count"),
+            }
         }
     }
+    if let Some(fault) = fault {
+        return Ok(Some(Incoming::Malformed(fault)));
+    }
     let Some(length) = content_length else {
-        bail!("LSP headers carried no Content-Length");
+        return Ok(Some(Incoming::Malformed(
+            "LSP headers carried no Content-Length",
+        )));
     };
     let mut body = vec![0_u8; length];
-    input.read_exact(&mut body).context("reading an LSP body")?;
+    if !read_body(input, &mut body)? {
+        return Ok(Some(Incoming::Malformed(
+            "unexpected end of input in a frame body",
+        )));
+    }
     Ok(Some(match serde_json::from_slice(&body) {
         Ok(value) => Incoming::Message(value),
-        Err(_) => Incoming::Malformed,
+        Err(_) => Incoming::Malformed("frame body is not valid JSON"),
     }))
+}
+
+/// Fills `body` from `input`; `false` when the stream ends before it is full.
+fn read_body(input: &mut impl BufRead, body: &mut [u8]) -> Result<bool> {
+    let mut filled = 0;
+    while filled < body.len() {
+        let read = input
+            .read(&mut body[filled..])
+            .context("reading an LSP body")?;
+        if read == 0 {
+            return Ok(false);
+        }
+        filled += read;
+    }
+    Ok(true)
 }
 
 /// Writes one `Content-Length`-framed JSON message.
@@ -128,11 +167,8 @@ impl Server {
     /// Handles one message; returns replies to write and whether to exit.
     fn handle(&mut self, incoming: Incoming) -> (Vec<Value>, bool) {
         let message = match incoming {
-            Incoming::Malformed => {
-                return (
-                    vec![error_response(&Value::Null, -32700, "parse error")],
-                    false,
-                );
+            Incoming::Malformed(reason) => {
+                return (vec![error_response(&Value::Null, -32700, reason)], false);
             }
             Incoming::Message(message) => message,
         };
@@ -326,8 +362,69 @@ mod tests {
         let mut input = io::Cursor::new(b"Content-Length: 3\r\n\r\nxyz".to_vec());
         assert!(matches!(
             read_message(&mut input).expect("frame"),
-            Some(Incoming::Malformed)
+            Some(Incoming::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn an_oversized_frame_is_refused_without_allocating() {
+        // A declared length far above any real body must be answered, not read.
+        let mut input = io::Cursor::new(
+            b"Content-Length: 18446744073709551615\r\n\r\nContent-Length: 8\r\n\r\n{\"a\": 1}"
+                .to_vec(),
+        );
+        assert!(matches!(
+            read_message(&mut input).expect("oversized frame"),
+            Some(Incoming::Malformed(reason)) if reason.contains("limit")
+        ));
+        let Some(Incoming::Message(next)) = read_message(&mut input).expect("next frame") else {
+            panic!("the following frame still parses");
+        };
+        assert_eq!(next["a"], 1);
+    }
+
+    #[test]
+    fn a_missing_content_length_is_answered() {
+        let mut input = io::Cursor::new(
+            b"Content-Type: application/vscode-jsonrpc\r\n\r\nContent-Length: 8\r\n\r\n{\"a\": 1}"
+                .to_vec(),
+        );
+        assert!(matches!(
+            read_message(&mut input).expect("header-less frame"),
+            Some(Incoming::Malformed(reason)) if reason.contains("Content-Length")
+        ));
+        let Some(Incoming::Message(next)) = read_message(&mut input).expect("next frame") else {
+            panic!("the following frame still parses");
+        };
+        assert_eq!(next["a"], 1);
+    }
+
+    #[test]
+    fn a_truncated_body_is_answered_and_the_stream_ends_cleanly() {
+        let mut input = io::Cursor::new(b"Content-Length: 40\r\n\r\n{\"a\": 1}".to_vec());
+        assert!(matches!(
+            read_message(&mut input).expect("short frame"),
+            Some(Incoming::Malformed(reason)) if reason.contains("body")
+        ));
+        assert!(read_message(&mut input).expect("end").is_none());
+    }
+
+    #[test]
+    fn a_non_numeric_content_length_is_answered() {
+        let mut input = io::Cursor::new(b"Content-Length: many\r\n\r\n{}".to_vec());
+        assert!(matches!(
+            read_message(&mut input).expect("bad length"),
+            Some(Incoming::Malformed(reason)) if reason.contains("byte count")
+        ));
+    }
+
+    #[test]
+    fn framing_faults_still_reply_and_keep_the_lifecycle() {
+        let mut server = server();
+        let (replies, exit) = server.handle(Incoming::Malformed("frame body is not valid JSON"));
+        assert!(!exit, "a bad frame never ends the session");
+        assert_eq!(replies[0]["error"]["code"], -32700);
+        assert!(replies[0]["id"].is_null());
     }
 
     #[test]

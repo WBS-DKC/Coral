@@ -18,6 +18,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use coralc_query::hash::{fnv1a, sha256_hex};
@@ -26,7 +27,10 @@ use crate::deps::{self, DepPackage};
 use crate::manifest::Resolved;
 
 /// Bumped whenever the key composition or the entry layout changes.
-const CACHE_FORMAT: &[u8] = b"coral-build-cache-v2";
+const CACHE_FORMAT: &[u8] = b"coral-build-cache-v3";
+
+/// File inside an entry holding the artifact itself.
+const ARTIFACT_FILE: &str = "artifact";
 
 /// File inside an entry holding the artifact's SHA-256, lowercase hex.
 const DIGEST_FILE: &str = "digest";
@@ -63,7 +67,7 @@ impl BuildCache {
     /// [`Restore::Poisoned`].
     pub(crate) fn restore(&self, key: &str, output: &Path) -> Result<Restore> {
         let entry = self.root.join(key);
-        let artifact = entry.join("artifact");
+        let artifact = entry.join(ARTIFACT_FILE);
         if !artifact.is_file() {
             return Ok(Restore::Miss);
         }
@@ -107,34 +111,57 @@ impl BuildCache {
 
     /// Stores the artifact at `output` under `key`, with its digest.
     ///
-    /// The digest is written after the artifact, so an interrupted store
-    /// leaves an entry that fails verification instead of an unverified hit.
+    /// The entry is assembled in a private sibling directory and renamed into
+    /// place, so a concurrent reader either misses or sees a complete,
+    /// verified entry; [`Self::restore`] can then treat every mismatch as
+    /// poisoning instead of an interrupted write.
     pub(crate) fn store(&self, key: &str, output: &Path) -> Result<()> {
-        let entry = self.root.join(key);
-        fs::create_dir_all(&entry)
-            .with_context(|| format!("cannot create `{}`", entry.display()))?;
         let bytes = fs::read(output)
             .with_context(|| format!("cannot read artifact `{}`", output.display()))?;
-        fs::write(entry.join("artifact"), &bytes).with_context(|| {
-            format!(
-                "cannot cache artifact `{}` in `{}`",
-                output.display(),
-                entry.display()
-            )
-        })?;
-        fs::write(entry.join(DIGEST_FILE), format!("{}\n", sha256_hex(&bytes)))
-            .with_context(|| format!("cannot write the digest in `{}`", entry.display()))?;
+        fs::create_dir_all(&self.root)
+            .with_context(|| format!("cannot create `{}`", self.root.display()))?;
+        let staged = self.root.join(unique_stage_name(key));
+        let result = self.publish(&staged, key, &bytes);
+        let _ = fs::remove_dir_all(&staged);
+        result
+    }
+
+    fn publish(&self, staged: &Path, key: &str, bytes: &[u8]) -> Result<()> {
+        fs::create_dir_all(staged)
+            .with_context(|| format!("cannot create `{}`", staged.display()))?;
+        fs::write(staged.join(ARTIFACT_FILE), bytes)
+            .with_context(|| format!("cannot cache `{key}` in `{}`", staged.display()))?;
+        fs::write(staged.join(DIGEST_FILE), format!("{}\n", sha256_hex(bytes)))
+            .with_context(|| format!("cannot write the digest in `{}`", staged.display()))?;
+        let entry = self.root.join(key);
+        if let Err(error) = fs::rename(staged, &entry) {
+            // A concurrent build published the same key from the same inputs;
+            // its entry is byte-identical, so this store is done.
+            if entry.is_dir() {
+                return Ok(());
+            }
+            return Err(error)
+                .with_context(|| format!("cannot publish the cache entry `{}`", entry.display()));
+        }
         Ok(())
     }
+}
+
+/// Staging directory name unique per process and per call, so concurrent
+/// stores of the same key never share a directory.
+fn unique_stage_name(key: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{key}.{}.{sequence}.staged", std::process::id())
 }
 
 /// Computes the content-addressed key for the resolved build.
 ///
 /// Returns `None` when `coralc` cannot be queried for its version; the build
-/// itself then reports the spawn failure. The key covers the compiler
-/// version as the toolchain id (design §14.5), the manifest text, the
-/// effective configuration and every `.coral` source of the root package and
-/// its dependencies.
+/// itself then reports the spawn failure. The key covers the compiler identity
+/// as the toolchain id (design §14.5), the manifest text, the effective
+/// configuration, the host and target triples and every `.coral` source of the
+/// root package and its dependencies.
 pub(crate) fn key(
     coralc: &Path,
     resolved: &Resolved,
@@ -143,17 +170,20 @@ pub(crate) fn key(
     let Some(toolchain) = toolchain_id(coralc) else {
         return Ok(None);
     };
+    let host = target_lexicon::HOST.to_string();
     let mut fields: Vec<Vec<u8>> = vec![
         CACHE_FORMAT.to_vec(),
         toolchain.into_bytes(),
-        fs::read(resolved.root.join("Coral.toml"))
-            .with_context(|| format!("cannot read `{}`", resolved.root.display()))?,
+        resolved.manifest_text.as_bytes().to_vec(),
         resolved.backend.as_str().as_bytes().to_vec(),
         vec![u8::from(resolved.jit), u8::from(resolved.release)],
+        // The host belongs in the key because a cache directory can be synced
+        // between machines: a foreign-architecture executable must miss.
+        host.clone().into_bytes(),
         resolved
             .target
             .as_deref()
-            .unwrap_or("host")
+            .unwrap_or(host.as_str())
             .as_bytes()
             .to_vec(),
         deps::fingerprint(&resolved.root.join("src"))?.into_bytes(),
@@ -184,7 +214,11 @@ fn compose_key(fields: &[Vec<u8>]) -> String {
     format!("{:016x}", fnv1a(&buffer))
 }
 
-/// Runs `coralc --version` and returns the trimmed first line.
+/// Runs `coralc --version` and joins its first line with the identity of the
+/// binary itself: every build of the same package version prints the same
+/// version line, so size and modification time separate them. Both change when
+/// the binary is rebuilt and cost one `stat`, unlike a content digest of a
+/// multi-megabyte compiler.
 fn toolchain_id(coralc: &Path) -> Option<String> {
     let output = Command::new(coralc).arg("--version").output().ok()?;
     if !output.status.success() {
@@ -195,7 +229,22 @@ fn toolchain_id(coralc: &Path) -> Option<String> {
     if line.is_empty() {
         return None;
     }
-    Some(line.to_owned())
+    Some(match binary_identity(coralc) {
+        Some(identity) => format!("{line}\0{identity}"),
+        // An installed `coralc` reached through `PATH` cannot be stat'ed by
+        // this name; its version line is the only identity left.
+        None => line.to_owned(),
+    })
+}
+
+fn binary_identity(coralc: &Path) -> Option<String> {
+    let metadata = fs::metadata(coralc).ok()?;
+    let since_epoch = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(format!("{}:{}", metadata.len(), since_epoch.as_nanos()))
 }
 
 #[cfg(test)]
@@ -266,6 +315,57 @@ mod tests {
         );
         cache.store(key, &built).expect("restore stores again");
         assert_eq!(cache.restore(key, &out).expect("hit"), Restore::Hit);
+    }
+
+    #[test]
+    fn concurrent_stores_and_restores_never_poison_an_entry() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cache = BuildCache::new(dir.path());
+        let root = dir.path();
+        let key = "abcd0123456789ef";
+        let payload: Vec<u8> = (0..4096_u32).map(|byte| byte as u8).collect();
+        let built = root.join("hello.exe");
+        fs::write(&built, &payload).expect("artifact");
+        let (cache, built, payload) = (&cache, &built, &payload);
+        std::thread::scope(|scope| {
+            for round in 0..8 {
+                scope.spawn(move || {
+                    let out = root.join(format!("restored-{round}.exe"));
+                    for _ in 0..8 {
+                        cache.store(key, built).expect("concurrent store");
+                        match cache.restore(key, &out).expect("concurrent restore") {
+                            // A racing build either misses or yields a whole,
+                            // verified entry — never a false tampering report.
+                            Restore::Miss => {}
+                            Restore::Hit => {
+                                assert_eq!(
+                                    fs::read(&out).expect("restored bytes"),
+                                    payload.as_slice()
+                                );
+                            }
+                            Restore::Poisoned => {
+                                panic!("a concurrent build must not poison the entry")
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let leftovers: Vec<String> = fs::read_dir(dir.path().join("build"))
+            .expect("cache dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            leftovers,
+            vec![key.to_owned()],
+            "staging directories are removed"
+        );
     }
 
     #[test]
