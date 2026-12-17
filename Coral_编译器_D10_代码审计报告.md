@@ -75,7 +75,7 @@
 | F19 | 中 | 两依赖键指向同一规范化包时只有第一个得到 `--extern` | `crates/coral/src/deps.rs:136` |
 | F20 | 高 | `--emit-workflow` 遇 `backend = "mixed"` 省略后端参数，静默降级 Cranelift | `crates/coral/src/pipeline.rs:83` |
 
-### 3.3 分析器（工作树内，待提交）
+### 3.3 分析器（已提交 `1a78db2`）
 
 | 编号 | 严重级 | 缺陷 | 位置 | 回归测试 |
 |---|---|---|---|---|
@@ -85,7 +85,7 @@
 | F33 | 中 | 越界整型字面量静默回绕（`let a: i8 = 200;`、`400i8`） | `crates/coralc_typeck/src/body.rs:227/248/259/1632/2735`，`check_int_ranges` 于 `:603/622`；一元负号在 `:2735` 折叠，`-128i8` 仍合法。诊断复用 `E-TY-011`；`let x: i8 = 255 as i8;` 按规格附录（整型 `as` 取模 2^N）保持接受 | `int_literals_outside_their_type_are_diagnosed`、`representable_and_modular_int_literals_still_typecheck` |
 | F34 | 中 | 折叠出的数组长度超出 `u64::MAX` 时静默通过 | `crates/coralc_typeck/src/lower.rs:178-186` → `E-TY-011`（`coralc_const` 的 `checked_*` 本已走 `ty.const_overflow`） | `array_length_fold_overflow_is_diagnosed` |
 
-### 3.4 单态化（工作树内，待提交）
+### 3.4 单态化（已提交 `1a78db2`）
 
 | 编号 | 严重级 | 缺陷 | 位置 | 实测 |
 |---|---|---|---|---|
@@ -95,7 +95,7 @@
 | F38 | 中 | 未解析的类型实参静默参与实例键 | `crates/coralc_mono/src/lib.rs:307` → 既有 `E-TY-001 ty.unknown_type`，该实例不发射 | `unresolved_type_argument_reports_e_ty_001` |
 | F39 | 中 | 被调函数体缺失静默跳过，故障推迟到运行期 | `crates/coralc_mono/src/lib.rs:313` → 既有 `E-TY-001 ty.unknown_value` 并指名被调者（extern/方法豁免） | `missing_callee_body_names_the_callee` |
 
-### 3.5 脚本与门限（工作树内，待提交）
+### 3.5 脚本与门限（已提交 `1a78db2`）
 
 | 编号 | 严重级 | 缺陷 | 位置 |
 |---|---|---|---|
@@ -104,7 +104,7 @@
 | F62 | 高 | `ci.ps1` 缺 `coralrt_jit` 构建阶段，混合产物测试在 Windows 静默跳过；LLVM 探测目录不含 `C:\LLVM-21-md`，绿跑过度报告 | `scripts/ci.ps1:262-279`（无静态库即硬失败）、`:82-151` |
 | F63 | 中 | git 依赖键的测试只断言配置键字符串未进子进程，未证明副作用 | 新增 `crates/coral/tests/cli.rs:80`（宿主依赖键 + 哨兵文件全树扫描，断言退出码 2 且哨兵不存在） |
 
-### 3.6 元数据与标签 `crates/coralc_{metadata,tags}`（工作树内，待提交）
+### 3.6 元数据与标签 `crates/coralc_{metadata,tags}`（已提交 `1a78db2`）
 
 | 编号 | 严重级 | 缺陷与修复 | 位置 / 回归测试 |
 |---|---|---|---|
@@ -116,7 +116,7 @@
 | F48 | 严重 | `assert` 位于 `const`/`static` 初始化器时被静默跳过，标签断言根本不参与检查 | `coralc_tags/src/assert.rs:86` |
 | F49 | 中 | 未声明标签名在字段标注、`const`/`static`/别名类型、参数与返回子句、嵌套子句等位置静默失效（这些位置无任何展开路径消费该名字）。新增 `check_clauses` 全项遍历并接入分析入口，逐位置报既有 `E-TAG-001` | `coralc_tags/src/index.rs:312`（`check_clauses`）、`:321`（`ClauseSweep`）、`analysis.rs:57`；测试 `crates/coralc_tags/tests/error_codes.rs` 中 6 项 `undefined_tag_in_*`（该 crate 15/15 绿） |
 
-### 3.7 JIT 与核心运行时 `runtime/coralrt_{jit,core,gpu}`（工作树内，待提交）
+### 3.7 JIT 与核心运行时 `runtime/coralrt_{jit,core,gpu}`（已提交 `1a78db2`）
 
 | 编号 | 严重级 | 缺陷与修复 | 位置 / 回归测试 |
 |---|---|---|---|
@@ -307,6 +307,8 @@
 | typeck 与标签阶段的诊断**条数**仍不受 `STAGE_DIAGNOSTIC_LIMIT = 64` 约束（复跑实测 `long_match_2k` stderr 720,951 B、`match_500/1000` 141,671/333,223 B）；单条诊断的体量已由 F78 封顶（最长行 ≤135 字符） | `crates/coralc_diag/src/budget.rs` 的 `DiagnosticBudget` 只接入 lexer、parser 与 hir（降级、展开）四处；typeck/标签阶段以 `Vec<Diagnostic>` 直出，接入预算需改动其返回契约，属 D11 范围。本轮只记录实测上界（§4.3），不宣称已修 |
 | HIR 转储仍是裸 `{:#?}`（`coralc_hir/src/lib.rs:16-18`，`coralc_driver/src/main.rs:939` 使用），F70 的预算序列化器尚未移植；深 `Box` 链的递归 `Drop` 亦未处理 | 同类缺陷，F79/F82 把 AST 深度封顶在真实嵌套 64、脊柱 512 之后（512 远低于 F82 实测首个溢出规模 5000 节），转储与 `Drop` 的递归深度同步受约束，故严重级下降；移植仍列为待办 |
 | F79/F82 之后，`else if` 链与前缀 `*` 串超过 64 层、地点链/同级运算符链超过 512 节一律以 `parse.recursion_limit`（E-PAR-001）拒绝，即使程序本身合法 | 语法规范只规定表达式文法，未给出可接受的最大深度；编译器必须有上限才能让克隆、展开、降级、转储各递归阶段栈安全。真实嵌套取既有的 `SYNTAX_NESTING_LIMIT = 64`；同级链不是嵌套、只影响脊柱长度，故另给 `MAX_SPINE = 512` 而非同一数值，以免把「128 项求和」这类合法写法一并拒掉。建议 v1.4 勘误写入该上限并给出推荐改写（提取中间绑定） |
+
+## 6. 结论
 
 本轮为设备未接入条件下的静态审计加动态探针：确认缺陷 F1–F83（F80/F81 编号作废，见 §3.8；F21–F29 前端批次按复核结果重述为 §3.9 表与 F78/F79，原报 F50 的复核结论见 §5），另有 8 类审计条目经复核判为不可复现或引用失效（§3.10）。全部保留复现证据与已核对的 `file:line`。修复以「安全与正确性优先、可复现、附回归测试」为准：崩溃类（F70/F74/F75/F79/F82）以退出码与 stderr 体量测试固化，性能类（F64/F70/F35–F42）以 release 阶段计时与规模斜率测试固化，可靠性类（F73/F78/F83）以正反两侧的语义断言固化，避免只以「不崩溃」作为验收。
 
