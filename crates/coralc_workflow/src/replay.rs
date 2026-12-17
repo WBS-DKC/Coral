@@ -134,6 +134,7 @@ impl Replay {
         let mut records = BTreeMap::new();
         let mut targets = BTreeSet::new();
         let mut saw_event = false;
+        let mut last_line = 0;
         for (index, line) in text.lines().enumerate() {
             let line_number = index + 1;
             if line.trim().is_empty() {
@@ -145,11 +146,26 @@ impl Replay {
                     source,
                 })?;
             saw_event = true;
+            last_line = line_number;
             targets.insert(event.target.clone());
             replay.apply(event, line_number, &mut records)?;
         }
         if !saw_event {
             return Err(ReplayError::Empty);
+        }
+        // A truncated log ends before every scheduled task reached a terminal
+        // event; accepting it would report a partial build as a clean one.
+        for (task, record) in &records {
+            let detail = match record.state {
+                TaskState::Terminal => continue,
+                TaskState::Scheduled => "is scheduled but never terminated",
+                TaskState::Open { .. } => "is started but never terminated",
+            };
+            return Err(ReplayError::Lifecycle {
+                line: last_line,
+                task: task.clone(),
+                detail,
+            });
         }
         replay.targets = targets.into_iter().collect::<Vec<_>>().join(", ");
         Ok(replay)
@@ -226,7 +242,7 @@ impl Replay {
                 };
                 let duration_ms = event.duration_ms.unwrap_or(0);
                 let end_ms = start_ms.saturating_add(duration_ms);
-                self.wall_ms = end_ms;
+                self.wall_ms = self.wall_ms.max(end_ms);
                 if event.critical_path {
                     self.critical_ms = self.critical_ms.saturating_add(duration_ms);
                 }
@@ -528,6 +544,44 @@ mod tests {
         assert!(
             error.to_string().contains("finishes without being started"),
             "{error}"
+        );
+        let scheduled_only = text_of(&[TaskEvent::scheduled(task.clone(), "host", true)]);
+        let error = Replay::parse(&scheduled_only).expect_err("scheduled but truncated");
+        assert!(
+            error
+                .to_string()
+                .contains("scheduled but never terminated"),
+            "{error}"
+        );
+        let truncated = text_of(&[
+            TaskEvent::scheduled(task.clone(), "host", true),
+            TaskEvent::started(task.clone(), "host", true),
+        ]);
+        let error = Replay::parse(&truncated).expect_err("truncated after started");
+        assert!(
+            error.to_string().contains("started but never terminated"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn replay_wall_never_moves_backwards_on_out_of_order_finishes() {
+        let first = TaskId::new("first");
+        let second = TaskId::new("second");
+        let text = text_of(&[
+            TaskEvent::scheduled(first.clone(), "host", true),
+            TaskEvent::scheduled(second.clone(), "host", true),
+            TaskEvent::started(first.clone(), "host", true),
+            TaskEvent::started(second.clone(), "host", true),
+            TaskEvent::finished(first.clone(), "host", true, Duration::from_millis(20)),
+            TaskEvent::finished(second.clone(), "host", true, Duration::from_millis(10)),
+        ]);
+        let replay = Replay::parse(&text).expect("replay parses");
+        assert_eq!(replay.wall_ms, 20);
+        let rendered = replay.render();
+        assert!(
+            rendered.contains("wall: 20 ms (critical path 30 ms)"),
+            "{rendered}"
         );
     }
 }

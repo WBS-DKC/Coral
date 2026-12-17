@@ -438,7 +438,7 @@ fn remap_statement(statement: &mut Statement, local_base: usize, flag_base: u32)
         }
         StatementKind::Assign(place, rvalue) => {
             remap_place(place, local_base);
-            remap_rvalue(rvalue, local_base);
+            remap_rvalue(rvalue, local_base, flag_base);
         }
         StatementKind::SetDropFlag(flag, _) => *flag = flag.saturating_add(flag_base),
         StatementKind::TagCheck { place, .. } | StatementKind::Trust { place, .. } => {
@@ -448,7 +448,7 @@ fn remap_statement(statement: &mut Statement, local_base: usize, flag_base: u32)
     }
 }
 
-fn remap_rvalue(rvalue: &mut Rvalue, local_base: usize) {
+fn remap_rvalue(rvalue: &mut Rvalue, local_base: usize, flag_base: u32) {
     match rvalue {
         Rvalue::Use(operand)
         | Rvalue::Cast(operand, _)
@@ -468,7 +468,7 @@ fn remap_rvalue(rvalue: &mut Rvalue, local_base: usize) {
                 remap_operand(operand, local_base);
             }
         }
-        Rvalue::DropFlag(_) => {}
+        Rvalue::DropFlag(flag) => *flag = flag.saturating_add(flag_base),
     }
 }
 

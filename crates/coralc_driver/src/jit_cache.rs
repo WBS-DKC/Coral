@@ -63,6 +63,7 @@ pub(crate) fn read(dir: &Path, key: &CacheKey) -> Option<Vec<u8>> {
         Ok(payload) => Some(payload.to_vec()),
         Err(reason) => {
             tracing::debug!(path = %path.display(), %reason, "discarding the JIT cache entry");
+            let _ = fs::remove_file(&path);
             None
         }
     }
@@ -107,11 +108,19 @@ pub(crate) fn prune(dir: &Path) {
 /// Evicts entries by modification time (oldest first) until both the entry
 /// count and the total byte size are within their limits. Returns the number
 /// of removed files.
+///
+/// Only complete entries (`*.coraljc`) are counted and evicted: the cache
+/// directory may be shared with other files, and in-flight `*.tmp` writes
+/// belong to live compilations.
 fn prune_with(dir: &Path, max_entries: usize, max_bytes: u64) -> std::io::Result<usize> {
     let mut entries = Vec::new();
     let mut total: u64 = 0;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_none_or(|extension| extension != "coraljc") {
+            continue;
+        }
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
@@ -377,6 +386,52 @@ mod tests {
         assert_eq!(removed, 2);
         let names = entry_names(dir.path());
         assert_eq!(names, ["new.coraljc"]);
+    }
+
+    #[test]
+    fn prune_leaves_foreign_and_temporary_files_alone() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        for (name, minutes) in [("a.coraljc", 50), ("b.coraljc", 40), ("c.coraljc", 30)] {
+            write_sized_entry(
+                dir.path(),
+                name,
+                std::time::Duration::from_secs(minutes * 60),
+                8,
+            );
+        }
+        for name in ["notes.txt", "data.bin", "live.tmp", "job.coraljc.123.tmp"] {
+            write_sized_entry(
+                dir.path(),
+                name,
+                std::time::Duration::from_secs(90 * 60),
+                1024,
+            );
+        }
+        let removed = prune_with(dir.path(), 2, u64::MAX).expect("prune");
+        assert_eq!(removed, 1, "only the oldest cache entry is evicted");
+        let mut names = entry_names(dir.path());
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "b.coraljc",
+                "c.coraljc",
+                "data.bin",
+                "job.coraljc.123.tmp",
+                "live.tmp",
+                "notes.txt"
+            ]
+        );
+    }
+
+    #[test]
+    fn corrupt_entries_are_removed_when_read() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let key = sample_key(coralc_codegen_cranelift::JitTier::Baseline);
+        let path = entry_path(dir.path(), &key);
+        fs::write(&path, b"not an entry").expect("write corrupt entry");
+        assert!(read(dir.path(), &key).is_none());
+        assert!(!path.exists(), "the corrupt entry is discarded");
     }
 
     #[test]

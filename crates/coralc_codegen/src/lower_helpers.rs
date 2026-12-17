@@ -202,7 +202,8 @@ pub fn lower_body_blocks<S: BlockSink>(
     name: &str,
 ) -> Result<(), CodegenError> {
     for (index, block) in body.blocks.iter().enumerate() {
-        sink.position(index, blocks[index])?;
+        let block_ref = block_ref(blocks, index, name)?;
+        sink.position(index, block_ref)?;
         for statement in &block.statements {
             sink.statement(statement)?;
         }

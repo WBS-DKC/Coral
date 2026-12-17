@@ -156,12 +156,14 @@ pub fn char_code(text: &str) -> Option<u32> {
 #[must_use]
 pub fn parse_int(text: &str) -> Option<i64> {
     let (negative, digits) = numeric_part(strip_suffix(text))?;
-    let value = parse_digits(digits)?;
-    Some(if negative {
-        value.wrapping_neg()
+    let digits = digits.replace('_', "");
+    let (radix, body) = radix_prefix(&digits);
+    let magnitude = u128::from_str_radix(body, radix).ok()?;
+    if negative {
+        i64::try_from(-i128::try_from(magnitude).ok()?).ok()
     } else {
-        value
-    })
+        i64::try_from(magnitude).ok()
+    }
 }
 
 /// Parses an unsigned integer literal; a leading `-` is rejected.
@@ -198,12 +200,6 @@ pub fn fits_unsigned(value: u64, bits: u32) -> bool {
     bits >= 64 || value < (1u64 << bits)
 }
 
-fn parse_digits(digits: &str) -> Option<i64> {
-    let digits = digits.replace('_', "");
-    let (radix, body) = radix_prefix(&digits);
-    i64::from_str_radix(body, radix).ok()
-}
-
 fn radix_prefix(digits: &str) -> (u32, &str) {
     let lower = digits.to_ascii_lowercase();
     if lower.starts_with("0x") {
@@ -230,9 +226,18 @@ fn numeric_part(text: &str) -> Option<(bool, &str)> {
 }
 
 /// Removes a numeric type suffix such as the `u32` in `0xFF_u32`.
+///
+/// Float suffixes are only stripped from decimal literals: `f16`/`f32`/`f64`
+/// consist of hex digits, so stripping them from `0x1f64` would corrupt it.
 fn strip_suffix(text: &str) -> &str {
     let text = text.trim();
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let unsigned = unsigned.strip_prefix('+').unwrap_or(unsigned);
+    let decimal = radix_prefix(unsigned).0 == 10;
     for suffix in SUFFIXES {
+        if !decimal && suffix.starts_with('f') {
+            continue;
+        }
         if let Some(stripped) = text.strip_suffix(suffix) {
             let keeps_literal = stripped.ends_with(|c: char| {
                 c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '+' || c == '-'
@@ -265,6 +270,27 @@ mod tests {
         assert_eq!(parse_int("1_000_000"), Some(1_000_000));
         assert_eq!(parse_uint("18446744073709551615usize"), Some(u64::MAX));
         assert_eq!(parse_int("1.5"), None);
+    }
+
+    #[test]
+    fn hex_digits_that_spell_float_suffixes_are_literal_digits() {
+        assert_eq!(parse_int("0x1f64"), Some(0x1f64));
+        assert_eq!(parse_int("0xaf16"), Some(0xaf16));
+        assert_eq!(parse_int("0xdeadf64"), Some(0xdeadf64));
+        assert_eq!(parse_int("0xf32"), Some(0xf32));
+        assert_eq!(parse_int("0xf64u64"), Some(0xf64));
+        assert_eq!(parse_int("0x1F64"), Some(0x1f64));
+        assert_eq!(parse_float("1.5f32"), Some(1.5));
+        assert_eq!(parse_int("0b101f32"), None);
+    }
+
+    #[test]
+    fn the_signed_minimum_literal_parses() {
+        assert_eq!(parse_int("-9223372036854775808i64"), Some(i64::MIN));
+        assert_eq!(parse_int("9223372036854775807i64"), Some(i64::MAX));
+        assert_eq!(parse_int("9223372036854775808i64"), None);
+        assert_eq!(parse_int("-9223372036854775809i64"), None);
+        assert_eq!(parse_int("-0x8000000000000000i64"), Some(i64::MIN));
     }
 
     #[test]
