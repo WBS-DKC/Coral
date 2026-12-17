@@ -1,6 +1,6 @@
 //! Delimiter balancing and macro token-tree construction.
 
-use coralc_diag::{Diagnostic, messages};
+use coralc_diag::{Diagnostic, DiagnosticBudget, messages};
 use coralc_span::{SourceFile, Span};
 
 use crate::emit::ErrorEmitter;
@@ -18,6 +18,13 @@ pub struct TreeOutput {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Deepest delimiter nesting the front end represents as a tree.
+///
+/// Grouping recurses once per level, and `TokenTree` drops recursively, so an
+/// uncapped source could overflow the stack before any parser limit applies.
+/// Every stage that recurses over syntax shares this budget.
+pub const SYNTAX_NESTING_LIMIT: u32 = 64;
+
 /// Groups a flat token stream into balanced token trees.
 ///
 /// The end-of-file pseudo token is not included in the trees. `$` fragments
@@ -29,8 +36,10 @@ pub fn build_token_trees(file: &SourceFile, tokens: &[Token]) -> TreeOutput {
         file,
         tokens,
         position: 0,
+        depth: 0,
+        nesting_reported: false,
         trees: Vec::new(),
-        diagnostics: Vec::new(),
+        diagnostics: DiagnosticBudget::new(),
     }
     .run()
 }
@@ -39,12 +48,14 @@ struct TreeBuilder<'a> {
     file: &'a SourceFile,
     tokens: &'a [Token],
     position: usize,
+    depth: u32,
+    nesting_reported: bool,
     trees: Vec<TokenTree>,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: DiagnosticBudget,
 }
 
 impl ErrorEmitter for TreeBuilder<'_> {
-    fn diagnostics_mut(&mut self) -> &mut Vec<Diagnostic> {
+    fn diagnostics_mut(&mut self) -> &mut DiagnosticBudget {
         &mut self.diagnostics
     }
 }
@@ -79,7 +90,7 @@ impl<'a> TreeBuilder<'a> {
         }
         TreeOutput {
             trees: self.trees,
-            diagnostics: self.diagnostics,
+            diagnostics: self.diagnostics.finish(),
         }
     }
 
@@ -91,8 +102,54 @@ impl<'a> TreeBuilder<'a> {
         token.text(self.file)
     }
 
+    /// Groups one delimiter, returning an empty children list past the cap.
     fn delimited(&mut self, delimiter: Delimiter, open: Span) -> TokenTree {
         self.position += 1;
+        if self.depth >= SYNTAX_NESTING_LIMIT {
+            if !self.nesting_reported {
+                self.nesting_reported = true;
+                self.error(messages::LEX_NESTING_LIMIT, open)
+                    .with_arg("limit", i64::from(SYNTAX_NESTING_LIMIT));
+            }
+            let close = self.skip_nested(open);
+            return TokenTree::Delimited {
+                delimiter,
+                open,
+                children: Vec::new(),
+                close,
+            };
+        }
+        self.depth += 1;
+        let tree = self.delimited_group(delimiter, open);
+        self.depth -= 1;
+        tree
+    }
+
+    /// Consumes tokens up to and including the delimiter closing `open`.
+    fn skip_nested(&mut self, open: Span) -> Span {
+        let mut pending = 1_usize;
+        while let Some(token) = self.peek() {
+            if token.is_eof() {
+                break;
+            }
+            self.position += 1;
+            let TokenKind::Punct(punct) = token.kind else {
+                continue;
+            };
+            if opening_delimiter(punct).is_some() {
+                pending += 1;
+            } else if closing_delimiter(punct).is_some() {
+                pending -= 1;
+                if pending == 0 {
+                    return token.span;
+                }
+            }
+        }
+        Span::empty(open.file, open.end)
+    }
+
+    /// Groups the children of one already-opened delimiter.
+    fn delimited_group(&mut self, delimiter: Delimiter, open: Span) -> TokenTree {
         let mut children = Vec::new();
         loop {
             let Some(token) = self.peek() else {

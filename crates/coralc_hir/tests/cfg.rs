@@ -209,6 +209,20 @@ fn malformed_when_reports_diagnostics() {
 }
 
 #[test]
+fn deeply_negated_when_reports_depth_limit() {
+    let text = format!(
+        "#[when({})]
+fn deep() {{}}",
+        "!".repeat(200)
+    );
+    with_file(&text, |source, file| {
+        let diagnostics = cfg::item_enabled(function(file, "deep"), &CfgSet::new(), source)
+            .expect_err("unbounded negation");
+        assert_eq!(error_ids(&diagnostics), ["cfg.depth_limit"]);
+    });
+}
+
+#[test]
 fn cfg_expr_evaluates_directly() {
     let expression = CfgExpr::Or(
         Box::new(CfgExpr::Tag("gpu".to_owned())),

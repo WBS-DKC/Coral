@@ -5,6 +5,9 @@
     "aot.jit_attribute_forbidden": {
       "text": "AOT-only 构建不允许 `#[{attribute}]`（项 `{item}`）；请移除该属性或去掉 `--aot-only`"
     },
+    "cfg.depth_limit": {
+      "text": "`#[when]` 条件嵌套超过上限 {limit}"
+    },
     "cfg.invalid_expression": {
       "text": "配置标签表达式无效"
     },
@@ -64,6 +67,9 @@
     },
     "lex.missing_digits_after_radix": {
       "text": "进制前缀 `{prefix}` 后缺少数字"
+    },
+    "lex.nesting_limit": {
+      "text": "定界符嵌套深度超过上限 {limit}"
     },
     "lex.non_ascii_byte_literal": {
       "text": "字节字面量必须是 ASCII 字符"
@@ -407,6 +413,9 @@
     "ty.lifetime_elision": {
       "text": "无法推断省略的返回引用的生命周期，请显式标注生命周期"
     },
+    "ty.literal_out_of_range": {
+      "text": "字面量 {value} 超出类型 `{ty}` 的取值范围"
+    },
     "ty.missing_annotation": {
       "text": "`fn` 的{position}缺少类型标注"
     },
@@ -442,6 +451,9 @@
     },
     "ty.trait_obligation": {
       "text": "未满足 trait 约束 `{ty}: {trait}`"
+    },
+    "ty.type_depth_limit": {
+      "text": "类型或表达式的递归深度超过上限 {limit}"
     },
     "ty.type_mismatch": {
       "text": "类型不匹配：期望 {expected}，得到 {found}"

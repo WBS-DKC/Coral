@@ -187,6 +187,10 @@ pub fn when_enabled(
                 TagError::InvalidExpression(span) => {
                     Diagnostic::error(messages::PARSE_CODE, messages::CFG_INVALID_EXPRESSION, span)
                 }
+                TagError::DepthExceeded(span) => {
+                    Diagnostic::error(messages::PARSE_CODE, messages::CFG_DEPTH_LIMIT, span)
+                        .with_arg("limit", i64::from(NESTING_LIMIT))
+                }
             }),
         }
     }
@@ -281,7 +285,15 @@ enum TagError {
     InvalidWhen,
     /// The condition tokens are not a valid tag expression.
     InvalidExpression(Span),
+    /// The condition nests deeper than `NESTING_LIMIT`.
+    DepthExceeded(Span),
 }
+
+/// Deepest operator or group nesting a condition may carry.
+///
+/// Each level costs native recursion, so the cap keeps a hostile attribute from
+/// overflowing the compile thread instead of producing a diagnostic.
+const NESTING_LIMIT: u32 = 64;
 
 fn when_expression(attribute: &Attribute, source: &SourceFile) -> Result<CfgExpr, TagError> {
     match &attribute.kind.input {
@@ -296,6 +308,7 @@ struct TagExprParser<'a> {
     source: &'a SourceFile,
     trees: &'a [TokenTree],
     position: usize,
+    depth: u32,
 }
 
 impl<'a> TagExprParser<'a> {
@@ -304,6 +317,16 @@ impl<'a> TagExprParser<'a> {
             source,
             trees,
             position: 0,
+            depth: 0,
+        }
+    }
+
+    fn nested(trees: &'a [TokenTree], source: &'a SourceFile, depth: u32) -> Self {
+        Self {
+            source,
+            trees,
+            position: 0,
+            depth,
         }
     }
 
@@ -343,11 +366,18 @@ impl<'a> TagExprParser<'a> {
     }
 
     fn parse_not(&mut self, fallback: Span) -> Result<CfgExpr, TagError> {
-        if self.eat_punct(Punct::Bang) {
-            let inner = self.parse_not(fallback)?;
-            return Ok(CfgExpr::Not(Box::new(inner)));
+        let bang = match self.trees.get(self.position) {
+            Some(tree) if is_punct(tree, Punct::Bang) => tree.span(),
+            _ => return self.parse_atom(fallback),
+        };
+        if self.depth >= NESTING_LIMIT {
+            return Err(TagError::DepthExceeded(bang));
         }
-        self.parse_atom(fallback)
+        self.position += 1;
+        self.depth += 1;
+        let inner = self.parse_not(fallback);
+        self.depth -= 1;
+        Ok(CfgExpr::Not(Box::new(inner?)))
     }
 
     fn parse_atom(&mut self, fallback: Span) -> Result<CfgExpr, TagError> {
@@ -364,8 +394,11 @@ impl<'a> TagExprParser<'a> {
                 children,
                 ..
             } => {
+                if self.depth >= NESTING_LIMIT {
+                    return Err(TagError::DepthExceeded(tree.span()));
+                }
                 self.position += 1;
-                TagExprParser::new(children, self.source).parse(tree.span())
+                TagExprParser::nested(children, self.source, self.depth + 1).parse(tree.span())
             }
             other => Err(invalid_expression(other.span())),
         }

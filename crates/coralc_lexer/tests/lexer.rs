@@ -552,3 +552,19 @@ fn token_dump_snapshot() {
     }
     insta::assert_snapshot!("lexer_tokens", dump);
 }
+
+#[test]
+fn deeply_nested_delimiters_report_once_and_terminate() {
+    let depth = 100_000;
+    let source = "(".repeat(depth) + &")".repeat(depth);
+    let fixture = Fixture::new(&source);
+    let output = lex(fixture.file());
+    let trees = build_token_trees(fixture.file(), &output.tokens);
+    let reported = trees
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.message_id.as_str() == "lex.nesting_limit")
+        .count();
+    assert_eq!(reported, 1, "{:?}", trees.diagnostics.len());
+    assert_eq!(trees.trees.len(), 1);
+}

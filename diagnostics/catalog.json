@@ -11,6 +11,14 @@
         "item": "string"
       }
     },
+    "cfg.depth_limit": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "cfg",
+      "args": {
+        "limit": "number"
+      }
+    },
     "cfg.invalid_expression": {
       "code": "E-PAR-001",
       "severity": "error",
@@ -28,6 +36,15 @@
       "severity": "error",
       "stage": "cfg",
       "args": {}
+    },
+    "diag.too_many_diagnostics": {
+      "code": "W-PAR-001",
+      "severity": "info",
+      "stage": "driver",
+      "args": {
+        "count": "number",
+        "limit": "number"
+      }
     },
     "io.read_failed": {
       "code": "E-IO-001",
@@ -154,6 +171,14 @@
       "stage": "lexer",
       "args": {
         "prefix": "string"
+      }
+    },
+    "lex.nesting_limit": {
+      "code": "E-PAR-001",
+      "severity": "error",
+      "stage": "lexer",
+      "args": {
+        "limit": "number"
       }
     },
     "lex.non_ascii_byte_literal": {
@@ -1012,6 +1037,15 @@
       "stage": "typeck",
       "args": {}
     },
+    "ty.literal_out_of_range": {
+      "code": "E-TY-011",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "value": "string",
+        "ty": "string"
+      }
+    },
     "ty.missing_annotation": {
       "code": "E-TY-003",
       "severity": "error",
@@ -1109,6 +1143,14 @@
       "args": {
         "trait": "string",
         "ty": "string"
+      }
+    },
+    "ty.type_depth_limit": {
+      "code": "E-TY-026",
+      "severity": "error",
+      "stage": "typeck",
+      "args": {
+        "limit": "number"
       }
     },
     "ty.type_mismatch": {

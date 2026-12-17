@@ -5,6 +5,9 @@
     "aot.jit_attribute_forbidden": {
       "text": "`#[{attribute}]` is not allowed in an AOT-only build (item `{item}`); remove the attribute or drop `--aot-only`"
     },
+    "cfg.depth_limit": {
+      "text": "`#[when]` condition nests deeper than the limit of {limit}"
+    },
     "cfg.invalid_expression": {
       "text": "invalid configuration tag expression"
     },
@@ -13,6 +16,9 @@
     },
     "cfg.invalid_when": {
       "text": "`#[when]` requires a parenthesized configuration tag expression"
+    },
+    "diag.too_many_diagnostics": {
+      "text": "{count} further diagnostics were suppressed after the limit of {limit}"
     },
     "io.read_failed": {
       "text": "cannot read `{path}`: {error}"
@@ -64,6 +70,9 @@
     },
     "lex.missing_digits_after_radix": {
       "text": "missing digits after radix prefix `{prefix}`"
+    },
+    "lex.nesting_limit": {
+      "text": "delimiter nesting exceeds the limit of {limit}"
     },
     "lex.non_ascii_byte_literal": {
       "text": "byte literal must be an ASCII character"
@@ -407,6 +416,9 @@
     "ty.lifetime_elision": {
       "text": "cannot infer the lifetime of an elided output reference; add an explicit lifetime"
     },
+    "ty.literal_out_of_range": {
+      "text": "literal {value} is outside the range of the type `{ty}`"
+    },
     "ty.missing_annotation": {
       "text": "`fn` {position} is missing a type annotation"
     },
@@ -442,6 +454,9 @@
     },
     "ty.trait_obligation": {
       "text": "the trait bound `{ty}: {trait}` is not satisfied"
+    },
+    "ty.type_depth_limit": {
+      "text": "type or expression nesting exceeds the limit of {limit}"
     },
     "ty.type_mismatch": {
       "text": "type mismatch: expected {expected}, found {found}"

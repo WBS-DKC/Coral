@@ -106,6 +106,8 @@ pub const LEX_UNCLOSED_DELIMITER: &str = "lex.unclosed_delimiter";
 pub const LEX_UNEXPECTED_CLOSING_DELIMITER: &str = "lex.unexpected_closing_delimiter";
 /// A macro fragment kind is invalid.
 pub const LEX_INVALID_MACRO_FRAGMENT: &str = "lex.invalid_macro_fragment";
+/// Delimiter nesting exceeds the lexer limit.
+pub const LEX_NESTING_LIMIT: &str = "lex.nesting_limit";
 /// A required token is missing.
 pub const PARSE_EXPECTED_TOKEN: &str = "parse.expected_token";
 /// A required token is missing at end of file.
@@ -158,6 +160,8 @@ pub const CFG_INVALID_FILE_TAGS: &str = "cfg.invalid_file_tags";
 pub const CFG_INVALID_WHEN: &str = "cfg.invalid_when";
 /// A configuration tag expression is malformed.
 pub const CFG_INVALID_EXPRESSION: &str = "cfg.invalid_expression";
+/// A configuration tag expression nests deeper than the limit.
+pub const CFG_DEPTH_LIMIT: &str = "cfg.depth_limit";
 /// A macro invocation does not resolve to a user or built-in macro.
 pub const MACRO_UNKNOWN: &str = "macro.unknown";
 /// A user macro redefines a built-in macro name.
@@ -236,6 +240,8 @@ pub const TY_DEVICE_SPACE_CODE: &str = "E-TY-023";
 pub const TY_DEVICE_FAMILY_CODE: &str = "E-TY-024";
 /// An execution-model device builtin is misused.
 pub const TY_DEVICE_BUILTIN_CODE: &str = "E-TY-025";
+/// A structural recursion exceeds the type depth limit.
+pub const TY_TYPE_DEPTH_CODE: &str = "E-TY-026";
 /// Device inline assembly placement or shape is invalid.
 pub const TY_DEVICE_ASM_CODE: &str = "E-TY-022";
 /// A type name does not resolve.
@@ -266,6 +272,8 @@ pub const TY_TYPE_UNCERTAIN: &str = "ty.type_uncertain";
 pub const TY_AWAIT_OUTSIDE_ASYNC: &str = "ty.await_outside_async";
 /// A constant expression overflows the integer range.
 pub const TY_CONST_OVERFLOW: &str = "ty.const_overflow";
+/// An integer literal does not fit its resolved type.
+pub const TY_LITERAL_OUT_OF_RANGE: &str = "ty.literal_out_of_range";
 /// A constant expression divides or takes a remainder by zero.
 pub const TY_CONST_DIVISION_BY_ZERO: &str = "ty.const_division_by_zero";
 /// An array length is not a constant integer expression.
@@ -324,6 +332,8 @@ pub const TY_BORROW_CONFLICT_LOAN: &str = "ty.borrow_conflict_loan";
 pub const TY_MONO_RECURSION: &str = "ty.mono_recursion";
 /// A `proc` call graph contains a cycle through this `proc`.
 pub const TY_PROC_RECURSION: &str = "ty.proc_recursion";
+/// Type or expression nesting exceeds the structural depth limit.
+pub const TY_TYPE_DEPTH_LIMIT: &str = "ty.type_depth_limit";
 /// A referenced tag is not declared.
 pub const TAG_UNDEFINED: &str = "tag.undefined";
 /// A built-in tag is redeclared.
@@ -402,6 +412,10 @@ pub const AOT_JIT_ATTRIBUTE: &str = "aot.jit_attribute_forbidden";
 pub const TARGET_CODE: &str = "E-TGT-001";
 /// Message identifier for the cross-target link refusal.
 pub const TARGET_CROSS_LINK: &str = "target.cross_link_unsupported";
+/// Diagnostic-plumbing messages share one warning category.
+pub const DIAG_BUDGET_CODE: &str = "W-PAR-001";
+/// A stage suppressed diagnostics past its budget.
+pub const DIAG_TOO_MANY_DIAGNOSTICS: &str = "diag.too_many_diagnostics";
 
 /// All lexical message identifiers.
 pub const LEX_MESSAGE_IDS: &[&str] = &[
@@ -436,6 +450,7 @@ pub const LEX_MESSAGE_IDS: &[&str] = &[
     LEX_UNCLOSED_DELIMITER,
     LEX_UNEXPECTED_CLOSING_DELIMITER,
     LEX_INVALID_MACRO_FRAGMENT,
+    LEX_NESTING_LIMIT,
 ];
 
 /// All parser message identifiers.
@@ -470,6 +485,7 @@ pub const CFG_MESSAGE_IDS: &[&str] = &[
     CFG_INVALID_FILE_TAGS,
     CFG_INVALID_WHEN,
     CFG_INVALID_EXPRESSION,
+    CFG_DEPTH_LIMIT,
 ];
 
 /// All macro message identifiers.
@@ -513,6 +529,7 @@ pub const TY_MESSAGE_IDS: &[&str] = &[
     TY_TYPE_UNCERTAIN,
     TY_AWAIT_OUTSIDE_ASYNC,
     TY_CONST_OVERFLOW,
+    TY_LITERAL_OUT_OF_RANGE,
     TY_CONST_DIVISION_BY_ZERO,
     TY_CONST_NOT_CONSTANT,
     TY_CONST_NEGATIVE_LENGTH,
@@ -542,6 +559,7 @@ pub const TY_MESSAGE_IDS: &[&str] = &[
     TY_BORROW_CONFLICT_LOAN,
     TY_MONO_RECURSION,
     TY_PROC_RECURSION,
+    TY_TYPE_DEPTH_LIMIT,
 ];
 
 /// All tag checking message identifiers.
@@ -616,6 +634,7 @@ pub const ALL_MESSAGE_IDS: &[&str] = &[
     LEX_UNCLOSED_DELIMITER,
     LEX_UNEXPECTED_CLOSING_DELIMITER,
     LEX_INVALID_MACRO_FRAGMENT,
+    LEX_NESTING_LIMIT,
     PARSE_EXPECTED_TOKEN,
     PARSE_EXPECTED_TOKEN_EOF,
     PARSE_EXPECTED_IDENTIFIER,
@@ -642,6 +661,7 @@ pub const ALL_MESSAGE_IDS: &[&str] = &[
     CFG_INVALID_FILE_TAGS,
     CFG_INVALID_WHEN,
     CFG_INVALID_EXPRESSION,
+    CFG_DEPTH_LIMIT,
     MACRO_UNKNOWN,
     MACRO_BUILTIN_SHADOW,
     MACRO_DUPLICATE,
@@ -673,6 +693,7 @@ pub const ALL_MESSAGE_IDS: &[&str] = &[
     TY_TYPE_UNCERTAIN,
     TY_AWAIT_OUTSIDE_ASYNC,
     TY_CONST_OVERFLOW,
+    TY_LITERAL_OUT_OF_RANGE,
     TY_CONST_DIVISION_BY_ZERO,
     TY_CONST_NOT_CONSTANT,
     TY_CONST_NEGATIVE_LENGTH,
@@ -702,6 +723,7 @@ pub const ALL_MESSAGE_IDS: &[&str] = &[
     TY_BORROW_CONFLICT_LOAN,
     TY_MONO_RECURSION,
     TY_PROC_RECURSION,
+    TY_TYPE_DEPTH_LIMIT,
     TAG_UNDEFINED,
     TAG_BUILTIN_REDEFINITION,
     TAG_DUPLICATE_DEFINITION,
@@ -738,6 +760,7 @@ pub const ALL_MESSAGE_IDS: &[&str] = &[
     TAG_HELP_UNKNOWN_CALL,
     TAG_HELP_CONFLICT,
     IO_READ_FAILED,
+    DIAG_TOO_MANY_DIAGNOSTICS,
     AOT_JIT_ATTRIBUTE,
     TARGET_CROSS_LINK,
 ];
