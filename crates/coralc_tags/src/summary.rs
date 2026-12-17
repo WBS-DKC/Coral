@@ -89,7 +89,7 @@ pub struct CallableSummary {
 pub struct SummaryIndex {
     entries: BTreeMap<HirId, CallableSummary>,
     functions: BTreeMap<(String, String), HirId>,
-    methods: BTreeMap<String, HirId>,
+    methods: BTreeMap<String, Vec<HirId>>,
     externs: BTreeMap<String, CallableSummary>,
 }
 
@@ -109,10 +109,26 @@ impl SummaryIndex {
             .and_then(|hir| self.entries.get(hir))
     }
 
-    /// Summary of a method by name; the first declaration wins.
+    /// Summary of a method by name. MIR records only the bare callee name, so a
+    /// name declared by several impls cannot be pinned to one receiver type; the
+    /// call then yields no summary rather than another type's contract.
     #[must_use]
     pub fn method(&self, name: &str) -> Option<&CallableSummary> {
-        self.methods.get(name).and_then(|hir| self.entries.get(hir))
+        let decls = self.methods.get(name)?;
+        let first = decls.first().and_then(|hir| self.entries.get(hir))?;
+        let shape = contract_shape(first);
+        let agrees = decls
+            .iter()
+            .skip(1)
+            .filter_map(|hir| self.entries.get(hir))
+            .all(|other| contract_shape(other) == shape);
+        agrees.then_some(first)
+    }
+
+    /// Declarations reachable under a method name, in registration order.
+    #[must_use]
+    pub fn method_declarations(&self, name: &str) -> &[HirId] {
+        self.methods.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// Summary of an `extern` declaration by name.
@@ -196,7 +212,17 @@ impl Walker<'_> {
                         self.items(items, &path);
                     }
                 }
-                _ => {}
+                // Remaining kinds declare no callable with a contract.
+                HirItemKind::Struct(_)
+                | HirItemKind::Enum(_)
+                | HirItemKind::Union(_)
+                | HirItemKind::TypeAlias(_)
+                | HirItemKind::Const(_)
+                | HirItemKind::Static(_)
+                | HirItemKind::Tag(_)
+                | HirItemKind::Use(_)
+                | HirItemKind::MacroDef(_)
+                | HirItemKind::InnerAttribute(_) => {}
             }
         }
     }
@@ -231,8 +257,8 @@ impl Walker<'_> {
 
     fn impl_item(&mut self, impl_item: &HirImpl, module: &[String]) {
         for member in &impl_item.items {
-            if let coralc_hir::hir::HirImplItemKind::Method(method) = &member.kind {
-                self.register(
+            match &member.kind {
+                coralc_hir::hir::HirImplItemKind::Method(method) => self.register(
                     member.id,
                     module,
                     &method.name,
@@ -241,7 +267,8 @@ impl Walker<'_> {
                     method.contract.as_ref(),
                     &method.attrs,
                     true,
-                );
+                ),
+                coralc_hir::hir::HirImplItemKind::AssocType(_) => {}
             }
         }
     }
@@ -264,7 +291,7 @@ impl Walker<'_> {
             .functions
             .entry((module.join("::"), key.clone()))
             .or_insert(hir);
-        self.summaries.methods.entry(key).or_insert(hir);
+        self.summaries.methods.entry(key).or_default().push(hir);
         self.summaries.entries.entry(hir).or_insert(summary);
     }
 
@@ -431,6 +458,36 @@ fn pattern_binding_name(pattern: &Pattern) -> Option<&str> {
     }
 }
 
+/// What a call site may learn from a summary. `span` and `has_body` differ
+/// between declarations that promise the same thing, so they stay out.
+fn contract_shape(summary: &CallableSummary) -> String {
+    let mut parts = vec![if summary.trusted { "trusted" } else { "-" }.to_owned()];
+    for param in &summary.params {
+        parts.push(format!(
+            "{:?}:{}",
+            param.mode,
+            param
+                .requirement
+                .as_ref()
+                .map_or(String::new(), |tag| tag.text.clone())
+        ));
+    }
+    parts.push(format!(
+        "ret:{}",
+        summary
+            .ret
+            .as_ref()
+            .map_or(String::new(), |tag| tag.text.clone())
+    ));
+    for item in &summary.contract {
+        parts.push(format!(
+            "{:?}{}:{}",
+            item.modifier, item.target, item.tag.text
+        ));
+    }
+    parts.join("|")
+}
+
 fn has_trusted(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.kind.path.kind.segments.last().is_some_and(
@@ -534,6 +591,35 @@ mod tests {
         let method = summaries.method("take").expect("method summary");
         assert_eq!(method.params[0].mode, ParamMode::RefMut);
         assert_eq!(method.contract[0].target, 0);
+    }
+
+    #[test]
+    fn colliding_method_names_transfer_no_contract() {
+        let (summaries, diagnostics) = summaries_of(
+            "impl A { fn peek(&self) -> i32 with dirty { 0 } }
+impl B { fn peek(&self) -> i32 { 1 } }",
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(summaries.method_declarations("peek").len(), 2);
+        assert!(
+            summaries.method("peek").is_none(),
+            "a bare name must not hand A's guarantee to B's call"
+        );
+    }
+
+    #[test]
+    fn equal_method_contracts_still_resolve() {
+        let (summaries, diagnostics) = summaries_of(
+            "impl A { fn peek(&self) -> i32 with dirty { 0 } }
+impl B { fn peek(&self) -> i32 with dirty { 1 } }",
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(summaries.method_declarations("peek").len(), 2);
+        let method = summaries.method("peek").expect("same contract");
+        assert_eq!(
+            method.ret.as_ref().map(|tag| tag.text.as_str()),
+            Some("dirty")
+        );
     }
 
     #[test]

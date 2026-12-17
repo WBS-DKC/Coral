@@ -170,8 +170,8 @@ impl Stream {
         self.device.make_current()?;
         let driver = self.device.driver();
         // SAFETY: both handles are live and belong to the current context.
-        driver
-            .check(unsafe { (driver.api.cu_stream_wait_event)(self.handle, event.handle(), 0) })?;
+        let waited = unsafe { (driver.api.cu_stream_wait_event)(self.handle, event.handle(), 0) };
+        driver.check(waited)?;
         Ok(())
     }
 

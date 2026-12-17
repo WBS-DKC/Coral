@@ -1,6 +1,6 @@
 //! Handwritten Coral lexer.
 
-use coralc_diag::{Diagnostic, messages};
+use coralc_diag::{Diagnostic, DiagnosticBudget, messages};
 use coralc_span::{SourceFile, Span};
 use unicode_ident::{is_xid_continue, is_xid_start};
 
@@ -47,11 +47,11 @@ struct Lexer<'a> {
     text: &'a str,
     position: usize,
     tokens: Vec<Token>,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: DiagnosticBudget,
 }
 
 impl ErrorEmitter for Lexer<'_> {
-    fn diagnostics_mut(&mut self) -> &mut Vec<Diagnostic> {
+    fn diagnostics_mut(&mut self) -> &mut DiagnosticBudget {
         &mut self.diagnostics
     }
 }
@@ -63,7 +63,7 @@ impl<'a> Lexer<'a> {
             text: file.text(),
             position: 0,
             tokens: Vec::new(),
-            diagnostics: Vec::new(),
+            diagnostics: DiagnosticBudget::new(),
         }
     }
 
@@ -100,7 +100,7 @@ impl<'a> Lexer<'a> {
         ));
         LexOutput {
             tokens: self.tokens,
-            diagnostics: self.diagnostics,
+            diagnostics: self.diagnostics.finish(),
         }
     }
 

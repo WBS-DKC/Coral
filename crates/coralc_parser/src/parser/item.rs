@@ -46,6 +46,15 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_item(&mut self) -> Option<Item> {
+        if !self.enter_depth() {
+            return None;
+        }
+        let item = self.parse_item_inner();
+        self.leave_depth();
+        item
+    }
+
+    fn parse_item_inner(&mut self) -> Option<Item> {
         let initial = self.current().span;
         let attrs = self.parse_outer_attributes();
         let visibility = self.parse_visibility();
@@ -1108,7 +1117,10 @@ impl Parser<'_> {
     }
 
     fn parse_use_group(&mut self) -> (UseSegment, Span) {
-        self.bump();
+        let open = self.bump().span;
+        if !self.enter_depth() {
+            return (UseSegment::Group(Vec::new()), open);
+        }
         let mut trees = Vec::new();
         while !self.at_punct(Punct::RBrace) && !self.at_eof() {
             trees.push(self.parse_use_tree());
@@ -1119,6 +1131,7 @@ impl Parser<'_> {
         }
         let close = self.current().span;
         self.expect_punct(Punct::RBrace, "`}`");
+        self.leave_depth();
         (UseSegment::Group(trees), close)
     }
 

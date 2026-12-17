@@ -175,6 +175,14 @@ impl<'a> Lowerer<'a> {
                     length.span,
                 ));
             }
+            // Lengths are `usize`; a folded value past its width wrapped.
+            coralc_const::Outcome::Value(value) if value > i128::from(u64::MAX) => {
+                self.diagnostics.push(Diagnostic::error(
+                    messages::TY_CONST_CODE,
+                    messages::TY_CONST_OVERFLOW,
+                    length.span,
+                ));
+            }
             coralc_const::Outcome::Error(error) => {
                 let message = match error {
                     coralc_const::ConstError::Overflow => messages::TY_CONST_OVERFLOW,
@@ -224,7 +232,13 @@ impl<'a> Lowerer<'a> {
     fn lower_const_arg(&mut self, arg: &ConstArg) -> ConstArgTy {
         match &arg.kind {
             ConstArgKind::Literal(literal) => ConstArgTy::Literal(literal.kind.text.clone()),
-            ConstArgKind::Path(path) => self.lower_const_path(path).unwrap_or(ConstArgTy::Error),
+            ConstArgKind::Path(path) => match self.lower_const_path(path) {
+                Some(value) => value,
+                None => {
+                    self.unknown_value(path.span, &const_path_label(path));
+                    ConstArgTy::Error
+                }
+            },
             ConstArgKind::Shape(items) => ConstArgTy::Shape(
                 items
                     .iter()
@@ -583,6 +597,37 @@ impl<'a> Lowerer<'a> {
                 .with_arg("name", name.to_owned()),
         );
     }
+
+    fn unknown_value(&mut self, span: Span, name: &str) {
+        self.diagnostics.push(
+            Diagnostic::error(messages::TY_CODE, messages::TY_UNKNOWN_VALUE, span)
+                .with_arg("name", name.to_owned()),
+        );
+    }
+}
+
+/// Path text of a const argument that lowering cannot express.
+fn const_path_label(path: &ExprPath) -> String {
+    let mut names: Vec<String> = Vec::new();
+    if let ExprPathKind::Qualified { trait_path, .. } = &path.kind
+        && let Some(TypePathKind::Plain { segments, .. }) =
+            trait_path.as_ref().map(|path| &path.kind)
+    {
+        names.extend(
+            segments
+                .iter()
+                .map(|segment| segment_name(&segment.kind.ident)),
+        );
+    }
+    let segments = match &path.kind {
+        ExprPathKind::Plain { segments, .. } | ExprPathKind::Qualified { segments, .. } => segments,
+    };
+    names.extend(
+        segments
+            .iter()
+            .map(|segment| path_ident_name(&segment.kind.ident.kind)),
+    );
+    names.join("::")
 }
 
 fn segment_name(ident: &PathIdent) -> String {

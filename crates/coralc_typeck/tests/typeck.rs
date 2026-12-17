@@ -294,6 +294,60 @@ fn array_length_expressions_are_evaluated() {
 }
 
 #[test]
+fn array_length_fold_overflow_is_diagnosed() {
+    for source in [
+        "struct S { a: [u8; 170141183460469231731687303715884105727 + 1] }\n",
+        "struct S { a: [u8; 0 - 170141183460469231731687303715884105728] }\n",
+        "struct S { a: [u8; 9223372036854775807 * 4] }\n",
+    ] {
+        let output = check_source(source);
+        assert_eq!(messages(&output), ["ty.const_overflow"], "{source}");
+        assert_eq!(output.diagnostics[0].code.as_str(), "E-TY-011");
+    }
+}
+
+#[test]
+fn int_literals_outside_their_type_are_diagnosed() {
+    for source in [
+        "fn f() { let a: i8 = 200; }\n",
+        "fn f() { let b: i16 = 0x8000; }\n",
+        "fn f() { let c: i8 = 400i8; }\n",
+        "fn f() { let d: i8 = 0xFFi8 as i8; }\n",
+        "fn f() { let e: i8 = 128i8; }\n",
+        "fn f() { let g: i8 = -129i8; }\n",
+        "fn f() { let h: u8 = 0b100000000; }\n",
+        "fn f() { let i: i128 = 170141183460469231731687303715884105728; }\n",
+        "const K: u8 = 300;\nfn f() {}\n",
+    ] {
+        let output = check_source(source);
+        assert_eq!(messages(&output), ["ty.literal_out_of_range"], "{source}");
+        assert_eq!(output.diagnostics[0].code.as_str(), "E-TY-011");
+    }
+
+    let reported = check_source("fn f() { let a: i8 = 200; }\n");
+    assert_eq!(arg(&reported.diagnostics[0], "value"), Some("200"));
+    assert_eq!(arg(&reported.diagnostics[0], "ty"), Some("i8"));
+}
+
+#[test]
+fn representable_and_modular_int_literals_still_typecheck() {
+    for source in [
+        "fn f() { let a: i8 = -128; let b: i8 = 127; }\n",
+        "fn f() { let a: u8 = 255; let b: usize = 18446744073709551615; }\n",
+        "fn f() { let a: i32 = 0x7FFFFFFF; let b: u32 = 0xFFFFFFFF; }\n",
+        "fn f() { let a: i8 = 255 as i8; let b = 300u16 as u8; }\n",
+        "fn f() { let a = 1_000_000i64; let b = [200u8, 1u8]; }\n",
+    ] {
+        let output = check_source(source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{source}: {:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
 fn const_parameters_are_recorded() {
     let output = check_source("fn chunk<const N: usize>(x: &[u8]) -> [u8; N] { loop {} }\n");
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
@@ -578,6 +632,22 @@ fn unknown_body_values_are_reported() {
     assert_eq!(messages(&output), ["ty.unknown_value"]);
     assert_eq!(output.diagnostics[0].code.as_str(), "E-TY-001");
     assert_eq!(arg(&output.diagnostics[0], "name"), Some("missing"));
+}
+
+#[test]
+fn unresolvable_const_arg_path_is_reported_at_lowering() {
+    let output = check_source(
+        "trait Lim { fn lim(&self); }\nstruct Buf<const K: usize> { v: u8 }\nfn take(w: Buf<[<u8 as Lim>::SIZE, 2]>) {}\n",
+    );
+    let reported = output.diagnostics.iter().find(|diagnostic| {
+        diagnostic.message_id.as_str() == "ty.unknown_value"
+            && arg(diagnostic, "name") == Some("Lim::SIZE")
+    });
+    assert!(
+        reported.is_some(),
+        "no diagnostic naming the const path: {:?}",
+        messages(&output)
+    );
 }
 
 #[test]
@@ -1467,5 +1537,65 @@ fn workgroup_uniform_builtins(t: u32) {
 }
 "#,
     );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+}
+
+fn proc_chain_source(count: usize) -> String {
+    let mut src = String::from("struct W<T> { v: T }\nproc r0(x: u8) -> u8 { x }\n");
+    for k in 1..count {
+        src.push_str(&format!("proc r{k}(x) {{ W {{ v: r{}(x) }} }}\n", k - 1));
+    }
+    src
+}
+
+#[test]
+fn copy_struct_chain_of_forty_seven_is_accepted_without_overflow() {
+    let mut src = String::from("#[derive(Copy)] struct W0 { v: u8 }\n");
+    for k in 1..47 {
+        src.push_str(&format!(
+            "#[derive(Copy)] struct W{k} {{ v: W{} }}\n",
+            k - 1
+        ));
+    }
+    src.push_str(&format!(
+        "fn probe(w: W46) -> u8 {{ w{} }}\nfn same<T>(a: T, b: T) {{ let _ = a; let _ = b; }}\nfn eq(w: W46, z: W46) {{ same(w, z); }}\n",
+        ".v".repeat(47)
+    ));
+    let output = check_source(&src);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+}
+
+#[test]
+fn proc_chain_past_the_depth_limit_reports_type_depth() {
+    let output = check_source(&proc_chain_source(140));
+    assert!(
+        messages(&output).contains(&"ty.type_depth_limit"),
+        "{:?}",
+        messages(&output)
+    );
+}
+
+#[test]
+fn proc_chain_within_the_depth_limit_is_accepted() {
+    let output = check_source(&proc_chain_source(120));
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+}
+
+#[test]
+fn nonrecursive_thirteen_level_type_dag_is_accepted() {
+    let mut src = String::from("struct S0 { v: u8 }\n");
+    for k in 1..13 {
+        src.push_str(&format!("struct S{k} {{ v: S{} }}\n", k - 1));
+    }
+    let mut nested = String::from("u8");
+    for _ in 0..13 {
+        nested = format!("W<{nested}>");
+    }
+    src.push_str(&format!(
+        "struct W<T> {{ v: T }}\nfn probe(w: {nested}) -> u8 {{ w{} }}\nfn chain(s: S12) -> u8 {{ s{} }}\nfn use_it(x: {nested}, s: S12) {{ let y = probe(x); let _ = y; let z = chain(s); let _ = z; }}\n",
+        ".v".repeat(13),
+        ".v".repeat(13)
+    ));
+    let output = check_source(&src);
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
 }

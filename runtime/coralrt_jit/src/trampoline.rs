@@ -11,11 +11,13 @@
 //! Supported architectures: x86-64 and AArch64. Other targets report
 //! [`TrampolineError::UnsupportedArchitecture`] instead of guessing.
 //!
-//! AArch64 note: this stub is written once and never patched, and the W^X
-//! transition performs the `mprotect`/`VirtualProtect` system call that the
-//! architecture requires before the page is fetched; instruction-cache
-//! invalidation for pages written after first execution is a D8 follow-up
-//! when self-modifying tiers land. x86-64 needs none (coherent I-cache).
+//! AArch64 note: this stub is written once, before the W^X transition, and
+//! [`crate::mem`] ends that transition with an instruction-cache barrier
+//! (`sys_icache_invalidate`/`__clear_cache`, `FlushInstructionCache` on
+//! Windows), so the page is fetchable as soon as it is published. Invalidating
+//! pages patched *after* first execution stays a D8 follow-up for the
+//! self-modifying tiers; no path in this crate does it today. x86-64 needs no
+//! barrier (the instruction cache snoops stores).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -204,5 +206,22 @@ mod tests {
         assert_eq!(function(40, 2), 42);
         trampoline.swap(sub as *const () as usize);
         assert_eq!(function(44, 2), 42);
+    }
+
+    #[test]
+    fn publishing_a_stub_barriers_its_page() {
+        // `Trampoline::new` writes the stub and then seals the page, so the
+        // coherence barrier of `crate::mem` must run before the entry is handed
+        // out; the tests above execute the entry, which is the same transition
+        // a caller depends on.
+        let before = crate::mem::icache_barriers();
+        let trampoline =
+            Trampoline::new(answer_one as *const () as usize).expect("trampoline builds");
+        assert_eq!(
+            crate::mem::icache_barriers(),
+            before + 1,
+            "the published stub went through exactly one barrier"
+        );
+        assert_eq!(call(trampoline.entry()), 1, "and the code fetches");
     }
 }

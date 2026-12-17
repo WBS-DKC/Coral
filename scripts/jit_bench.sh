@@ -47,7 +47,10 @@ if [[ -x /usr/bin/time ]] && /usr/bin/time -f '%M' true >/dev/null 2>&1; then
     gnu_time=/usr/bin/time
 fi
 
-now_ns() { date +%s%N; }
+# shellcheck source=lib/ns_clock.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/ns_clock.sh"
+coral_setup_ns_clock jit_bench.sh >/dev/null
+now_ns() { time_ns; }
 median() {
     sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}'
 }

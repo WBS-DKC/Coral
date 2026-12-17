@@ -221,7 +221,7 @@ fn run(cli: Cli) -> Result<u8> {
         && let Some(triple) = &cli.target
         && env::var_os(link::LINKER_ENV).is_none()
         && let Ok(host) = coralc_codegen_cranelift::host_target()
-        && host.triple != *triple
+        && canonical_triple(&host.triple) != canonical_triple(triple)
     {
         let diagnostic = Diagnostic::error(
             messages::TARGET_CODE,
@@ -334,10 +334,16 @@ fn run(cli: Cli) -> Result<u8> {
             events.fail(&diagnostics)?;
             return Ok(EXIT_DIAGNOSTICS);
         }
-        events.finish_with_hash(fnv1a(coralc_ast::dump(&parsed.file).as_bytes()))?;
+        let ast_dump = (cli.emit == Some(Emit::Ast)).then(|| coralc_ast::dump(&parsed.file));
+        events.finish_with_hash(stage_digest(
+            "parse_file",
+            &sources,
+            parsed.file.kind.items.len(),
+            ast_dump.as_deref(),
+        ))?;
         match cli.emit {
             Some(Emit::Ast) => {
-                let dump = coralc_ast::dump(&parsed.file);
+                let dump = ast_dump.unwrap_or_else(|| coralc_ast::dump(&parsed.file));
                 let mut stdout = io::stdout().lock();
                 stdout
                     .write_all(dump.as_bytes())
@@ -386,8 +392,7 @@ fn run(cli: Cli) -> Result<u8> {
                 let mut payload = metadata.to_json().context("encoding package metadata")?;
                 payload.push('\n');
                 match &cli.output {
-                    Some(path) => fs::write(path, payload.as_bytes())
-                        .with_context(|| format!("writing metadata to {}", path.display()))?,
+                    Some(path) => write_bytes(path, payload.as_bytes())?,
                     None => {
                         let mut stdout = io::stdout().lock();
                         stdout
@@ -713,6 +718,39 @@ fn run(cli: Cli) -> Result<u8> {
     Ok(EXIT_SUCCESS)
 }
 
+/// Triple spelling used for host/target identity, so the aliases the shared
+/// target table accepts (`arm64` for `aarch64`, `amd64` for `x86_64`) and an
+/// operating-system version suffix (`darwin27.2.0`) do not read as a
+/// cross compilation.
+fn canonical_triple(triple: &str) -> String {
+    let lowered = triple.trim().to_ascii_lowercase();
+    let mut parts: Vec<&str> = lowered.split('-').collect();
+    if let Some(arch) = parts.first_mut() {
+        *arch = match *arch {
+            "arm64" => "aarch64",
+            "amd64" => "x86_64",
+            other => other,
+        };
+    }
+    if let Some(platform) = parts.last_mut() {
+        *platform = platform.trim_end_matches(|tail: char| tail.is_ascii_digit() || tail == '.');
+    }
+    parts.join("-")
+}
+
+/// The target code generation builds for: a spelling whose canonical form is
+/// the host's resolves to the host triple, which every backend accepts.
+fn requested_target(cli: &Cli, host: &Target) -> Result<Target> {
+    let Some(triple) = &cli.target else {
+        return Ok(host.clone());
+    };
+    if canonical_triple(triple) == canonical_triple(&host.triple) {
+        return Ok(host.clone());
+    }
+    Target::new(triple.clone())
+        .with_context(|| format!("target `{triple}` is outside the shared target table"))
+}
+
 /// Built-in configuration tags for the selected target and profile, plus
 /// every custom tag supplied with `--tag`.
 fn config_tags(cli: &Cli) -> hir_cfg::CfgSet {
@@ -851,7 +889,12 @@ fn lower_frontend(
             events.fail(&diagnostics)?;
             return Ok(None);
         }
-        events.finish_with_hash(fnv1a(coralc_ast::dump(&expanded.file).as_bytes()))?;
+        events.finish_with_hash(stage_digest(
+            "expand_macros",
+            sources,
+            expanded.file.kind.items.len(),
+            None,
+        ))?;
         events.start(Role::LowerHir)?;
         let lowered = hir::lower(&expanded.file, &cfg, source);
         let mut diagnostics = lowered.diagnostics;
@@ -893,8 +936,31 @@ fn lower_frontend(
             return Ok(None);
         }
     }
-    events.finish_with_hash(fnv1a(coralc_hir::dump(&krate).as_bytes()))?;
+    let hir_dump = (cli.emit == Some(Emit::Hir)).then(|| coralc_hir::dump(&krate));
+    events.finish_with_hash(stage_digest(
+        "lower_hir",
+        sources,
+        krate.items.len(),
+        hir_dump.as_deref(),
+    ))?;
     Ok(Some(krate))
+}
+
+/// Stage output digest for the event stream.
+///
+/// The AST and HIR dumps grow quadratically on left-deep operator chains, so
+/// they are only materialized when the dump itself is the requested artifact;
+/// otherwise the digest covers the stage name, the sources it consumed and
+/// its item count, which stays stable for identical compilations.
+fn stage_digest(stage: &str, sources: &SourceMap, items: usize, dump: Option<&str>) -> u64 {
+    if let Some(dump) = dump {
+        return fnv1a(dump.as_bytes());
+    }
+    let mut hasher = ContentHasher::new();
+    hasher.write_framed(stage.as_bytes());
+    hasher.write(&fnv1a(&source_bundle(sources)).to_le_bytes());
+    hasher.write(&(items as u64).to_le_bytes());
+    hasher.finish()
 }
 
 /// Content hash of the configuration tag set (every tag length-prefixed, so
@@ -1141,11 +1207,7 @@ fn hybrid_exe_image(
         return Ok(None);
     }
     let host = coralc_codegen_cranelift::host_target().context("detecting the host target")?;
-    let target = match &cli.target {
-        Some(triple) => Target::new(triple.clone())
-            .with_context(|| format!("target `{triple}` is outside the shared target table"))?,
-        None => host.clone(),
-    };
+    let target = requested_target(cli, &host)?;
     let image = coralc_codegen_cranelift::compile_object_jit_selected(
         mono,
         &host,
@@ -1439,7 +1501,7 @@ fn run_jit_program(
 ) -> Result<u8> {
     let host = coralc_codegen_cranelift::host_target().context("detecting the host target")?;
     if let Some(triple) = &cli.target
-        && *triple != host.triple
+        && canonical_triple(&host.triple) != canonical_triple(triple)
     {
         eprintln!(
             "coralc: `--emit=run` executes on the host `{}`; the requested target `{triple}` needs `--emit=exe`",
@@ -2105,11 +2167,8 @@ fn images_digest(images: &[UnitImage]) -> u64 {
 /// accepted the program, so no user-visible diagnostic code applies (design
 /// constraint C11).
 fn compile_images(cli: &Cli, mono: &coralc_mono::MonoOutput) -> Result<Vec<UnitImage>> {
-    let target = match &cli.target {
-        Some(triple) => Target::new(triple.clone())
-            .with_context(|| format!("target `{triple}` is outside the shared target table"))?,
-        None => coralc_codegen_cranelift::host_target().context("detecting the host target")?,
-    };
+    let host = coralc_codegen_cranelift::host_target().context("detecting the host target")?;
+    let target = requested_target(cli, &host)?;
     match cli.backend {
         BackendChoice::Cranelift => {
             let mut backend = coralc_codegen_cranelift::CraneliftBackend::new(&target)
@@ -2276,13 +2335,43 @@ fn write_executable(cli: &Cli, images: &[UnitImage], hybrid: bool) -> Result<Pat
     let linker = link::Linker::discover()?;
     let mut linked = objects.clone();
     linked.extend(cli.link_objects.iter().cloned());
-    linker.link(&linked, &libraries, &executable, hybrid)?;
+    linker.link(
+        &linked,
+        &libraries,
+        &executable,
+        hybrid,
+        &unit_tag(&cli.input, &objects),
+    )?;
     for object in objects {
         if object != executable {
             let _ = fs::remove_file(&object);
         }
     }
     Ok(executable)
+}
+
+/// Names the linker temporaries after the unit being linked, so two sources
+/// sharing an output path can never pick up each other's leftovers.
+fn unit_tag(input: &Path, objects: &[PathBuf]) -> String {
+    let stem: String = input
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let mut hasher = ContentHasher::new();
+    for object in objects {
+        let name = object.to_string_lossy();
+        hasher.write_framed(name.as_bytes());
+    }
+    format!("{stem}-{:08x}", (hasher.finish() >> 32) as u32)
 }
 
 /// Path of one unit's object next to the executable.

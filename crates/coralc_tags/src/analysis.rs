@@ -23,7 +23,7 @@ use coralc_span::{Sources, Span};
 use crate::assert;
 use crate::construct::{self, Constructor};
 use crate::formula::{self, Formula, Verdict};
-use crate::index::{TagClass, TagIndex, tag_text};
+use crate::index::{self, TagClass, TagIndex, tag_text};
 use crate::state::{TagState, Truth};
 use crate::summary::{self, CallableSummary, ParamMode, SummaryIndex};
 
@@ -54,6 +54,7 @@ pub struct TagOutput {
 pub fn check<'a>(krate: &HirCrate, bodies: &[Body], sources: impl Into<Sources<'a>>) -> TagOutput {
     let sources = sources.into();
     let (index, mut diagnostics) = TagIndex::build(krate);
+    diagnostics.extend(index::check_clauses(krate, &index));
     let (summaries, summary_diagnostics) = summary::build(krate, &index);
     diagnostics.extend(summary_diagnostics);
     for (_, summary) in summaries.iter() {
@@ -465,7 +466,11 @@ impl<'a> Flow<'a> {
                         self.check_return_obligations(&state, terminator.span, diagnostics);
                     }
                 }
-                _ => {}
+                // Branches carry no facts; Drop is inert until the spec defines it.
+                TerminatorKind::Goto(_)
+                | TerminatorKind::SwitchInt { .. }
+                | TerminatorKind::Drop { .. }
+                | TerminatorKind::Unreachable => {}
             }
         }
         state

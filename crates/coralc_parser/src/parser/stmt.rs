@@ -8,8 +8,9 @@ use coralc_ast::statements::{
 };
 use coralc_diag::messages;
 use coralc_lexer::token::{Punct, TokenKind};
+use coralc_span::Span;
 
-use super::Parser;
+use super::{MAX_DEPTH, Parser};
 
 impl Parser<'_> {
     pub(super) fn parse_block(&mut self) -> Block {
@@ -253,15 +254,30 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_place(&mut self) -> Place {
-        if self.at_punct(Punct::Star) {
-            let start = self.bump().span;
-            let inner = self.parse_place();
-            let span = self.span_from(start, inner.span);
-            return self.node(span, PlaceKind::Deref(Box::new(inner)));
+        let mut starts: Vec<Span> = Vec::new();
+        let mut limited = false;
+        while self.at_punct(Punct::Star) {
+            if starts.len() as u32 >= MAX_DEPTH {
+                if !limited {
+                    limited = true;
+                    self.report_depth_limit(self.current().span, MAX_DEPTH);
+                }
+            } else {
+                starts.push(self.current().span);
+            }
+            self.bump();
         }
         let path = self.parse_expr_path();
         let mut place: Place = self.node(path.span, PlaceKind::Path(path));
+        for start in starts.iter().rev() {
+            let span = self.span_from(*start, place.span);
+            place = self.node(span, PlaceKind::Deref(Box::new(place)));
+        }
+        let mut links: u32 = 0;
         loop {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             if self.at_punct(Punct::Dot) {
                 self.bump();
                 let field = self.parse_ident();
@@ -292,6 +308,7 @@ impl Parser<'_> {
             }
             break;
         }
+        self.release_chain(links);
         place
     }
 

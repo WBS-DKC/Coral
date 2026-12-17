@@ -9,5 +9,8 @@ publish.workspace = true
 coralc_lexer = { path = "../coralc_lexer" }
 coralc_span = { path = "../coralc_span" }
 
+[dev-dependencies]
+insta.workspace = true
+
 [lints]
 workspace = true

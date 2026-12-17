@@ -196,6 +196,7 @@ version = "0.1.0"
 dependencies = [
  "coralc_lexer",
  "coralc_span",
+ "insta",
 ]
 
 [[package]]
@@ -388,6 +389,7 @@ name = "coralc_mir"
 version = "0.1.0"
 dependencies = [
  "coralc_ast",
+ "coralc_const",
  "coralc_diag",
  "coralc_hir",
  "coralc_lexer",
@@ -401,12 +403,15 @@ dependencies = [
 name = "coralc_mono"
 version = "0.1.0"
 dependencies = [
+ "coralc_borrowck",
  "coralc_diag",
  "coralc_hir",
  "coralc_lexer",
  "coralc_mir",
  "coralc_parser",
+ "coralc_resolve",
  "coralc_span",
+ "coralc_tags",
  "coralc_typeck",
  "insta",
 ]

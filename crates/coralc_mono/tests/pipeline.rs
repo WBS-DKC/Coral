@@ -10,6 +10,7 @@ use coralc_typeck::{CheckOutput, GenericArgTy, IntTy, Region, Ty, check_crate};
 struct Compiled {
     mono: coralc_mono::MonoOutput,
     checked: CheckOutput,
+    bodies: Vec<coralc_mir::Body>,
 }
 
 /// Runs the front end, MIR construction and monomorphization.
@@ -45,7 +46,11 @@ fn compile(text: &str) -> Option<Compiled> {
     }
     let bodies = coralc_mir::build(&lowered.krate, &checked, source);
     let mono = coralc_mono::monomorphize(&bodies, &checked);
-    Some(Compiled { mono, checked })
+    Some(Compiled {
+        mono,
+        checked,
+        bodies,
+    })
 }
 
 fn ty_mentions_param(ty: &Ty) -> bool {
@@ -295,4 +300,289 @@ fn mono_dump_matches_snapshot() {
         "dump must be deterministic"
     );
     insta::assert_snapshot!(dump);
+}
+
+/// A const argument that reaches a type must split instances, and repeated
+/// calls of the same instantiation must still collapse into one body.
+const CONST_IN_TYPE: &str = r#"
+fn count<T>(_x: T) -> usize {
+    0
+}
+
+fn main() {
+    let small: [u8; 4] = [0; 4];
+    let large: [u8; 8] = [0; 8];
+    let a = count(small);
+    let b = count(large);
+    let c = count(1i32);
+    let d = count(2i32);
+}
+"#;
+
+#[test]
+fn const_arguments_in_types_split_instances() {
+    let compiled = compile(CONST_IN_TYPE).expect("source compiles");
+    let mono = &compiled.mono;
+    assert!(mono.diagnostics.is_empty(), "{:?}", mono.diagnostics);
+
+    let mut symbols: Vec<&str> = mono.instances.iter().map(|i| i.symbol.as_str()).collect();
+    symbols.sort_unstable();
+    assert_eq!(
+        symbols,
+        vec![
+            r#"count::<[u8; Literal("4")]>"#,
+            r#"count::<[u8; Literal("8")]>"#,
+            "count::<i32>",
+            "main",
+        ],
+        "the array length is part of the instance identity, equal instantiations share one body"
+    );
+
+    let lengths: Vec<String> = mono
+        .instances
+        .iter()
+        .filter(|instance| instance.symbol.starts_with("count::"))
+        .map(|instance| format!("{:?}", instance.key.types))
+        .collect();
+    assert_eq!(
+        lengths,
+        vec![
+            r#"[Array(Uint(U8), Literal("4"))]"#,
+            r#"[Array(Uint(U8), Literal("8"))]"#,
+            "[Int(I32)]",
+        ],
+        "the constant argument must survive in the key, not degrade to a shared body"
+    );
+    for instance in &mono.instances {
+        assert!(
+            coralc_mir::verify(&instance.body).is_empty(),
+            "{} failed verification",
+            instance.symbol
+        );
+    }
+}
+
+/// A generic whose only parameter is a const never appears in a type, so the
+/// type checker records no instantiation; the call target still has to be
+/// monomorphized or the emitted call points at a body that was never produced.
+const CONST_ONLY_GENERIC: &str = r#"
+fn width<const N: usize>() -> usize {
+    0
+}
+
+fn main() {
+    let a = width::<4>();
+    let b = width::<8>();
+}
+"#;
+
+#[test]
+fn const_only_generic_callees_are_collected() {
+    let compiled = compile(CONST_ONLY_GENERIC).expect("source compiles");
+    let mono = &compiled.mono;
+    assert!(mono.diagnostics.is_empty(), "{:?}", mono.diagnostics);
+
+    let widths: Vec<&str> = mono
+        .instances
+        .iter()
+        .filter(|instance| instance.symbol.starts_with("width"))
+        .map(|instance| instance.symbol.as_str())
+        .collect();
+    assert_eq!(
+        widths,
+        vec!["width"],
+        "every call target needs exactly one body"
+    );
+    assert!(
+        mono.units
+            .iter()
+            .all(|unit| unit.instances.len() == mono.instances.len()),
+        "the collected instance must be reachable from its codegen unit: {:?}",
+        mono.units
+    );
+    let targets: Vec<&str> = mono
+        .instances
+        .iter()
+        .flat_map(|instance| instance.body.blocks.iter())
+        .filter_map(|block| block.terminator.as_ref())
+        .filter_map(|terminator| match &terminator.kind {
+            coralc_mir::TerminatorKind::Call {
+                callee: coralc_mir::Callee::Function { name, .. },
+                ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    for target in &targets {
+        assert!(
+            mono.instances
+                .iter()
+                .any(|instance| instance.symbol.starts_with(target)),
+            "call to {target} has no emitted instance"
+        );
+    }
+}
+
+/// A long instantiation chain is collected body by body: each definition is
+/// read once per instance and the chain stays inside the instance depth limit.
+#[test]
+fn deep_instantiation_chain_stays_bounded() {
+    let mut text = String::from(
+        "struct Wrap<T> {\n    inner: T,\n}\n\nfn wrap<T>(x: T) -> Wrap<T> {\n    Wrap { inner: x }\n}\n\nfn main() {\n    let t0 = wrap(1i32);\n",
+    );
+    for index in 1..64 {
+        text.push_str(&format!("    let t{index} = wrap(t{});\n", index - 1));
+    }
+    text.push_str("}\n");
+    let compiled = compile(&text).expect("source compiles");
+    let mono = &compiled.mono;
+    assert!(
+        mono.diagnostics.is_empty(),
+        "a chain shorter than the limit must not diagnose: {:?}",
+        mono.diagnostics
+    );
+    assert_eq!(
+        mono.instances.len(),
+        65,
+        "one instance per distinct type argument plus main"
+    );
+    let arities: Vec<usize> = mono
+        .instances
+        .iter()
+        .map(|instance| instance.key.types.len())
+        .collect();
+    assert_eq!(
+        arities.iter().filter(|arity| **arity == 1).count(),
+        64,
+        "each nested instantiation is its own instance: {arities:?}"
+    );
+    assert_eq!(
+        arities.iter().filter(|arity| **arity == 0).count(),
+        1,
+        "main is the only non-generic root: {arities:?}"
+    );
+    for instance in &mono.instances {
+        assert!(
+            coralc_mir::verify(&instance.body).is_empty(),
+            "{} failed verification",
+            instance.symbol
+        );
+    }
+}
+
+/// Wide crates must not make collection quadratic in the number of definitions.
+#[test]
+fn wide_crate_collects_one_instance_per_definition() {
+    let mut text = String::new();
+    for index in 0..2000 {
+        text.push_str(&format!("fn f{index}() {{}}\n"));
+    }
+    text.push_str("fn main() {}\n");
+    let compiled = compile(&text).expect("source compiles");
+    let mono = &compiled.mono;
+    assert!(mono.diagnostics.is_empty(), "{:?}", mono.diagnostics);
+    assert_eq!(mono.instances.len(), 2001);
+    let mut seen: Vec<usize> = mono.instances.iter().map(|i| i.key.signature).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 2001, "every instance is a distinct definition");
+    assert_eq!(
+        mono.units
+            .iter()
+            .map(|unit| unit.instances.len())
+            .sum::<usize>(),
+        2001,
+        "each instance is listed by exactly one codegen unit"
+    );
+    let mut ordered: Vec<usize> = mono.instances.iter().map(|i| i.key.signature).collect();
+    ordered.sort_unstable();
+    assert!(
+        mono.instances
+            .windows(2)
+            .all(|pair| pair[0].key.signature <= pair[1].key.signature),
+        "instances stay sorted by definition"
+    );
+}
+
+const GENERIC_CALLEE: &str = r#"
+fn pick<T>(_x: T) -> usize {
+    0
+}
+
+fn main() {
+    let _ = pick(1i32);
+}
+"#;
+
+/// An instantiated callee whose body the front end never produced must be
+/// reported where the call is collected, naming it, instead of leaving the call
+/// pointing at a symbol no instance defines.
+#[test]
+fn missing_callee_body_names_the_callee() {
+    let compiled = compile(GENERIC_CALLEE).expect("source compiles");
+    assert!(
+        compiled.mono.diagnostics.is_empty(),
+        "{:?}",
+        compiled.mono.diagnostics
+    );
+    let mut bodies = compiled.bodies.clone();
+    bodies.retain(|body| body.name != "pick");
+    assert_eq!(bodies.len(), compiled.bodies.len() - 1, "pick owns a body");
+    let without_callee = coralc_mono::monomorphize(&bodies, &compiled.checked);
+    assert!(
+        !without_callee
+            .instances
+            .iter()
+            .any(|instance| instance.symbol.starts_with("pick")),
+        "a bodyless definition cannot yield an instance"
+    );
+    let reported = without_callee
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message_id.as_str() == messages::TY_UNKNOWN_VALUE)
+        .expect("the missing body must be diagnosed at the collection point");
+    assert_eq!(reported.code.as_str(), messages::TY_CODE);
+    assert_eq!(
+        reported.args.get("name"),
+        Some(&DiagnosticArg::String("pick".to_owned())),
+        "the diagnostic must name the callee: {reported:?}"
+    );
+}
+
+/// An instance keyed on a type the compiler never resolved would merge every
+/// unknown name into one body and hand codegen a layout to guess, so the
+/// collector reports it instead of emitting that instance.
+#[test]
+fn unresolved_type_argument_reports_e_ty_001() {
+    let mut compiled = compile(GENERIC_CALLEE).expect("source compiles");
+    let mut unbound = 0;
+    for body in &mut compiled.checked.bodies {
+        for instantiation in body.call_instantiations.values_mut() {
+            if instantiation.types.len() == 1 {
+                instantiation.types = vec![Ty::Error];
+                unbound += 1;
+            }
+        }
+    }
+    assert_eq!(unbound, 1, "main records exactly one instantiation");
+    let mono = coralc_mono::monomorphize(&compiled.bodies, &compiled.checked);
+    let diagnostic = mono
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message_id.as_str() == messages::TY_UNKNOWN_TYPE)
+        .expect("an unresolved type argument must be diagnosed");
+    assert_eq!(diagnostic.code.as_str(), messages::TY_CODE);
+    assert_eq!(
+        diagnostic.args.get("name"),
+        Some(&DiagnosticArg::String("pick".to_owned())),
+        "the diagnostic must name the definition: {diagnostic:?}"
+    );
+    assert!(
+        !mono
+            .instances
+            .iter()
+            .any(|instance| instance.key.types.contains(&Ty::Error)),
+        "no instance may be keyed on an unresolved type: {:?}",
+        mono.instances.iter().map(|i| &i.symbol).collect::<Vec<_>>()
+    );
 }

@@ -160,8 +160,8 @@ impl Device {
         let mut context: CUcontext = std::ptr::null_mut();
         // SAFETY: `context` is a valid out-pointer; retaining the primary
         // context is paired with the release in `DeviceInner::drop`.
-        driver
-            .check(unsafe { (driver.api.cu_device_primary_ctx_retain)(&mut context, ordinal) })?;
+        let retained = unsafe { (driver.api.cu_device_primary_ctx_retain)(&mut context, ordinal) };
+        driver.check(retained)?;
         // SAFETY: the retained context handle is live.
         if let Err(error) = driver.check(unsafe { (driver.api.cu_ctx_set_current)(context) }) {
             // SAFETY: releasing the context retained above; nothing else uses
@@ -213,9 +213,8 @@ impl Device {
         let mut pointer = 0;
         // SAFETY: `pointer` is a valid out-pointer; the allocation is freed by
         // `Buffer::drop`.
-        self.inner
-            .driver
-            .check(unsafe { (self.inner.driver.api.cu_mem_alloc)(&mut pointer, bytes) })?;
+        let allocated = unsafe { (self.inner.driver.api.cu_mem_alloc)(&mut pointer, bytes) };
+        self.inner.driver.check(allocated)?;
         Ok(Buffer::new(self.clone(), pointer, bytes, Kind::Device))
     }
 
@@ -302,9 +301,8 @@ impl Device {
     pub fn synchronize(&self) -> Result<(), GpuError> {
         self.make_current()?;
         // SAFETY: no arguments; acts on the current context elected above.
-        self.inner
-            .driver
-            .check(unsafe { (self.inner.driver.api.cu_ctx_synchronize)() })?;
+        let synchronized = unsafe { (self.inner.driver.api.cu_ctx_synchronize)() };
+        self.inner.driver.check(synchronized)?;
         Ok(())
     }
 

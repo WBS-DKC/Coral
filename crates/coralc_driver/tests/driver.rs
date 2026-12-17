@@ -41,6 +41,36 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// A triple that is foreign on every host this suite runs on: the host's own
+/// architecture with a platform that is never a `coralc` host, so the refusal
+/// assertions run everywhere instead of being skipped on the hardcoded
+/// triple's own platform.
+fn foreign_triple() -> String {
+    let host = coralc_codegen_cranelift::host_target()
+        .expect("the host triple is supported")
+        .triple;
+    let arch = host
+        .split('-')
+        .next()
+        .expect("the host triple starts with an architecture");
+    format!("{arch}-unknown-coralos")
+}
+
+/// The host triple spelled with an alias the shared target table accepts for
+/// its architecture, or `None` when this host's architecture has no alias.
+fn aliased_host_triple() -> Option<String> {
+    let host = coralc_codegen_cranelift::host_target()
+        .expect("the host triple is supported")
+        .triple;
+    let (arch, rest) = host.split_once('-')?;
+    let alias = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    Some(format!("{alias}-{rest}"))
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -1577,12 +1607,10 @@ tail"
 
     #[test]
     fn run_refuses_a_foreign_target() {
-        if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-            return;
-        }
+        let foreign = foreign_triple();
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "foreign.coral", "fn main() -> i32 {\n    0\n}\n");
-        let output = run(&["--emit=run", "--target", "aarch64-apple-darwin", &path]);
+        let output = run(&["--emit=run", "--target", &foreign, &path]);
         assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
         assert!(
             stderr(&output).contains("`--emit=run` executes on the host"),
@@ -1966,15 +1994,13 @@ mod multi_target {
 
     #[test]
     fn refuses_to_link_an_executable_for_a_foreign_target() {
-        if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-            return;
-        }
+        let foreign = foreign_triple();
         let dir = TempDir::new().expect("temp dir");
         let path = write(&dir, "foreign.coral", "fn main() -> i32 {\n    42\n}\n");
         let output = run(&[
             "--emit=exe",
             "--target",
-            "aarch64-apple-darwin",
+            &foreign,
             "--output",
             &dir.path().join("foreign.exe").to_string_lossy(),
             &path,
@@ -1982,7 +2008,7 @@ mod multi_target {
         assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
         let reason = stderr(&output);
         assert!(reason.contains("E-TGT-001"), "stderr: {reason}");
-        assert!(reason.contains("aarch64-apple-darwin"), "stderr: {reason}");
+        assert!(reason.contains(foreign.as_str()), "stderr: {reason}");
         assert!(
             !dir.path().join("foreign.exe").exists(),
             "no executable may be produced for a foreign target"
@@ -3844,5 +3870,204 @@ mod reproducibility {
             fs::read(&second_exe).expect("second executable"),
             "executables must be byte-identical across directories and link times"
         );
+    }
+}
+
+/// A bare `--check` must not pay for a dump it never prints: hashing the AST
+/// and HIR dumps on every build makes a left-deep operator chain quadratic
+/// (`--emit=ast` on the same source spends tens of seconds formatting it).
+#[test]
+fn check_does_not_hash_the_frontend_dumps() {
+    let dir = TempDir::new().expect("temp dir");
+    let source = format!("fn main() {{ let x = {}1; }}\n", "1 + ".repeat(400));
+    let path = write(&dir, "chain.coral", &source);
+    let started = std::time::Instant::now();
+    let output = run(&["--check", &path]);
+    let elapsed = started.elapsed();
+    assert_ne!(
+        output.status.code(),
+        Some(3),
+        "a long operator chain is never an internal error: {}",
+        stderr(&output)
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(15),
+        "checking a 400-term chain took {elapsed:?}"
+    );
+    let plain = write(&dir, "plain.coral", "fn main() { let x = 1 + 1; }\n");
+    let first = run(&["--check", "--emit-workflow-events", &plain]);
+    assert!(first.status.success(), "stderr: {}", stderr(&first));
+    let second = run(&["--check", "--emit-workflow-events", &plain]);
+    assert!(second.status.success(), "stderr: {}", stderr(&second));
+    assert_eq!(
+        event_hashes(&parse_events(&first)),
+        event_hashes(&parse_events(&second)),
+        "the stage digests stay deterministic across runs"
+    );
+    let edited = write(&dir, "edited.coral", "fn main() { let x = 1 + 1 + 1; }\n");
+    let changed = run(&["--check", "--emit-workflow-events", &edited]);
+    assert!(changed.status.success(), "stderr: {}", stderr(&changed));
+    for task in ["parse_file", "expand_macros"] {
+        let before = event_hashes(&parse_events(&first))
+            .into_iter()
+            .find(|(name, kind, _, _)| name.starts_with(task) && kind == "finished")
+            .and_then(|(_, _, _, hash)| hash)
+            .unwrap_or_else(|| panic!("`{task}` reports a finished output hash"));
+        let after = event_hashes(&parse_events(&changed))
+            .into_iter()
+            .find(|(name, kind, _, _)| name.starts_with(task) && kind == "finished")
+            .and_then(|(_, _, _, hash)| hash)
+            .expect("the edited build reports the same stage");
+        assert_ne!(
+            before, after,
+            "the `{task}` stage digest must follow the source content"
+        );
+    }
+}
+
+/// `--emit` selects one artifact kind: an extra kind is a CLI error, never a
+/// silently dropped request.
+#[test]
+fn emit_rejects_a_second_artifact_kind() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "kind.coral", "fn main() -> i32 {\n    0\n}\n");
+    for extra in [
+        vec!["--emit=exe,asm"],
+        vec!["--emit=exe,tokens"],
+        vec!["--emit=ast", "--emit=exe"],
+    ] {
+        let mut args = extra.clone();
+        args.push(&path);
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    }
+    assert!(!dir.path().join("kind.exe").exists(), "no exe may appear");
+    assert!(!dir.path().join("kind.obj").exists(), "no obj may appear");
+}
+
+/// The linker temporaries created next to the executable are removed on every
+/// path, so repeated builds in one directory do not accumulate artifacts.
+#[test]
+fn linking_leaves_no_intermediate_artifacts() {
+    let dir = TempDir::new().expect("temp dir");
+    let Some(executable) = compile_executable(&dir, "clean.coral", "fn main() -> i32 { 0 }\n")
+    else {
+        return;
+    };
+    let directory = executable.parent().expect("the executable has a parent");
+    let leftovers: Vec<String> = fs::read_dir(directory)
+        .expect("read the build directory")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.ends_with(".obj")
+                || name.ends_with(".o")
+                || name.ends_with(".lang-items")
+                || name.contains("coralrt_core")
+        })
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "linker temporaries survived: {leftovers:?}"
+    );
+}
+
+/// An alias spelling of the host triple is the host, not a cross target.
+#[test]
+fn an_aliased_host_triple_is_not_a_cross_compile() {
+    let Some(alias) = aliased_host_triple() else {
+        return;
+    };
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "alias.coral", "fn main() -> i32 {\n    7\n}\n");
+    let output = run(&["--emit=run", "--target", &alias, &path]);
+    assert_eq!(
+        output.status.code(),
+        Some(7),
+        "`--target {alias}` must run on the host: {}",
+        stderr(&output)
+    );
+    let Some(executable) = compile_executable_with(
+        &dir,
+        "alias2.coral",
+        "fn main() -> i32 {\n    7\n}\n",
+        &["--target", &alias],
+    ) else {
+        return;
+    };
+    assert!(executable.is_file(), "the aliased target linked");
+}
+
+/// Flags that select nothing for a replay are a CLI error, and a missing
+/// `--link-object` is a CLI error rather than an internal one.
+#[test]
+fn replay_and_link_inputs_validate_their_flags() {
+    let dir = TempDir::new().expect("temp dir");
+    let log = dir.path().join("events.ndjson");
+    fs::write(
+        &log,
+        r#"{"task":"parse_file:a.coral","event":"scheduled","target":"host","critical":true}"#,
+    )
+    .expect("write the event log");
+    let log = log.to_str().expect("utf-8 path").to_owned();
+    for extra in [
+        vec!["--target", "x86_64-unknown-linux-gnu"],
+        vec!["--locale", "zh-CN"],
+        vec!["--tag", "extra"],
+        vec!["--release"],
+    ] {
+        let mut args = vec!["--replay-workflow-events"];
+        args.extend_from_slice(&extra);
+        args.push(&log);
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("--replay-workflow-events"),
+            "stderr: {}",
+            stderr(&output)
+        );
+    }
+    let path = write(&dir, "tier.coral", "fn main() -> i32 {\n    0\n}\n");
+    let tier = run(&["--check", "--jit-tier=1", &path]);
+    assert_eq!(tier.status.code(), Some(2), "stderr: {}", stderr(&tier));
+    assert!(
+        stderr(&tier).contains("`--jit-tier` requires `--emit=run`"),
+        "stderr: {}",
+        stderr(&tier)
+    );
+    let missing = dir.path().join("absent.obj");
+    let output = run(&[
+        "--emit=exe",
+        "--link-object",
+        missing.to_str().expect("utf-8 path"),
+        &path,
+    ]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("is not a file"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// Every artifact writer creates the parent directory of `--output`.
+#[test]
+fn emit_writers_create_the_output_directory() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = write(&dir, "nested.coral", "fn main() -> i32 {\n    0\n}\n");
+    let extension = if cfg!(windows) { "obj" } else { "o" };
+    for (emit, name) in [
+        ("metadata", "meta.coralmeta".to_owned()),
+        ("obj", format!("nested.{extension}")),
+    ] {
+        let output = dir.path().join("out").join(&name);
+        let text = output.to_str().expect("utf-8 path").to_owned();
+        let result = run(&[&format!("--emit={emit}"), "--output", &text, &path]);
+        assert!(
+            result.status.success(),
+            "`--emit={emit}` to a new directory failed: {}",
+            stderr(&result)
+        );
+        assert!(output.is_file(), "{} was not written", output.display());
     }
 }

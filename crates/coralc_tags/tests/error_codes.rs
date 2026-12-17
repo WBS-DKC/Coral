@@ -4,7 +4,7 @@
 //! asserted by the corpus harness (`E-TAG-001/003/004/008/012/013/014`) are
 //! covered there; this suite fills the remaining diagnostics.
 
-use coralc_diag::Severity;
+use coralc_diag::{Diagnostic, Severity};
 use coralc_hir::cfg::{self, CfgSet};
 use coralc_hir::{expand, hir};
 use coralc_lexer::lex;
@@ -59,8 +59,20 @@ fn analyze(text: &str) -> Option<TagOutput> {
 /// Asserts that the sample reports `code` on a diagnostic with `message`.
 fn assert_reports(text: &str, code: &str, message: &str) {
     let output = analyze(text).expect("sample reaches the tag analysis");
-    let rendered: Vec<String> = output
-        .diagnostics
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == code
+                && diagnostic.message_id.as_str() == message),
+        "expected `{message}` with code `{code}`, got: {:?}",
+        render(&output.diagnostics)
+    );
+}
+
+/// Renders diagnostics as `message (code)` pairs for assertion failures.
+fn render(diagnostics: &[Diagnostic]) -> Vec<String> {
+    diagnostics
         .iter()
         .map(|diagnostic| {
             format!(
@@ -69,14 +81,51 @@ fn assert_reports(text: &str, code: &str, message: &str) {
                 diagnostic.code.as_str()
             )
         })
+        .collect()
+}
+
+/// Asserts that the sample reaches the tag analysis without any tag error.
+fn assert_clean(text: &str) {
+    let output = analyze(text).expect("sample reaches the tag analysis");
+    let errors: Vec<Diagnostic> = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .cloned()
         .collect();
     assert!(
-        output
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code.as_str() == code
-                && diagnostic.message_id.as_str() == message),
-        "expected `{message}` with code `{code}`, got: {rendered:?}"
+        errors.is_empty(),
+        "expected no tag errors, got: {:?}",
+        render(&errors)
+    );
+}
+
+/// MIR keeps only the bare method name, so a name shared by two impls must not
+/// lend one type's guarantee to a call on the other.
+#[test]
+fn colliding_method_names_do_not_borrow_another_guarantee() {
+    assert_reports(
+        "struct A { v: i32 }
+struct B { v: i32 }
+
+impl A {
+    #[trusted]
+    fn peek(&self) -> i32 with dirty { self.v }
+}
+
+impl B {
+    fn peek(&self) -> i32 { self.v }
+}
+
+fn needs(v: i32 with dirty) {}
+
+fn main() {
+    let b = B { v: 1 };
+    needs(b.peek());
+}
+",
+        "E-TAG-003",
+        "tag.requirement_false",
     );
 }
 
@@ -192,5 +241,115 @@ fn main() {}
 ",
         "W-TAG-002",
         "tag.trusted_function",
+    );
+}
+
+#[test]
+fn undefined_tag_in_check_reports_e_tag_001() {
+    assert_reports(
+        "\
+fn main() {
+    let v <- vec![1, 2, 3];
+    v#aligend;
+}
+",
+        "E-TAG-001",
+        "tag.undefined",
+    );
+}
+
+#[test]
+fn undefined_tag_in_definition_reports_e_tag_001() {
+    assert_reports(
+        "\
+tag pair = ascending | aligend;
+
+fn main() {}
+",
+        "E-TAG-001",
+        "tag.undefined",
+    );
+}
+
+#[test]
+fn undefined_tag_in_parameter_clause_reports_e_tag_001() {
+    assert_reports(
+        "\
+fn take(v: Vec<i32> with aligend) {}
+
+fn main() {}
+",
+        "E-TAG-001",
+        "tag.undefined",
+    );
+}
+
+#[test]
+fn undefined_tag_in_contract_clause_reports_e_tag_001() {
+    assert_reports(
+        "\
+fn fill(v: &mut Vec<i32>) ensures v: aligend {
+}
+
+fn main() {}
+",
+        "E-TAG-001",
+        "tag.undefined",
+    );
+}
+
+#[test]
+fn undefined_tag_in_local_annotation_reports_e_tag_001() {
+    assert_reports(
+        "\
+fn main() {
+    let v: Vec<i32> with aligend <- vec![1, 2, 3];
+}
+",
+        "E-TAG-001",
+        "tag.undefined",
+    );
+}
+
+#[test]
+fn undefined_tag_in_field_annotation_reports_e_tag_001() {
+    assert_reports(
+        "\
+struct Buffer {
+    data: Vec<i32> with aligend,
+}
+
+fn main() {}
+",
+        "E-TAG-001",
+        "tag.undefined",
+    );
+}
+
+#[test]
+fn declared_tags_keep_samples_error_free() {
+    assert_clean(
+        "\
+tag aligend;
+
+struct Buffer {
+    data: Vec<i32> with aligend,
+}
+
+fn take(v: Vec<i32> with ascending) {}
+
+fn fill(v: &mut Vec<i32>) ensures v: aligend {
+    trust v: aligend;
+}
+
+fn main() {
+    let v: Vec<i32> with ascending <- vec![1, 2, 3];
+    v#ascending;
+    take(v);
+    let mut w <- vec![4, 5, 6];
+    fill(&mut w);
+    w#aligend;
+}
+",
     );
 }

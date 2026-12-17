@@ -86,7 +86,8 @@ pub(crate) struct Cli {
     /// event log to replay).
     #[arg(value_name = "FILE")]
     pub(crate) input: PathBuf,
-    /// Emit a debug or planning artifact.
+    /// Emit a debug or planning artifact. Exactly one kind is accepted: a
+    /// comma list or a repeated flag is a CLI error, never a silent drop.
     #[arg(long, value_enum)]
     pub(crate) emit: Option<Emit>,
     /// Document title for `--emit=doc` (defaults to the entry file stem).
@@ -220,6 +221,9 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     if cli.jit_hot_threshold.is_some() && cli.jit_tier != JitTierChoice::Auto {
         return Err("`--jit-hot-threshold` requires `--jit-tier=auto`".to_owned());
     }
+    if cli.jit_tier != JitTierChoice::Jit0 && cli.emit != Some(Emit::Run) {
+        return Err("`--jit-tier` requires `--emit=run`".to_owned());
+    }
     if cli.watch && cli.emit != Some(Emit::Run) {
         return Err("`--watch` requires `--emit=run`".to_owned());
     }
@@ -311,6 +315,14 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
     if !cli.link_objects.is_empty() && cli.emit != Some(Emit::Exe) {
         return Err("`--link-object` requires `--emit=exe`".to_owned());
     }
+    for object in &cli.link_objects {
+        if !object.is_file() {
+            return Err(format!(
+                "`--link-object` path `{}` is not a file",
+                object.display()
+            ));
+        }
+    }
     if cli.tags.iter().any(|tag| tag.trim().is_empty()) {
         return Err("`--tag` must not be empty".to_owned());
     }
@@ -341,6 +353,10 @@ pub(crate) fn validate(cli: &Cli) -> Result<(), String> {
             || cli.check
             || cli.output.is_some()
             || cli.doc_title.is_some()
+            || cli.target.is_some()
+            || cli.locale.is_some()
+            || !cli.tags.is_empty()
+            || cli.release
             || cli.watch
             || cli.aot_only
             || cli.backend != BackendChoice::Cranelift

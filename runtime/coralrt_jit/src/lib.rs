@@ -16,7 +16,10 @@
 //!
 //! W^X: executable pages are written once and then re-protected read-only;
 //! trampoline targets live in ordinary heap memory, so no code page is ever
-//! patched after publication.
+//! patched after publication. Each writable-to-executable transition closes
+//! with an instruction-cache barrier (`FlushInstructionCache` on Windows,
+//! `sys_icache_invalidate`/`__clear_cache` on Unix aarch64), so freshly emitted
+//! code is fetchable the first time it is entered.
 
 // Registered unsafe exception (engineering standard §5.2): executable memory,
 // trampolines and JIT loading. Every unsafe block carries a SAFETY note; the

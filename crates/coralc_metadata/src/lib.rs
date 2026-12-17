@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use coralc_hir::hir::{HirCrate, HirItem, HirItemKind, HirModuleBody};
 use coralc_query::hash::sha256_hex;
-use coralc_span::SourceFile;
+use coralc_span::{SourceFile, Sources};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -204,7 +204,7 @@ pub struct TraitImplMetadata {
     pub trait_id: String,
     /// Rendered self type.
     pub self_ty: String,
-    /// Generic parameters of the impl.
+    /// Generic parameters of the impl, lifetime parameters first.
     pub generics: Vec<String>,
     /// Where clause of the impl.
     pub where_clause: Option<String>,
@@ -350,17 +350,21 @@ pub enum MetadataError {
     Json(#[from] serde_json::Error),
 }
 
-/// Builds metadata for one crate root file.
+/// Builds metadata for one crate.
 ///
-/// External module units and later-stage payloads (layouts, effect summaries,
-/// MIR) are added by later compiler stages under new format versions.
-pub fn build(
+/// `sources` resolves every span in the crate: pass the whole
+/// [`coralc_span::SourceMap`] for a program whose modules are loaded from
+/// separate files, so item text and the source digest cover those files too.
+/// External-module payloads (layouts, effect summaries, MIR) are added by later
+/// compiler stages under new format versions.
+pub fn build<'a>(
     krate: &HirCrate,
-    source: &SourceFile,
+    sources: impl Into<Sources<'a>>,
     options: &BuildOptions,
 ) -> Result<Metadata, MetadataError> {
+    let sources = sources.into();
     let mut builder = Builder {
-        source,
+        sources,
         items: Vec::new(),
         trait_impls: Vec::new(),
         tag_decls: Vec::new(),
@@ -392,7 +396,7 @@ pub fn build(
         package_id: options.package_id.clone(),
         package_version: options.package_version.clone(),
         edition: options.edition.clone(),
-        source_hash: sha256_hex(source.text().as_bytes()),
+        source_hash: source_hash(sources),
         config_tags,
         target,
         profile: options.profile.clone(),
@@ -410,11 +414,32 @@ pub fn build(
 }
 
 struct Builder<'a> {
-    source: &'a SourceFile,
+    sources: Sources<'a>,
     items: Vec<ItemMetadata>,
     trait_impls: Vec<TraitImplMetadata>,
     tag_decls: Vec<TagDeclMetadata>,
     macros: Vec<MacroMetadata>,
+}
+
+/// Digests every participating source file, length-framed in registration order.
+///
+/// File paths stay out of the digest: the same sources hash identically from any
+/// directory and on any host (engineering spec §10.1).
+fn source_hash(sources: Sources<'_>) -> String {
+    let mut bundle = Vec::new();
+    for file in participating_files(sources) {
+        bundle.extend_from_slice(&(file.len() as u64).to_le_bytes());
+        bundle.extend_from_slice(file.text().as_bytes());
+    }
+    sha256_hex(&bundle)
+}
+
+/// Returns the files whose text feeds the source digest.
+fn participating_files<'a>(sources: Sources<'a>) -> Vec<&'a SourceFile> {
+    match sources {
+        Sources::Single(file) => vec![file],
+        Sources::Map(map) => map.files().collect(),
+    }
 }
 
 struct ItemDetails {
@@ -429,16 +454,16 @@ impl Builder<'_> {
         for item in items {
             match &item.kind {
                 HirItemKind::Function(function) => {
-                    let attributes = render::render_attributes(&function.attrs, self.source);
+                    let attributes = render::render_attributes(&function.attrs, self.sources);
                     let signature = render::function_signature(
                         function.generics.as_ref(),
                         &function.params,
                         function.ret.as_ref(),
                         function.contract.as_ref(),
                         function.where_clause.as_ref(),
-                        self.source,
+                        self.sources,
                     );
-                    let abi = render::render_abi(&function.qualifiers, self.source);
+                    let abi = render::render_abi(&function.qualifiers, self.sources);
                     self.push_item(
                         module_path,
                         &function.name.kind.name,
@@ -454,14 +479,14 @@ impl Builder<'_> {
                     );
                 }
                 HirItemKind::Proc(proc) => {
-                    let attributes = render::render_attributes(&proc.attrs, self.source);
+                    let attributes = render::render_attributes(&proc.attrs, self.sources);
                     let signature = render::function_signature(
                         proc.generics.as_ref(),
                         &proc.params,
                         proc.ret.as_ref(),
                         proc.contract.as_ref(),
                         proc.where_clause.as_ref(),
-                        self.source,
+                        self.sources,
                     );
                     self.push_item(
                         module_path,
@@ -478,10 +503,10 @@ impl Builder<'_> {
                     );
                 }
                 HirItemKind::Struct(item) => {
-                    let attributes = render::render_attributes(&item.attrs, self.source);
+                    let attributes = render::render_attributes(&item.attrs, self.sources);
                     let signature =
-                        render::struct_signature(item.generics.as_ref(), &item.kind, self.source);
-                    let repr_c = render::has_repr_c(&attributes);
+                        render::struct_signature(item.generics.as_ref(), &item.kind, self.sources);
+                    let repr_c = render::has_repr_c(&item.attrs, self.sources);
                     self.push_item(
                         module_path,
                         &item.name.kind.name,
@@ -497,10 +522,13 @@ impl Builder<'_> {
                     );
                 }
                 HirItemKind::Enum(item) => {
-                    let attributes = render::render_attributes(&item.attrs, self.source);
-                    let signature =
-                        render::enum_signature(item.generics.as_ref(), &item.variants, self.source);
-                    let repr_c = render::has_repr_c(&attributes);
+                    let attributes = render::render_attributes(&item.attrs, self.sources);
+                    let signature = render::enum_signature(
+                        item.generics.as_ref(),
+                        &item.variants,
+                        self.sources,
+                    );
+                    let repr_c = render::has_repr_c(&item.attrs, self.sources);
                     self.push_item(
                         module_path,
                         &item.name.kind.name,
@@ -516,10 +544,10 @@ impl Builder<'_> {
                     );
                 }
                 HirItemKind::Union(item) => {
-                    let attributes = render::render_attributes(&item.attrs, self.source);
+                    let attributes = render::render_attributes(&item.attrs, self.sources);
                     let signature =
-                        render::union_signature(item.generics.as_ref(), &item.fields, self.source);
-                    let repr_c = render::has_repr_c(&attributes);
+                        render::union_signature(item.generics.as_ref(), &item.fields, self.sources);
+                    let repr_c = render::has_repr_c(&item.attrs, self.sources);
                     self.push_item(
                         module_path,
                         &item.name.kind.name,
@@ -535,12 +563,12 @@ impl Builder<'_> {
                     );
                 }
                 HirItemKind::Trait(item) => {
-                    let attributes = render::render_attributes(&item.attrs, self.source);
+                    let attributes = render::render_attributes(&item.attrs, self.sources);
                     let signature = render::trait_signature(
                         item.generics.as_ref(),
                         item.supertraits.as_ref(),
                         &item.items,
-                        self.source,
+                        self.sources,
                     );
                     self.push_item(
                         module_path,
@@ -557,12 +585,12 @@ impl Builder<'_> {
                     );
                 }
                 HirItemKind::TypeAlias(item) => {
-                    let attributes = render::render_attributes(&item.attrs, self.source);
+                    let attributes = render::render_attributes(&item.attrs, self.sources);
                     let signature = render::alias_signature(
                         item.generics.as_ref(),
                         &item.ty,
                         item.where_clause.as_ref(),
-                        self.source,
+                        self.sources,
                     );
                     self.push_item(
                         module_path,
@@ -579,8 +607,8 @@ impl Builder<'_> {
                     );
                 }
                 HirItemKind::Const(item) => {
-                    let attributes = render::render_attributes(&item.attrs, self.source);
-                    let signature = render::value_signature(&item.ty, self.source);
+                    let attributes = render::render_attributes(&item.attrs, self.sources);
+                    let signature = render::value_signature(&item.ty, self.sources);
                     self.push_item(
                         module_path,
                         &item.name.kind.name,
@@ -596,8 +624,8 @@ impl Builder<'_> {
                     );
                 }
                 HirItemKind::Static(item) => {
-                    let attributes = render::render_attributes(&item.attrs, self.source);
-                    let signature = render::value_signature(&item.ty, self.source);
+                    let attributes = render::render_attributes(&item.attrs, self.sources);
+                    let signature = render::value_signature(&item.ty, self.sources);
                     self.push_item(
                         module_path,
                         &item.name.kind.name,
@@ -632,7 +660,7 @@ impl Builder<'_> {
                     });
                 }
                 HirItemKind::Module(item) => {
-                    let attributes = render::render_attributes(&item.attrs, self.source);
+                    let attributes = render::render_attributes(&item.attrs, self.sources);
                     self.push_item(
                         module_path,
                         &item.name.kind.name,
@@ -656,19 +684,19 @@ impl Builder<'_> {
                     let abi = block
                         .abi
                         .as_ref()
-                        .and_then(|abi| render::abi_text(abi, self.source));
+                        .and_then(|abi| render::abi_text(abi, self.sources));
                     for item in &block.items {
                         match &item.kind {
                             coralc_ast::items::ExternItemKind::Function(function) => {
                                 let attributes =
-                                    render::render_attributes(&function.attrs, self.source);
+                                    render::render_attributes(&function.attrs, self.sources);
                                 let signature = render::function_signature(
                                     None,
                                     &function.params,
                                     function.ret.as_ref(),
                                     function.contract.as_ref(),
                                     None,
-                                    self.source,
+                                    self.sources,
                                 );
                                 self.push_item(
                                     module_path,
@@ -686,8 +714,8 @@ impl Builder<'_> {
                             }
                             coralc_ast::items::ExternItemKind::Static(item) => {
                                 let attributes =
-                                    render::render_attributes(&item.attrs, self.source);
-                                let signature = render::value_signature(&item.ty, self.source);
+                                    render::render_attributes(&item.attrs, self.sources);
+                                let signature = render::value_signature(&item.ty, self.sources);
                                 self.push_item(
                                     module_path,
                                     &item.name.kind.name,
@@ -710,7 +738,7 @@ impl Builder<'_> {
                     let mut material = item.name.kind.name.clone();
                     for arm in &item.arms {
                         material.push('\u{0}');
-                        if let Some(text) = self.source.span_text(arm.span) {
+                        if let Some(text) = self.sources.span_text(arm.span) {
                             material.push_str(text);
                         }
                     }
@@ -761,13 +789,16 @@ impl Builder<'_> {
         let Some(trait_path) = &item.trait_path else {
             return;
         };
-        let trait_id = render::render_type_path(trait_path, self.source);
-        let self_ty = render::render_type(&item.self_ty, self.source);
+        let trait_id = render::render_type_path(trait_path, self.sources);
+        let self_ty = render::render_type(&item.self_ty, self.sources);
         let impl_id = format!(
             "{}::<impl {trait_id} for {self_ty}>",
             module_path.join("::")
         );
-        let (generics, _) = render::generics_parts(item.generics.as_ref(), self.source);
+        // Appendix B gives `trait_impls` no lifetime slot, so the lifetime
+        // parameters lead the generic list exactly as an impl header renders them.
+        let (parameters, lifetimes) = render::generics_parts(item.generics.as_ref(), self.sources);
+        let generics: Vec<String> = lifetimes.into_iter().chain(parameters).collect();
         let method_ids = item
             .items
             .iter()
@@ -788,7 +819,7 @@ impl Builder<'_> {
             where_clause: item
                 .where_clause
                 .as_ref()
-                .map(|clause| render::render_where(clause, self.source)),
+                .map(|clause| render::render_where(clause, self.sources)),
             method_ids,
         });
     }

@@ -8,11 +8,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use coralc_ast::items::Tag;
+use coralc_ast::generics::Bound;
+use coralc_ast::items::{ExternItemKind, Param, ParamKind, StructKind, Tag, VariantFields};
 use coralc_ast::node::Ident;
+use coralc_ast::path::{GenericArgKind, TypePath, TypePathKind};
 use coralc_ast::tags::{TagClause, TagExpr, TagExprKind};
+use coralc_ast::types::{BaseType, Type};
 use coralc_diag::{Diagnostic, messages};
-use coralc_hir::hir::{HirCrate, HirItem, HirItemKind, HirModuleBody};
+use coralc_hir::hir::{
+    HirCrate, HirImplItemKind, HirItem, HirItemKind, HirModuleBody, HirTraitItemKind,
+};
 use coralc_span::Span;
 
 use crate::formula::Formula;
@@ -297,6 +302,228 @@ fn collect_decls<'a>(items: &'a [HirItem], out: &mut Vec<&'a Tag>) {
     }
 }
 
+/// Reports undeclared tag names referenced by type annotations.
+///
+/// Signatures own their outer clause through the callable summaries and `#`
+/// checks own theirs through the dataflow; every other clause — aggregate
+/// fields, `const`/`static`/alias types, nested clauses of a signature type —
+/// reaches no expansion, so it is resolved here (`E-TAG-001`).
+#[must_use]
+pub fn check_clauses(krate: &HirCrate, index: &TagIndex) -> Vec<Diagnostic> {
+    let mut sweep = ClauseSweep {
+        index,
+        diagnostics: Vec::new(),
+    };
+    sweep.items(&krate.items);
+    sweep.diagnostics
+}
+
+struct ClauseSweep<'a> {
+    index: &'a TagIndex,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl ClauseSweep<'_> {
+    fn items(&mut self, items: &[HirItem]) {
+        for item in items {
+            match &item.kind {
+                HirItemKind::Struct(struct_item) => match &struct_item.kind {
+                    StructKind::Named(fields) => {
+                        for field in fields {
+                            self.ty(&field.kind.ty, true);
+                        }
+                    }
+                    StructKind::Tuple(fields) => {
+                        for field in fields {
+                            self.ty(&field.kind.ty, true);
+                        }
+                    }
+                    StructKind::Unit => {}
+                },
+                HirItemKind::Union(union_item) => {
+                    for field in &union_item.fields {
+                        self.ty(&field.kind.ty, true);
+                    }
+                }
+                HirItemKind::Enum(enum_item) => {
+                    for variant in &enum_item.variants {
+                        match &variant.kind.fields {
+                            VariantFields::Unit => {}
+                            VariantFields::Tuple(fields) => {
+                                for field in fields {
+                                    self.ty(&field.kind.ty, true);
+                                }
+                            }
+                            VariantFields::Struct(fields) => {
+                                for field in fields {
+                                    self.ty(&field.kind.ty, true);
+                                }
+                            }
+                        }
+                    }
+                }
+                HirItemKind::Const(constant) => self.ty(&constant.ty, true),
+                HirItemKind::Static(stat) => self.ty(&stat.ty, true),
+                HirItemKind::TypeAlias(alias) => self.ty(&alias.ty, true),
+                HirItemKind::Function(function) => {
+                    self.signature(&function.params, function.ret.as_ref());
+                }
+                HirItemKind::Proc(proc) => self.signature(&proc.params, proc.ret.as_ref()),
+                HirItemKind::Trait(trait_item) => {
+                    for member in &trait_item.items {
+                        match &member.kind {
+                            HirTraitItemKind::Method(method) => {
+                                self.signature(&method.params, method.ret.as_ref());
+                            }
+                            HirTraitItemKind::Signature(signature) => {
+                                self.signature(&signature.params, signature.ret.as_ref());
+                            }
+                            HirTraitItemKind::AssocType(_) => {}
+                        }
+                    }
+                }
+                HirItemKind::Impl(impl_item) => {
+                    for member in &impl_item.items {
+                        match &member.kind {
+                            HirImplItemKind::Method(method) => {
+                                self.signature(&method.params, method.ret.as_ref());
+                            }
+                            HirImplItemKind::AssocType(alias) => self.ty(&alias.ty, true),
+                        }
+                    }
+                }
+                HirItemKind::ExternBlock(block) => {
+                    for declaration in &block.items {
+                        if let ExternItemKind::Static(stat) = &declaration.kind {
+                            self.ty(&stat.ty, true);
+                        }
+                    }
+                }
+                HirItemKind::Module(module_item) => {
+                    if let HirModuleBody::Inline(items) = &module_item.body {
+                        self.items(items);
+                    }
+                }
+                // Tag definitions, contracts and checks are resolved where
+                // they are expanded.
+                HirItemKind::Tag(_)
+                | HirItemKind::Use(_)
+                | HirItemKind::MacroDef(_)
+                | HirItemKind::InnerAttribute(_) => {}
+            }
+        }
+    }
+
+    fn signature(&mut self, params: &[Param], ret: Option<&Type>) {
+        for param in params {
+            if let ParamKind::Typed { ty: Some(ty), .. } = &param.kind {
+                self.ty(ty, false);
+            }
+        }
+        if let Some(ret) = ret {
+            self.ty(ret, false);
+        }
+    }
+
+    /// Walks one type; `own_clause` is false when the summary owns the clause
+    /// attached to the complete type.
+    fn ty(&mut self, ty: &Type, own_clause: bool) {
+        if own_clause && let Some(clause) = &ty.kind.tag_clause {
+            self.clause(clause);
+        }
+        match &ty.kind.base {
+            BaseType::Reference { inner, .. }
+            | BaseType::Pointer { inner, .. }
+            | BaseType::Slice(inner)
+            | BaseType::Paren(inner) => self.ty(inner, true),
+            BaseType::Array { element, .. } => self.ty(element, true),
+            BaseType::Tuple(items) => {
+                for item in items {
+                    self.ty(item, true);
+                }
+            }
+            BaseType::Function { params, ret } => {
+                for param in params {
+                    self.ty(param, true);
+                }
+                if let Some(ret) = ret {
+                    self.ty(ret, true);
+                }
+            }
+            BaseType::Dyn(bounds) | BaseType::ImplTrait(bounds) => {
+                for bound in bounds {
+                    if let Bound::Trait { path, .. } = bound {
+                        self.path(path);
+                    }
+                }
+            }
+            BaseType::Path(path) => self.path(path),
+            BaseType::Never | BaseType::Infer => {}
+        }
+    }
+
+    fn path(&mut self, path: &TypePath) {
+        let (qualifier, segments) = match &path.kind {
+            TypePathKind::Plain { segments, .. } => (None, segments),
+            TypePathKind::Qualified { ty, segments, .. } => (Some(ty.as_ref()), segments),
+        };
+        if let Some(ty) = qualifier {
+            self.ty(ty, true);
+        }
+        for segment in segments {
+            if let Some(args) = &segment.kind.args {
+                for arg in &args.kind.args {
+                    match &arg.kind {
+                        GenericArgKind::Type(ty) | GenericArgKind::Assoc { ty, .. } => {
+                            self.ty(ty, true);
+                        }
+                        GenericArgKind::Lifetime(_) | GenericArgKind::Const(_) => {}
+                    }
+                }
+            }
+            if let Some(parenthesized) = &segment.kind.parenthesized {
+                for param in &parenthesized.params {
+                    self.ty(param, true);
+                }
+                if let Some(ret) = &parenthesized.ret {
+                    self.ty(ret, true);
+                }
+            }
+        }
+    }
+
+    fn clause(&mut self, clause: &TagClause) {
+        self.expr(&clause.tag);
+    }
+
+    fn expr(&mut self, expr: &TagExpr) {
+        match &expr.kind {
+            TagExprKind::Atom(name) => self.atom(name),
+            TagExprKind::Not(inner) | TagExprKind::Paren(inner) => self.expr(inner),
+            TagExprKind::Diff(left, right)
+            | TagExprKind::And(left, right)
+            | TagExprKind::Or(left, right) => {
+                self.expr(left);
+                self.expr(right);
+            }
+        }
+    }
+
+    fn atom(&mut self, name: &Ident) {
+        if self.index.is_declared(&name.kind.name) {
+            return;
+        }
+        self.diagnostics.push(
+            Diagnostic::error(
+                messages::TAG_UNDEFINED_CODE,
+                messages::TAG_UNDEFINED,
+                name.span,
+            )
+            .with_arg("name", name.kind.name.clone()),
+        );
+    }
+}
+
 struct Resolver<'a> {
     atoms: &'a mut BTreeMap<String, AtomInfo>,
     expansions: &'a mut BTreeMap<String, Formula>,
@@ -502,6 +729,7 @@ impl Resolver<'_> {
 #[cfg(test)]
 mod tests {
     use coralc_ast::node::{IdentKind, NodeId};
+    use coralc_diag::DiagnosticArg;
     use coralc_span::{FileId, SourceMap};
 
     use super::*;
@@ -513,6 +741,23 @@ mod tests {
         let source = map.file(id).expect("registered file");
         let krate = parse_crate(source);
         TagIndex::build(&krate)
+    }
+
+    fn clause_diagnostics_of(source_text: &str) -> Vec<String> {
+        let mut map = SourceMap::new();
+        let id = map.add_file("test.coral", source_text);
+        let source = map.file(id).expect("registered file");
+        let krate = parse_crate(source);
+        let (index, _) = TagIndex::build(&krate);
+        check_clauses(&krate, &index)
+            .into_iter()
+            .map(|diagnostic| {
+                let Some(DiagnosticArg::String(name)) = diagnostic.args.get("name") else {
+                    panic!("undefined-tag diagnostic carries a name argument");
+                };
+                format!("{} ({})", diagnostic.message_id.as_str(), name)
+            })
+            .collect()
     }
 
     fn atom_expr(text: &str) -> TagExpr {
@@ -603,5 +848,55 @@ mod tests {
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let formula = index.expand_name("ordered").expect("declared");
         assert_eq!(formula.render(), "ascending | descending");
+    }
+
+    #[test]
+    fn clause_sweep_reports_undeclared_atoms() {
+        for source in [
+            "struct S { data: Vec<i32> with aligend }",
+            "union U { data: Vec<i32> with aligend }",
+            "enum E { A { data: Vec<i32> with aligend } }",
+            "enum E { A(Vec<i32> with aligend) }",
+            "const C: Vec<i32> with aligend = Vec::new();",
+            "static S: Vec<i32> with aligend = Vec::new();",
+            "type Aliased = Vec<i32> with aligend;",
+            "type Aliased = (i32, Vec<i32> with aligend);",
+            "type Aliased = Vec<Vec<i32> with aligend>;",
+            "fn f(v: Vec<(i32, Vec<i32> with aligend)>) {}",
+            "mod nested { struct S { data: Vec<i32> with aligend } }",
+        ] {
+            assert_eq!(
+                clause_diagnostics_of(source),
+                vec!["tag.undefined (aligend)"],
+                "source: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn clause_sweep_leaves_declared_and_owned_clauses() {
+        assert!(
+            clause_diagnostics_of("tag aligend; struct S { data: Vec<i32> with aligend }")
+                .is_empty()
+        );
+        assert!(clause_diagnostics_of("struct S { data: Vec<i32> with sorted }").is_empty());
+        assert!(
+            clause_diagnostics_of(
+                "tag aligend; fn f(v: Vec<i32> with aligend) -> i32 with aligend { 0 }"
+            )
+            .is_empty()
+        );
+        assert!(
+            clause_diagnostics_of("fn f(v: Vec<i32> with sorted) -> Vec<i32> with sorted { v }")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn clause_sweep_reports_both_operands_of_a_compound() {
+        assert_eq!(
+            clause_diagnostics_of("type Aliased = Vec<i32> with (ascended | descended);"),
+            vec!["tag.undefined (ascended)", "tag.undefined (descended)",]
+        );
     }
 }

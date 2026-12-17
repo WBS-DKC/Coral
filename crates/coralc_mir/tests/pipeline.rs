@@ -3,15 +3,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use coralc_ast::expressions::BinaryOpKind;
 use coralc_diag::Severity;
 use coralc_hir::cfg::{self, CfgSet};
 use coralc_hir::{expand, hir};
 use coralc_lexer::lex;
-use coralc_mir::{Operand, Rvalue, StatementKind, Storage, Terminator, TerminatorKind};
+use coralc_mir::{Callee, Operand, Rvalue, StatementKind, Storage, Terminator, TerminatorKind};
 use coralc_span::{FileId, SourceMap, Span};
-use coralc_typeck::{LocalDefId, check_crate};
+use coralc_typeck::{ConstArgTy, LocalDefId, Ty, UintTy, check_crate};
 
 type Compiled = (Vec<coralc_mir::Body>, BTreeMap<LocalDefId, String>);
 
@@ -112,6 +113,201 @@ fn mir_dump_matches_snapshot() {
     insta::assert_snapshot!(coralc_mir::dump(&bodies, &def_names));
 }
 
+/// Lowers `let m: [u8; N] = [0u8; N];` for two sizes and checks the repeat stays
+/// one folded node regardless of the length.
+#[test]
+fn array_repeat_lowers_to_one_folded_node() {
+    for length in [1024_usize, 65536] {
+        let text = format!("fn main() {{ let m: [u8; {length}] = [0u8; {length}]; }}");
+        let started = Instant::now();
+        let (bodies, _) = try_compile(&text).expect("array repeat lowers");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(800),
+            "{length} elements lowered in {elapsed:?}"
+        );
+        let body = bodies
+            .iter()
+            .find(|body| body.name == "main")
+            .expect("main body");
+        let errors = coralc_mir::verify(body);
+        assert!(errors.is_empty(), "body failed: {errors:?}");
+        let statements = body
+            .blocks
+            .iter()
+            .map(|block| block.statements.len())
+            .sum::<usize>();
+        let repeats = body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter(|statement| {
+                matches!(
+                    &statement.kind,
+                    StatementKind::Assign(_, Rvalue::Repeat(_, count))
+                        if count == &length.to_string()
+                )
+            })
+            .count();
+        assert_eq!(repeats, 1, "expected one folded repeat node");
+        assert!(
+            statements <= 8,
+            "per-element lowering produced {statements} statements for {length} elements"
+        );
+    }
+}
+
+/// A count naming a `const` item folds to its value instead of staying opaque.
+#[test]
+fn repeat_count_folds_constant_item_length() {
+    let (bodies, def_names) = try_compile(
+        "const N: usize = 6;\nfn main() { let m = [0u8; N]; }\nfn six() -> usize { N }",
+    )
+    .expect("constant count lowers");
+    let dump = coralc_mir::dump(&bodies, &def_names);
+    assert!(dump.contains("repeat const 0u8 x 6"), "{dump}");
+}
+
+/// The annotation's length stays on the lowered local, so a construction that
+/// disagrees with it is caught instead of silently accepted.
+#[test]
+fn declared_array_length_is_kept_on_the_local() {
+    let (bodies, _) =
+        try_compile("fn main() { let m: [u8; 3] = [0u8; 3]; }").expect("matching lengths lower");
+    let body = bodies
+        .iter()
+        .find(|body| body.name == "main")
+        .expect("main body");
+    let declared = body
+        .locals
+        .iter()
+        .find(|local| local.name.as_deref() == Some("m"))
+        .expect("local m");
+    assert!(
+        matches!(&declared.ty, Ty::Array(_, ConstArgTy::Literal(text)) if text == "3"),
+        "{:?}",
+        declared.ty
+    );
+    assert!(coralc_mir::verify(body).is_empty());
+}
+
+#[test]
+fn verifier_reports_array_length_mismatch() {
+    let span = Span::new(FileId::new(0), 0, 0);
+    let array = |length: &str| {
+        Ty::Array(
+            Box::new(Ty::Uint(UintTy::U8)),
+            ConstArgTy::Literal(length.to_owned()),
+        )
+    };
+    let body = |count: &str| {
+        assemble(
+            span,
+            vec![
+                declarator(Ty::Unit, Storage::Return, span),
+                declarator(array("3"), Storage::Local, span),
+            ],
+            vec![ended(
+                vec![
+                    statement(StatementKind::StorageLive(1), span),
+                    statement(
+                        StatementKind::Assign(
+                            coralc_mir::Place::local(1),
+                            Rvalue::Repeat(Operand::Constant("0".to_owned()), count.to_owned()),
+                        ),
+                        span,
+                    ),
+                ],
+                TerminatorKind::Return,
+                span,
+            )],
+        )
+    };
+    assert!(
+        coralc_mir::verify(&body("3")).is_empty(),
+        "matching lengths are accepted"
+    );
+    let errors = coralc_mir::verify(&body("4"));
+    assert_eq!(errors.len(), 1, "errors: {errors:?}");
+    assert!(
+        errors[0].message.contains("declares an array of 3"),
+        "{errors:?}"
+    );
+    let aggregate = assemble(
+        span,
+        vec![
+            declarator(Ty::Unit, Storage::Return, span),
+            declarator(array("3"), Storage::Local, span),
+        ],
+        vec![ended(
+            vec![
+                statement(StatementKind::StorageLive(1), span),
+                statement(
+                    StatementKind::Assign(
+                        coralc_mir::Place::local(1),
+                        Rvalue::Aggregate(
+                            coralc_mir::AggregateKind::Array,
+                            (0..4).map(|_| Operand::Constant("0".to_owned())).collect(),
+                        ),
+                    ),
+                    span,
+                ),
+            ],
+            TerminatorKind::Return,
+            span,
+        )],
+    );
+    let errors = coralc_mir::verify(&aggregate);
+    assert_eq!(errors.len(), 1, "errors: {errors:?}");
+}
+
+/// Every lowered body keeps parameters at locals `1..=arg_count`, and every call
+/// of a known callee passes exactly that many operands.
+#[test]
+fn lowered_calls_keep_the_parameter_slot_convention() {
+    let sources = [
+        REPRESENTATIVE,
+        "fn helper(a: i32) -> i32 { a }\nfn apply(g: fn(i32) -> i32, v: i32) -> i32 { 1 }\n\
+         fn main() { let z = apply(helper, 4); let w = helper(z); }",
+    ];
+    for text in sources {
+        let (bodies, _) = try_compile(text).expect("source lowers");
+        for body in &bodies {
+            let params = body
+                .locals
+                .iter()
+                .skip(1)
+                .take_while(|local| local.storage == Storage::Param)
+                .count();
+            assert_eq!(body.arg_count, params, "body {}", body.name);
+            assert_eq!(body.param_flags.len(), params, "body {}", body.name);
+        }
+        for body in &bodies {
+            for block in &body.blocks {
+                let Some(Terminator {
+                    kind: TerminatorKind::Call { callee, args, .. },
+                    ..
+                }) = &block.terminator
+                else {
+                    continue;
+                };
+                let Callee::Function { name, .. } = callee else {
+                    continue;
+                };
+                let Some(callee) = bodies.iter().find(|callee| &callee.name == name) else {
+                    continue;
+                };
+                assert_eq!(
+                    args.len(),
+                    callee.arg_count,
+                    "call of {name} in {} shifts the parameter slots",
+                    body.name
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn corpus_examples_lower_and_verify() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -138,7 +334,13 @@ fn corpus_examples_lower_and_verify() {
         };
         compiled += 1;
         for body in &bodies {
-            let errors = coralc_mir::verify(body);
+            let errors: Vec<String> = coralc_mir::verify(body)
+                .into_iter()
+                // Calls through a function value cannot name their callee here,
+                // so they are reported on purpose; anything else is a defect.
+                .filter(|error| !error.message.contains("indirect call of"))
+                .map(|error| error.to_string())
+                .collect();
             assert!(
                 errors.is_empty(),
                 "{}: body {} failed: {errors:?}",
@@ -850,6 +1052,100 @@ fn moves() -> i64 {
     total
 }
 "#;
+
+const INDIRECT_CALLS: &str = r#"
+fn scale(v: i32) -> i32 {
+    v * 3
+}
+
+fn captured() -> i32 {
+    let k = 5i32;
+    let f = |x: i32| x + k;
+    f(1)
+}
+
+fn from_item() -> i32 {
+    let g = scale;
+    g(2)
+}
+
+fn anonymous() -> i32 {
+    (|x: i32| x + 1)(3)
+}
+
+fn direct() -> i32 {
+    scale(4)
+}
+"#;
+
+/// A call through a function value cannot carry the closure environment in this
+/// MIR model, so it is marked and rejected rather than lowered to a bare symbol.
+#[test]
+fn indirect_calls_of_function_values_fail_loudly() {
+    let (bodies, def_names) = try_compile(INDIRECT_CALLS).expect("indirect source compiles");
+    for name in ["captured", "from_item", "anonymous"] {
+        let errors = coralc_mir::verify(body(&bodies, name));
+        assert_eq!(
+            errors.len(),
+            1,
+            "body {name} should be rejected: {errors:?}"
+        );
+        assert!(
+            errors[0].message.contains("indirect call of")
+                && errors[0].message.contains("captured environment"),
+            "body {name}: {:?}",
+            errors[0].message
+        );
+    }
+    let dump = coralc_mir::dump_body(body(&bodies, "captured"), &def_names);
+    assert!(
+        dump.contains("aggregate closure ["),
+        "the environment is still built:\n{dump}"
+    );
+    assert!(
+        dump.contains("call extern <indirect:f(const 1)"),
+        "the callee keeps its source name and its argument slots:\n{dump}"
+    );
+    let captured = body(&bodies, "captured");
+    let args = captured
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.terminator {
+            Some(Terminator {
+                kind: TerminatorKind::Call { callee, args, .. },
+                ..
+            }) if callee.as_indirect().is_some() => Some(args.len()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(args, vec![1], "the marked call keeps the written arguments");
+    assert!(
+        coralc_mir::verify(body(&bodies, "direct")).is_empty(),
+        "a call of an item stays a plain direct call"
+    );
+    let direct = coralc_mir::dump_body(body(&bodies, "direct"), &def_names);
+    assert!(direct.contains("call fn scale("), "{direct}");
+}
+
+/// The marker only labels callees the builder cannot name; opaque imports keep
+/// their plain external symbol.
+#[test]
+fn indirect_callee_marker_is_recognisable() {
+    assert_eq!(coralc_mir::Callee::indirect("f").as_indirect(), Some("f"));
+    for callee in [
+        coralc_mir::Callee::External("libc::puts".to_owned()),
+        coralc_mir::Callee::Method("push".to_owned()),
+        coralc_mir::Callee::Intrinsic("print::print".to_owned()),
+        coralc_mir::Callee::Function {
+            module: Vec::new(),
+            name: "scale".to_owned(),
+            type_args: Vec::new(),
+            params: None,
+        },
+    ] {
+        assert_eq!(callee.as_indirect(), None, "{callee:?}");
+    }
+}
 
 #[test]
 fn closures_lower_to_capture_aggregates_and_anonymous_bodies() {

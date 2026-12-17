@@ -3,13 +3,13 @@
 //! The builder queues the diagnostic when it is dropped, so call sites can
 //! either emit a diagnostic directly or chain `.with_arg(...)`.
 
-use coralc_diag::{Diagnostic, DiagnosticArg, messages};
+use coralc_diag::{Diagnostic, DiagnosticArg, DiagnosticBudget, messages};
 use coralc_span::Span;
 
 /// Shared error entry point for the lexer and tree builder.
 pub(crate) trait ErrorEmitter {
     /// Sink that receives the queued diagnostics.
-    fn diagnostics_mut(&mut self) -> &mut Vec<Diagnostic>;
+    fn diagnostics_mut(&mut self) -> &mut DiagnosticBudget;
 
     /// Queues a lexer error diagnostic that call sites may extend with args.
     fn error(&mut self, message_id: &'static str, span: Span) -> PendingDiagnostic<'_> {
@@ -21,12 +21,12 @@ pub(crate) trait ErrorEmitter {
 }
 
 pub(crate) struct PendingDiagnostic<'a> {
-    sink: &'a mut Vec<Diagnostic>,
+    sink: &'a mut DiagnosticBudget,
     diagnostic: Option<Diagnostic>,
 }
 
 impl<'a> PendingDiagnostic<'a> {
-    pub(crate) fn new(sink: &'a mut Vec<Diagnostic>, diagnostic: Diagnostic) -> Self {
+    pub(crate) fn new(sink: &'a mut DiagnosticBudget, diagnostic: Diagnostic) -> Self {
         Self {
             sink,
             diagnostic: Some(diagnostic),

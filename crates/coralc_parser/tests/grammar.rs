@@ -121,6 +121,129 @@ fn deep_nesting_hits_recursion_limit_without_panic() {
 }
 
 #[test]
+fn iteratively_built_chains_hit_the_nesting_limit() {
+    let chains = [
+        "else if".to_owned(),
+        "field".to_owned(),
+        "deref".to_owned(),
+        "call".to_owned(),
+    ];
+    for chain in chains {
+        let source = match chain.as_str() {
+            "else if" => {
+                let mut text = String::from("fn main() -> i32 { if true { 1 }");
+                text.push_str(&" else if true { 1 }".repeat(4_000));
+                text.push_str(" else { 0 } }\n");
+                text
+            }
+            "field" => format!("fn main() {{ let v = a{}; }}\n", ".f".repeat(4_000)),
+            "deref" => format!(
+                "fn main() {{ let p = &mut 1i32; {}p = 2i32; }}\n",
+                "* ".repeat(4_000)
+            ),
+            _ => format!("fn main() {{ let v = f{}; }}\n", "(1)".repeat(4_000)),
+        };
+        let output = parse(&source);
+        assert!(
+            output
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message_id.as_str() == "parse.recursion_limit"),
+            "{chain} chain was not bounded: {:?}",
+            output
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message_id.as_str())
+                .take(8)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            output.diagnostics.len() <= 72,
+            "{chain} chain emitted {} diagnostics",
+            output.diagnostics.len()
+        );
+    }
+}
+
+/// Left-associative chains are not nesting, but each link costs one recursion
+/// level in every stage that walks the finished tree, so the link count is
+/// bounded by the spine budget rather than the nesting budget.
+#[test]
+fn flat_operator_chains_charge_the_spine_budget() {
+    let terms = |n: usize, sep: &str| vec!["1"; n].join(sep);
+    for source in [
+        format!("fn main() -> i32 {{ {} }}\n", terms(500, " + ")),
+        format!("fn main() -> i32 {{ {} }}\n", terms(500, " * ")),
+        format!("fn main() -> bool {{ {} }}\n", terms(500, " || ")),
+        format!("fn main() -> i32 {{ {} }}\n", terms(300, " as i32 +")),
+        format!("fn main() {{ let v = a{}; }}\n", ".f".repeat(400)),
+    ] {
+        let output = parse(&source);
+        assert!(
+            !output.has_errors(),
+            "legal chain rejected: {:?}",
+            output
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message_id.as_str())
+                .take(6)
+                .collect::<Vec<_>>()
+        );
+    }
+    for source in [
+        format!("fn main() -> i32 {{ {} }}\n", terms(5_000, " + ")),
+        format!("fn main() -> i32 {{ {} }}\n", terms(5_000, " * ")),
+        format!("fn main() -> bool {{ {} }}\n", terms(5_000, " || ")),
+        format!("fn main() -> i32 {{ {} }}\n", terms(5_000, " as i32 +")),
+    ] {
+        let output = parse(&source);
+        assert!(
+            output
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message_id.as_str() == "parse.recursion_limit"),
+            "operator chain was not bounded: {:?}",
+            output
+                .diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic.message_id.as_str())
+                .take(6)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            output.diagnostics.len() <= 72,
+            "operator chain emitted {} diagnostics",
+            output.diagnostics.len()
+        );
+    }
+
+    // A chained range is already an error at every link, so the stage budget
+    // folds the depth report; what matters is that the loop stops growing.
+    let output = parse(&format!("fn main() {{ let v = {} }}\n", "..".repeat(5_000)));
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(
+                |diagnostic| diagnostic.message_id.as_str() == "parse.recursion_limit"
+                    || diagnostic.message_id.as_str() == "diag.too_many_diagnostics"
+            ),
+        "chained range was not bounded: {:?}",
+        output
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message_id.as_str())
+            .take(6)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        output.diagnostics.len() <= 72,
+        "chained range emitted {} diagnostics",
+        output.diagnostics.len()
+    );
+}
+
+#[test]
 fn macro_definition_and_invocation_parse() {
     parse_clean(
         "macro sum {\n    ($($x:expr),*) => { $(($x);)* };\n}\nfn main() {\n    sum!(1, 2);\n}\n",

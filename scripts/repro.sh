@@ -19,6 +19,14 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 echo "==> building coralc (debug)"
 cargo build -p coralc_driver --locked
 
+# `coralrt_core` is a standalone `#![no_std]` package (root Cargo.toml
+# `exclude`), so the workspace build above does not produce its static library
+# and the `--emit=exe` stage below fails on a fresh checkout with "the runtime
+# library … was not found". Same stage as `scripts/ci.sh`; `--manifest-path`
+# keeps the working directory intact.
+echo "==> building coralrt_core (debug, standalone)"
+cargo build --manifest-path runtime/coralrt_core/Cargo.toml --locked
+
 coralc="target/debug/coralc"
 if [[ -x "$coralc.exe" ]]; then
     coralc="$coralc.exe"

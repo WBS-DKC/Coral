@@ -105,6 +105,19 @@ impl Registry {
             .map(|trampoline| trampoline.target())
     }
 
+    /// Removes the binding of `symbol` so no later lookup can report its
+    /// address, and returns whether an entry was there.
+    ///
+    /// Used when the code behind a target dies before the registry does (an
+    /// unwound call into a freed module version, §12.6): leaving the address in
+    /// the entry would make the next reader jump into freed memory. A poisoned
+    /// lock reports `false` and keeps the table as it is.
+    pub fn unbind(&self, symbol: &str) -> bool {
+        self.lock()
+            .map(|mut entries| entries.remove(symbol).is_some())
+            .unwrap_or(false)
+    }
+
     /// Bound symbol names in order.
     #[must_use]
     pub fn names(&self) -> Vec<String> {
@@ -185,5 +198,19 @@ mod tests {
         assert_eq!(snapshot.get("b"), Some(&(two as *const () as usize)));
         assert_eq!(registry.names(), vec!["a", "b"]);
         assert!(registry.entry("missing").is_none());
+    }
+
+    #[test]
+    fn unbind_clears_the_address_for_later_readers() {
+        let registry = Registry::new();
+        registry.bind("f", one as *const () as usize).expect("bind");
+        assert!(registry.unbind("f"), "the entry was there");
+        assert_eq!(registry.target("f"), None, "no address survives");
+        assert_eq!(registry.entry("f"), None, "no stable entry either");
+        assert!(!registry.unbind("f"), "unbinding an absent symbol is quiet");
+        registry
+            .bind("f", two as *const () as usize)
+            .expect("rebind");
+        assert_eq!(call(registry.entry("f").expect("rebound")), 2);
     }
 }

@@ -21,6 +21,10 @@ if [[ "${1:-}" == "--runs" ]]; then
 fi
 
 llvm_prefix="${LLVM_SYS_211_PREFIX:-}"
+# Environment values are sometimes pasted with surrounding quotes, which would
+# make every path probe fail; tolerate them like `scripts/ci.sh` does.
+llvm_prefix="${llvm_prefix%\"}"
+llvm_prefix="${llvm_prefix#\"}"
 if [[ -z "$llvm_prefix" ]]; then
     for candidate in /usr/lib/llvm-21 /usr/local/opt/llvm-21 /opt/homebrew/opt/llvm-21; do
         if [[ -x "$candidate/bin/llvm-config" ]]; then
@@ -38,7 +42,15 @@ if [[ -n "$llvm_prefix" ]]; then
 fi
 
 echo "==> building coralc (release)"
-cargo build --release -p coralc_driver "${features[@]}" --locked
+# `bash` 3.2 with `set -u` aborts on `"${features[@]}"` when the array is empty,
+# which is the no-LLVM case, so the expansion is guarded.
+cargo build --release -p coralc_driver ${features[@]+"${features[@]}"} --locked
+# `coralrt_core` is a standalone `#![no_std]` package (root Cargo.toml
+# `exclude`), so the command above does not build it, and `--emit=exe` fails on
+# a fresh checkout with "the runtime library … was not found". Same stage as
+# `scripts/ci.sh`; `--manifest-path` keeps the working directory intact.
+echo "==> building coralrt_core (release, standalone)"
+cargo build --release --manifest-path runtime/coralrt_core/Cargo.toml --locked
 # `coralrt_jit` is built too so hybrid executables (§12.5) find their release
 # `staticlib` artifact in the shared target directory.
 cargo build --release -p coralrt_jit --locked
@@ -51,9 +63,10 @@ fi
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
-time_ns() {
-    date +%s%N
-}
+# Nanosecond wall clock, probed once for portability (see the library header).
+# shellcheck source=lib/ns_clock.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/ns_clock.sh"
+coral_setup_ns_clock bench.sh
 
 # Maximum RSS comes from GNU time when the host has it; the wall clock is
 # always measured by this script so rows stay comparable across hosts.
@@ -89,12 +102,12 @@ for source in tests/bench/*.coral; do
             samples+=($(((end - start) / 1000000)))
         done
         best=999999999
-        for sample in "${samples[@]}"; do
+        for sample in ${samples[@]+"${samples[@]}"}; do
             if ((sample < best)); then
                 best="$sample"
             fi
         done
-        median="$(printf '%s\n' "${samples[@]}" | sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}')"
+        median="$(printf '%s\n' ${samples[@]+"${samples[@]}"} | sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}')"
         rss_mib="—"
         if [[ -n "$rss_kb" ]]; then
             rss_mib=$((rss_kb / 1024))
@@ -138,8 +151,8 @@ for jit_source in tests/bench/hybrid/*_jit.coral; do
         end="$(time_ns)"
         hybrid_samples+=($(((end - start) / 1000000)))
     done
-    aot_median="$(printf '%s\n' "${aot_samples[@]}" | sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}')"
-    hybrid_median="$(printf '%s\n' "${hybrid_samples[@]}" | sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}')"
+    aot_median="$(printf '%s\n' ${aot_samples[@]+"${aot_samples[@]}"} | sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}')"
+    hybrid_median="$(printf '%s\n' ${hybrid_samples[@]+"${hybrid_samples[@]}"} | sort -n | awk '{values[NR] = $1} END {print values[int((NR + 1) / 2)]}')"
     regression="$(awk -v aot="$aot_median" -v hybrid="$hybrid_median" 'BEGIN {
         if (aot == 0) { print "0.0" } else { printf "%.1f", (hybrid - aot) * 100 / aot }
     }')"

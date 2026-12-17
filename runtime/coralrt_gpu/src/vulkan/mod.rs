@@ -125,11 +125,14 @@ impl Vulkan {
             ..Default::default()
         };
         let mut instance: VkInstance = null_mut();
+        // SAFETY: the create-info temporary and the `app` it points at live for
+        // the call; `instance` is a valid out-pointer.
         let mut result = unsafe { create_instance(&instance_info(&app), null(), &mut instance) };
         if result == VK_ERROR_INCOMPATIBLE_DRIVER && api_version > API_VERSION_1_0 {
             // A 1.0-only driver rejects a newer instance version; retry at
             // the compatibility floor.
             app.api_version = API_VERSION_1_0;
+            // SAFETY: same live create-info and out-pointer as the first attempt.
             result = unsafe { create_instance(&instance_info(&app), null(), &mut instance) };
         }
         if result == VK_ERROR_INCOMPATIBLE_DRIVER {
@@ -361,9 +364,12 @@ impl Vulkan {
             ..Default::default()
         };
         let mut command_pool: VkCommandPool = NULL_HANDLE;
-        if let Err(error) = check(unsafe {
+        // SAFETY: `pool_info` is a live structure naming the device's queue
+        // family and `command_pool` is a valid out-pointer.
+        let created = unsafe {
             (device_api.create_command_pool)(device, &pool_info, null(), &mut command_pool)
-        }) {
+        };
+        if let Err(error) = check(created) {
             // SAFETY: the device was created above and still has no child
             // objects to destroy.
             unsafe { (device_api.destroy_device)(device, null()) };
@@ -488,17 +494,16 @@ impl DeviceInner {
         let mut memory: VkDeviceMemory = NULL_HANDLE;
         // SAFETY: the caller guarantees `allocate` is valid and `memory` is a
         // live out-pointer.
-        if let Err(error) =
-            check(unsafe { (self.api.allocate_memory)(self.device, allocate, null(), &mut memory) })
-        {
+        let allocated =
+            unsafe { (self.api.allocate_memory)(self.device, allocate, null(), &mut memory) };
+        if let Err(error) = check(allocated) {
             // SAFETY: the buffer was created by the caller and owns no memory.
             unsafe { (self.api.destroy_buffer)(self.device, buffer, null()) };
             return Err(error);
         }
         // SAFETY: both handles are live and the memory is unbound.
-        if let Err(error) =
-            check(unsafe { (self.api.bind_buffer_memory)(self.device, buffer, memory, 0) })
-        {
+        let bound = unsafe { (self.api.bind_buffer_memory)(self.device, buffer, memory, 0) };
+        if let Err(error) = check(bound) {
             // SAFETY: both objects were created above and nothing else
             // references them.
             unsafe {

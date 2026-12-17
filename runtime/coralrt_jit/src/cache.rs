@@ -6,6 +6,13 @@
 //! different component spellings never collide. The hash is FNV-1a because it
 //! must be stable across Rust releases (unlike `DefaultHasher`), and the key
 //! itself is the hash of all inputs, compared for equality by [`CacheKey::matches`].
+//!
+//! The keys are the identity of a *persistent* cache entry: `coralc_driver`
+//! derives the entry path from the key text and validates the payload digest
+//! before loading, and the loader here re-verifies the object (§12.7). This
+//! crate keeps no in-process artifact table — every `#[jit]` run either loads a
+//! validated image or compiles a fresh one — so there is no session-level lookup
+//! to guard here.
 
 use std::fmt::Write as _;
 

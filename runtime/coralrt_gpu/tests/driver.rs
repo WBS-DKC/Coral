@@ -296,6 +296,7 @@ fn pinned_memory_feeds_asynchronous_copies_and_kernels() {
     stream.synchronize().expect("stream synchronisation");
     assert_eq!(u32::from_le_bytes(sink.as_slice().try_into().unwrap()), 7);
 
+    // SAFETY: the oversized transfer is rejected before either side is touched.
     let overflow = unsafe { stream.copy_to_device_async(&buffer, &[0u8; 8]) }
         .expect_err("an oversized copy must be rejected");
     assert!(matches!(overflow, GpuError::BufferOverrun { .. }));

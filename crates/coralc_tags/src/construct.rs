@@ -134,7 +134,16 @@ impl Walker<'_> {
                         self.items(items);
                     }
                 }
-                _ => {}
+                // Remaining kinds carry no constructor-bearing expression.
+                HirItemKind::Struct(_)
+                | HirItemKind::Enum(_)
+                | HirItemKind::Union(_)
+                | HirItemKind::TypeAlias(_)
+                | HirItemKind::Tag(_)
+                | HirItemKind::Use(_)
+                | HirItemKind::ExternBlock(_)
+                | HirItemKind::MacroDef(_)
+                | HirItemKind::InnerAttribute(_) => {}
             }
         }
     }
@@ -487,6 +496,16 @@ mod tests {
             "fn main() { let f = || vec![1, 2]; } mod m { fn helper() { let v = vec![3; 2]; } }";
         assert_eq!(at(source, "vec![1, 2]"), Constructor::Literals(vec![1, 2]));
         assert_eq!(at(source, "vec![3; 2]"), Constructor::Repeated);
+    }
+
+    #[test]
+    fn finds_constructors_in_item_initializers() {
+        let source = "const V: Vec<i32> = vec![1, 2, 3]; static W: Vec<i32> = vec![0; 4];";
+        assert_eq!(
+            at(source, "vec![1, 2, 3]"),
+            Constructor::Literals(vec![1, 2, 3])
+        );
+        assert_eq!(at(source, "vec![0; 4]"), Constructor::Repeated);
     }
 
     #[test]

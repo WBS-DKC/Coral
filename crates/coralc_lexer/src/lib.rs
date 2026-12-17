@@ -9,4 +9,4 @@ pub mod token;
 pub mod tree;
 
 pub use lexer::{LexOutput, is_module_identifier, lex};
-pub use tree::{TreeOutput, build_token_trees};
+pub use tree::{SYNTAX_NESTING_LIMIT, TreeOutput, build_token_trees};

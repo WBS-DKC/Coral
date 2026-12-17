@@ -8,11 +8,13 @@
 //! `diagnostics/catalog.json` is the single source of truth for message
 //! identifiers, argument names/types, severity and owning stage.
 
+pub mod budget;
 pub mod catalog;
 pub mod diagnostic;
 pub mod locale;
 pub mod messages;
 
+pub use budget::{DiagnosticBudget, STAGE_DIAGNOSTIC_LIMIT};
 pub use catalog::{ArgKind, Catalog, CatalogError, CatalogMessage, DIAGNOSTIC_SCHEMA};
 pub use diagnostic::{
     Diagnostic, DiagnosticArg, ErrorCode, Label, MessageId, Note, Provenance, Severity, Suggestion,

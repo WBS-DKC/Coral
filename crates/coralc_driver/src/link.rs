@@ -48,6 +48,24 @@ const PRIVATE_LANG_ITEMS: &str = "*rust_begin_unwind\n_rust_eh_personality\n";
 #[cfg(target_os = "macos")]
 const CORE_LIBRARY: &str = "libcoralrt_core.a";
 
+/// Prelink temporaries created next to the executable, removed when dropped
+/// so neither a failing nor an aborted link leaves them behind.
+#[cfg(target_os = "macos")]
+struct PrelinkTemp {
+    list: PathBuf,
+    object: Option<PathBuf>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PrelinkTemp {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.list);
+        if let Some(object) = &self.object {
+            let _ = fs::remove_file(object);
+        }
+    }
+}
+
 /// How the discovered program is invoked.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Driver {
@@ -131,37 +149,45 @@ impl Linker {
     /// # Errors
     ///
     /// Fails when the symbol list cannot be written or the prelink reports a
-    /// non-zero exit status.
+    /// non-zero exit status. The returned guard deletes both temporaries,
+    /// including on these error paths.
     #[cfg(target_os = "macos")]
     fn private_lang_items(
         &self,
         libraries: &[PathBuf],
         output: &Path,
         hybrid: bool,
-    ) -> Result<Vec<PathBuf>> {
+        temp_tag: &str,
+    ) -> Result<(Vec<PathBuf>, Option<PrelinkTemp>)> {
         if !hybrid {
-            return Ok(libraries.to_vec());
+            return Ok((libraries.to_vec(), None));
         }
         let Some(index) = libraries
             .iter()
             .position(|library| library.file_name().is_some_and(|name| name == CORE_LIBRARY))
         else {
-            return Ok(libraries.to_vec());
+            return Ok((libraries.to_vec(), None));
         };
-        let list = output.with_extension("lang-items");
-        fs::write(&list, PRIVATE_LANG_ITEMS)
-            .with_context(|| format!("cannot write `{}`", list.display()))?;
-        let object = output.with_extension("coralrt_core.o");
+        let mut temp = PrelinkTemp {
+            list: output.with_extension(format!("{temp_tag}.lang-items")),
+            object: None,
+        };
+        fs::write(&temp.list, PRIVATE_LANG_ITEMS)
+            .with_context(|| format!("cannot write `{}`", temp.list.display()))?;
+        let object = output.with_extension(format!("{temp_tag}.coralrt_core.o"));
+        temp.object = Some(object.clone());
         let result = Command::new(&self.program)
             .arg("-nostdlib")
             .arg("-Wl,-r")
             .arg("-o")
             .arg(&object)
             .arg(format!("-Wl,-force_load,{}", libraries[index].display()))
-            .arg(format!("-Wl,-unexported_symbols_list,{}", list.display()))
+            .arg(format!(
+                "-Wl,-unexported_symbols_list,{}",
+                temp.list.display()
+            ))
             .output()
             .context("starting the `coralrt_core` prelink")?;
-        let _ = fs::remove_file(&list);
         if !result.status.success() {
             bail!(
                 "the `coralrt_core` prelink failed with {}:\n{}\n{}",
@@ -172,14 +198,15 @@ impl Linker {
         }
         let mut libraries = libraries.to_vec();
         libraries[index] = object;
-        Ok(libraries)
+        Ok((libraries, Some(temp)))
     }
 
     /// Links objects and libraries into an executable.
     ///
     /// `hybrid` marks executables that embed the JIT runtime (`coralrt_jit`);
     /// its staticlib embeds the Rust standard library, so the link needs the
-    /// platform system libraries that library depends on.
+    /// platform system libraries that library depends on. `temp_tag` names the
+    /// linker temporaries after the unit being linked.
     ///
     /// # Errors
     ///
@@ -191,8 +218,17 @@ impl Linker {
         libraries: &[PathBuf],
         output: &Path,
         hybrid: bool,
+        temp_tag: &str,
     ) -> Result<()> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = temp_tag;
         let mut command = Command::new(&self.program);
+        // The prelink guard is held for the whole link: its object is a linker
+        // input and must outlive the command below.
+        #[cfg(target_os = "macos")]
+        let (prelinked, _temp) = self.private_lang_items(libraries, output, hybrid, temp_tag)?;
+        #[cfg(target_os = "macos")]
+        let libraries: &[PathBuf] = &prelinked;
         match self.driver {
             Driver::Msvc => {
                 if !self.library_paths.is_empty() {
@@ -224,10 +260,6 @@ impl Linker {
             Driver::Cc => {
                 command.arg("-o").arg(output);
                 command.args(objects);
-                #[cfg(target_os = "macos")]
-                let owned = self.private_lang_items(libraries, output, hybrid)?;
-                #[cfg(target_os = "macos")]
-                let libraries: &[PathBuf] = &owned;
                 command.args(libraries);
                 if hybrid {
                     // Same duplicate-shim situation as MSVC above; first

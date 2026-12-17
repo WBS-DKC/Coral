@@ -2,7 +2,7 @@
 
 use coralc_hir::cfg::{self, CfgSet};
 use coralc_hir::expand;
-use coralc_hir::hir;
+use coralc_hir::hir::{self, HirItem, HirItemKind, HirModuleBody};
 use coralc_lexer::lex;
 use coralc_metadata::{BuildOptions, FORMAT_VERSION, MAGIC, Metadata, MetadataError, build};
 use coralc_span::{SourceFile, SourceMap};
@@ -245,4 +245,174 @@ fn rejects_tampered_documents() {
         Metadata::from_json("not json"),
         Err(MetadataError::Json(_))
     ));
+}
+
+/// Lowers every file and splices the trailing ones into the entry's external
+/// `mod` declarations, the way the driver's module loader does.
+fn build_files(files: &[(&str, &str)], options: &BuildOptions) -> Metadata {
+    let mut map = SourceMap::new();
+    let ids: Vec<_> = files
+        .iter()
+        .map(|(path, text)| map.add_file(*path, *text))
+        .collect();
+    let mut items = lower_unit(&map, ids[0]);
+    let mut bodies: Vec<Vec<HirItem>> = ids[1..].iter().map(|id| lower_unit(&map, *id)).collect();
+    for item in &mut items {
+        let HirItemKind::Module(module) = &mut item.kind else {
+            continue;
+        };
+        if matches!(module.body, HirModuleBody::External)
+            && let Some(body) = bodies.first_mut()
+        {
+            module.body = HirModuleBody::Inline(std::mem::take(body));
+        }
+    }
+    build(&hir::HirCrate { items }, &map, options).expect("metadata")
+}
+
+fn lower_unit(map: &SourceMap, id: coralc_span::FileId) -> Vec<HirItem> {
+    let source = map.file(id).expect("registered file");
+    let lexed = lex(source);
+    assert!(lexed.diagnostics.is_empty(), "unexpected lex diagnostics");
+    let parsed = coralc_parser::parse(source, &lexed.tokens);
+    assert!(!parsed.has_errors(), "unexpected parse errors");
+    let cfg_set = CfgSet::new();
+    let file_cfg = cfg::cfg_for_file(&cfg_set, &parsed.file, source).expect("valid cfg");
+    let expanded = expand::expand(&parsed.file, &file_cfg, source);
+    assert!(
+        expanded.diagnostics.is_empty(),
+        "unexpected expansion diagnostics: {:?}",
+        expanded.diagnostics
+    );
+    let lowered = hir::lower(&expanded.file, &file_cfg, source);
+    assert!(
+        lowered.diagnostics.is_empty(),
+        "unexpected lowering diagnostics: {:?}",
+        lowered.diagnostics
+    );
+    lowered.krate.items
+}
+
+const ENTRY: &str = "mod aux;\n\nfn main() {}\n";
+
+const MODULE: &str = r#"
+#[repr(C)]
+pub struct Native { pub handle: i32, pub buffer: [i32; 4] }
+
+pub extern "system" fn sys_call(handle: i32) -> i32 { handle }
+
+macro twice { ($x:expr) => { $x }; }
+"#;
+
+#[test]
+fn cross_file_items_render_from_their_own_source_file() {
+    let metadata = build_files(
+        &[("main.coral", ENTRY), ("aux.coral", MODULE)],
+        &BuildOptions::default(),
+    );
+
+    let native = item(&metadata, "crate::aux::Native");
+    assert!(native.repr_c, "repr(C) in a module file must be recorded");
+    assert_eq!(native.attributes, ["#[repr(C)]"]);
+    assert_eq!(native.signature.params, ["handle: i32", "buffer: [i32; 4]"]);
+
+    let sys_call = item(&metadata, "crate::aux::sys_call");
+    assert_eq!(sys_call.abi.as_deref(), Some("system"));
+    assert_eq!(sys_call.signature.params, ["handle: i32"]);
+    assert_eq!(sys_call.signature.ret.as_deref(), Some("i32"));
+
+    assert_eq!(metadata.macros.len(), 1);
+    assert_eq!(metadata.macros[0].name, "twice");
+}
+
+#[test]
+fn macro_definition_hash_tracks_the_module_arm_body() {
+    let options = BuildOptions::default();
+    let first = build_files(&[("main.coral", ENTRY), ("aux.coral", MODULE)], &options);
+    let same = build_files(&[("main.coral", ENTRY), ("aux.coral", MODULE)], &options);
+    assert_eq!(
+        first.macros[0].definition_hash, same.macros[0].definition_hash,
+        "unchanged sources must hash the same"
+    );
+
+    let edited = MODULE.replace("=> { $x };", "=> { $x + 1 };");
+    assert_ne!(edited, MODULE.to_owned());
+    let changed = build_files(&[("main.coral", ENTRY), ("aux.coral", &edited)], &options);
+    assert_ne!(
+        first.macros[0].definition_hash, changed.macros[0].definition_hash,
+        "an arm body edit must change the macro digest"
+    );
+}
+
+#[test]
+fn source_hash_covers_every_module_file() {
+    let options = BuildOptions::default();
+    let first = build_files(&[("main.coral", ENTRY), ("aux.coral", MODULE)], &options);
+    let edited = MODULE.replace("buffer: [i32; 4]", "buffer: [i32; 8]");
+    let changed = build_files(&[("main.coral", ENTRY), ("aux.coral", &edited)], &options);
+    assert_ne!(
+        first.source_hash, changed.source_hash,
+        "editing only a module file must change the source digest"
+    );
+}
+
+#[test]
+fn source_hash_is_path_independent() {
+    let options = BuildOptions::default();
+    let here = build_files(
+        &[("pkg/main.coral", ENTRY), ("pkg/aux.coral", MODULE)],
+        &options,
+    );
+    let there = build_files(
+        &[
+            ("/home/user/checkout/deep/nested/main.coral", ENTRY),
+            ("/home/user/checkout/deep/nested/aux.coral", MODULE),
+        ],
+        &options,
+    );
+    assert_eq!(
+        here.to_json().expect("json"),
+        there.to_json().expect("json"),
+        "the same sources must encode identically from any directory"
+    );
+}
+
+#[test]
+fn repr_c_reads_attribute_structure_not_text() {
+    let source = r#"
+#[repr( C )]
+pub struct Spaced { pub a: i32 }
+
+#[doc = "repr(C)"]
+pub struct DocFake { pub a: i32 }
+
+#[repr(align(8), C)]
+pub struct Mixed { pub a: i64 }
+
+#[repr(align(8))]
+pub struct Aligned { pub a: i64 }
+
+fn main() {}
+"#;
+    let metadata = build_source(source, &BuildOptions::default());
+    assert!(item(&metadata, "crate::Spaced").repr_c);
+    assert!(!item(&metadata, "crate::DocFake").repr_c);
+    assert!(item(&metadata, "crate::Mixed").repr_c);
+    assert!(!item(&metadata, "crate::Aligned").repr_c);
+}
+
+#[test]
+fn trait_impl_entries_keep_lifetime_parameters() {
+    let source = r#"
+trait Show { fn show(&self); }
+
+struct Pair<'a, 'b, T> { pub left: &'a i32, pub right: &'b T }
+
+impl<'a, 'b, T: Copy> Show for Pair<'a, 'b, T> { fn show(&self) {} }
+"#;
+    let metadata = build_source(source, &BuildOptions::default());
+    assert_eq!(metadata.trait_impls.len(), 1);
+    let entry = &metadata.trait_impls[0];
+    assert_eq!(entry.generics, ["'a", "'b", "T: Copy"]);
+    assert_eq!(entry.self_ty, "Pair<'a, 'b, T>");
 }

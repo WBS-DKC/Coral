@@ -153,21 +153,42 @@ pub extern "C" fn coral_jit_unbound() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::HostTarget;
     use object::write::{Object, Relocation, Symbol, SymbolSection};
     use object::{
-        Architecture, BinaryFormat, Endianness, RelocationEncoding, RelocationFlags,
-        RelocationKind, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
+        BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind,
+        SymbolFlags, SymbolKind, SymbolScope,
     };
 
-    /// Builds a one-section ELF object exporting `coral_probe` at offset 0 of
-    /// `text`; `import` optionally becomes an undefined symbol referenced by
-    /// a 64-bit absolute relocation at offset 0.
+    /// Mach-O spells C symbols with a leading underscore, which the loader strips.
+    fn spelled(name: &[u8], macho: bool) -> Vec<u8> {
+        if macho {
+            let mut with_underscore = b"_".to_vec();
+            with_underscore.extend_from_slice(name);
+            with_underscore
+        } else {
+            name.to_vec()
+        }
+    }
+
+    /// Builds a host-shaped one-section object exporting `coral_probe` at
+    /// offset 0 of `text`; `import` optionally becomes an undefined symbol
+    /// referenced by a 64-bit absolute relocation at offset 0. The embedded
+    /// image of a real boot is the host's own object, so the fixture has to be
+    /// one too for the loader's host gate.
     fn fixture(text: &[u8], import: Option<&[u8]>) -> Vec<u8> {
-        let mut object = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
-        let section = object.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+        let host = HostTarget::local();
+        let macho = host.format == BinaryFormat::MachO;
+        let mut object = Object::new(host.format, host.architecture, host.endianness);
+        let (segment, name) = if macho {
+            (b"__TEXT".to_vec(), b"__text".to_vec())
+        } else {
+            (Vec::new(), b".text".to_vec())
+        };
+        let section = object.add_section(segment, name, SectionKind::Text);
         object.append_section_data(section, text, 16);
         object.add_symbol(Symbol {
-            name: b"coral_probe".to_vec(),
+            name: spelled(b"coral_probe", macho),
             value: 0,
             size: 0,
             kind: SymbolKind::Text,
@@ -178,7 +199,7 @@ mod tests {
         });
         if let Some(name) = import {
             let symbol = object.add_symbol(Symbol {
-                name: name.to_vec(),
+                name: spelled(name, macho),
                 value: 0,
                 size: 0,
                 kind: SymbolKind::Text,

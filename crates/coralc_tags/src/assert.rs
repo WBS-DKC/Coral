@@ -86,7 +86,18 @@ impl Checker {
                         self.items(items);
                     }
                 }
-                _ => {}
+                HirItemKind::Const(constant) => self.expr(&constant.value),
+                HirItemKind::Static(stat) => self.expr(&stat.value),
+                // Remaining kinds carry no statement-bearing expression.
+                HirItemKind::Struct(_)
+                | HirItemKind::Enum(_)
+                | HirItemKind::Union(_)
+                | HirItemKind::TypeAlias(_)
+                | HirItemKind::Tag(_)
+                | HirItemKind::Use(_)
+                | HirItemKind::ExternBlock(_)
+                | HirItemKind::MacroDef(_)
+                | HirItemKind::InnerAttribute(_) => {}
             }
         }
     }
@@ -528,5 +539,17 @@ mod tests {
             message_ids(&diagnostics),
             vec![messages::TAG_ASSERT_NOT_CONST]
         );
+    }
+
+    #[test]
+    fn finds_assertions_in_item_initializers() {
+        let diagnostics = diagnostics_of(
+            "const N: usize = { assert 1 == 2; 4 }; static M: usize = { assert 2 == 2; 5 };",
+        );
+        assert_eq!(
+            message_ids(&diagnostics),
+            vec![messages::TAG_ASSERT_NOT_CONST]
+        );
+        assert_eq!(diagnostics[0].code.as_str(), messages::TAG_ASSERT_CODE);
     }
 }

@@ -408,3 +408,25 @@ fn corpus_negatives_are_caught() {
         );
     }
 }
+
+#[test]
+fn nested_tuple_let_is_bounded_not_overflowing() {
+    let mut expr = String::from("1u8");
+    for k in 2..=55 {
+        expr = format!("({expr}, {k}u8)");
+    }
+    let text = format!("fn build() {{ let x = {expr}; let _ = x; }}\n");
+    if let Some(compiled) = try_compile(&text) {
+        let diagnostics = coralc_borrowck::check(&compiled.bodies, &compiled.checked);
+        assert!(errors(&diagnostics).is_empty(), "{:?}", ids(&diagnostics));
+    }
+}
+
+#[test]
+fn nested_tuple_depth_512_is_diagnosed_before_borrowck() {
+    let mut expr = String::from("1u8");
+    for k in 2..=512 {
+        expr = format!("({expr}, {k}u8)");
+    }
+    assert!(try_compile(&format!("fn build() {{ let x = {expr}; let _ = x; }}\n")).is_none());
+}

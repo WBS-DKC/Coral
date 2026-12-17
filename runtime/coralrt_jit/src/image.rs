@@ -50,6 +50,10 @@ pub enum ImageError {
     /// The image layout is internally inconsistent.
     #[error("the cached object image is inconsistent: {0}")]
     Layout(String),
+    /// The image was built for another object format, instruction set or byte
+    /// order, so executing it here would fault instead of missing the cache.
+    #[error("the cached object image does not match this host: {0}")]
+    IncompatibleHost(String),
     /// The operating system refused to map or protect executable memory.
     #[error(transparent)]
     Memory(#[from] MemoryError),
@@ -125,15 +129,74 @@ impl CodeKeeper for CachedImage {
     }
 }
 
-/// One loadable section of the parsed object.
+/// One loadable section of the parsed object, placed inside the mapping.
 struct Slot {
     index: SectionIndex,
     offset: usize,
+    /// Bytes reserved for the section; every symbol address and relocation
+    /// place of the section must lie inside `offset .. offset + len`.
+    len: usize,
     text: bool,
+}
+
+/// Largest section alignment the loader honours: real objects align a section
+/// to at most a few pages, larger values only inflate the mapping.
+const MAX_SECTION_ALIGN: usize = 1 << 20;
+
+/// `value` rounded up to a multiple of the non-zero power-of-two `align`, or
+/// `None` when the rounded value would not fit the address space.
+fn align_up(value: usize, align: usize) -> Option<usize> {
+    debug_assert!(align != 0 && align.is_power_of_two());
+    value
+        .checked_add(align - 1)
+        .map(|padded| padded & !(align - 1))
+}
+
+/// The alignment a section slot may use, rejecting shapes that would let a
+/// crafted image demand an unmapable span.
+fn section_align(align: u64) -> Result<usize, ImageError> {
+    if align <= 1 {
+        return Ok(1);
+    }
+    let aligned = usize::try_from(align).map_err(|_| alignment_error(align))?;
+    if aligned > MAX_SECTION_ALIGN || !aligned.is_power_of_two() {
+        return Err(alignment_error(align));
+    }
+    Ok(aligned)
+}
+
+fn alignment_error(align: u64) -> ImageError {
+    ImageError::Layout(format!("section alignment {align:#x} is not usable here"))
+}
+
+/// The span one section reserves: its declared size, but never less than the
+/// bytes it carries (nobits sections report an empty slice).
+fn section_span<'data>(section: &impl ObjectSection<'data>) -> Result<usize, ImageError> {
+    let declared = usize::try_from(section.size()).map_err(|_| {
+        ImageError::Layout(format!(
+            "section `{}` size {:#x} does not fit this host",
+            section.name().unwrap_or("<unnamed>"),
+            section.size()
+        ))
+    })?;
+    Ok(declared.max(section.data()?.len()))
 }
 
 fn layout_error() -> ImageError {
     ImageError::Layout("relocation write exceeds the mapping".to_owned())
+}
+
+/// Reports a relocation whose place leaves the section that carries it.
+fn outside_section<'data>(
+    section: &impl ObjectSection<'data>,
+    offset: u64,
+    width: usize,
+) -> ImageError {
+    ImageError::Layout(format!(
+        "relocation of {width} bytes at {offset:#x} leaves section `{}` ({} bytes)",
+        section.name().unwrap_or("<unnamed>"),
+        section.size()
+    ))
 }
 
 /// GOT slot of the symbol `index`, synthesized on first use: the slot offset
@@ -148,7 +211,12 @@ fn got_slot(
     if let Some(slot_offset) = got.get(&index) {
         return Ok(*slot_offset);
     }
-    let slot_offset = got_base + 8 * got.len();
+    let slot_offset =
+        got_base
+            .checked_add(got.len().checked_mul(8).ok_or_else(|| {
+                ImageError::Layout("the GOT grows past the address space".to_owned())
+            })?)
+            .ok_or_else(|| ImageError::Layout("the GOT grows past the address space".to_owned()))?;
     got.insert(index, slot_offset);
     if !mapping.write(slot_offset, &(target as u64).to_le_bytes()) {
         return Err(layout_error());
@@ -163,6 +231,9 @@ fn got_slot(
 /// relocation, symbol or mapping problem is an error — the caller must fall
 /// back to a fresh compilation rather than run the image (§12.7 safety).
 ///
+/// The image may describe any target the loader understands; a cache reader
+/// that wants the host gate uses [`load_object_for_host`] instead.
+///
 /// # Errors
 ///
 /// Returns [`ImageError`] when the image cannot be parsed, references unknown
@@ -172,7 +243,32 @@ pub fn load_object(
     entry_symbol: &str,
     resolve: impl FnMut(&str) -> Option<usize>,
 ) -> Result<CachedImage, ImageError> {
-    load_object_with_entry(bytes, Some(entry_symbol), resolve)
+    load(bytes, Some(entry_symbol), resolve, None)
+}
+
+/// Loads a cache image only if it was built for this host.
+///
+/// The JIT cache is keyed by a non-cryptographic hash of the program text, the
+/// target and the toolchain, so an entry dropped into the cache directory by
+/// another machine can carry a foreign object format, instruction set or byte
+/// order ([`HostTarget`]). Those must not execute: the run reports a load
+/// failure and the driver recompiles, which is a clean cache miss (§12.7).
+///
+/// # Errors
+///
+/// Returns [`ImageError::IncompatibleHost`] for a foreign image and the
+/// [`load_object`] errors otherwise.
+pub fn load_object_for_host(
+    bytes: &[u8],
+    entry_symbol: &str,
+    resolve: impl FnMut(&str) -> Option<usize>,
+) -> Result<CachedImage, ImageError> {
+    load(
+        bytes,
+        Some(entry_symbol),
+        resolve,
+        Some(&HostTarget::local()),
+    )
 }
 
 /// Loads `bytes` into executable memory without requiring an entry symbol.
@@ -190,15 +286,91 @@ pub fn load_object_exports(
     bytes: &[u8],
     resolve: impl FnMut(&str) -> Option<usize>,
 ) -> Result<CachedImage, ImageError> {
-    load_object_with_entry(bytes, None, resolve)
+    load(bytes, None, resolve, Some(&HostTarget::local()))
 }
 
-fn load_object_with_entry(
+/// The object shape a file must have to run on this machine (§12.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostTarget {
+    /// Object format native to the host.
+    pub format: object::BinaryFormat,
+    /// Instruction set of the host.
+    pub architecture: object::Architecture,
+    /// Byte order of the host.
+    pub endianness: object::Endianness,
+}
+
+impl HostTarget {
+    /// The shape of a native object file of the compiled host.
+    #[must_use]
+    pub const fn local() -> Self {
+        let format = if cfg!(target_os = "windows") {
+            object::BinaryFormat::Coff
+        } else if cfg!(target_vendor = "apple") {
+            object::BinaryFormat::MachO
+        } else {
+            object::BinaryFormat::Elf
+        };
+        let architecture = if cfg!(target_arch = "x86_64") {
+            object::Architecture::X86_64
+        } else if cfg!(target_arch = "aarch64") {
+            object::Architecture::Aarch64
+        } else {
+            object::Architecture::Unknown
+        };
+        let endianness = if cfg!(target_endian = "big") {
+            object::Endianness::Big
+        } else {
+            object::Endianness::Little
+        };
+        Self {
+            format,
+            architecture,
+            endianness,
+        }
+    }
+
+    /// Reports how `file` differs from the host, or `None` when it matches.
+    #[must_use]
+    pub fn difference(&self, file: &object::File<'_>) -> Option<String> {
+        let mut parts = Vec::new();
+        if file.format() != self.format {
+            parts.push(format!(
+                "format {:?} instead of {:?}",
+                file.format(),
+                self.format
+            ));
+        }
+        if file.architecture() != self.architecture {
+            parts.push(format!(
+                "architecture {:?} instead of {:?}",
+                file.architecture(),
+                self.architecture
+            ));
+        }
+        if file.endianness() != self.endianness {
+            parts.push(format!(
+                "{:?} bytes instead of {:?}",
+                file.endianness(),
+                self.endianness
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
+fn load(
     bytes: &[u8],
     entry_symbol: Option<&str>,
     mut resolve: impl FnMut(&str) -> Option<usize>,
+    host: Option<&HostTarget>,
 ) -> Result<CachedImage, ImageError> {
     let file = object::File::parse(bytes)?;
+    if let Some(host) = host
+        && let Some(difference) = host.difference(&file)
+    {
+        return Err(ImageError::IncompatibleHost(difference));
+    }
 
     // Mach-O arm64 references code and data through instruction-level
     // relocations (ADR(P)/BL/GOT loads) instead of operand-sized ones, so the
@@ -212,7 +384,11 @@ fn load_object_with_entry(
     let mut text_sections = Vec::new();
     let mut data_sections = Vec::new();
     for section in file.sections() {
-        let slot = (section.index(), section.align().max(1), section.size());
+        let slot = (
+            section.index(),
+            section_align(section.align())?,
+            section_span(&section)?,
+        );
         match section.kind() {
             SectionKind::Text => text_sections.push(slot),
             SectionKind::Data
@@ -223,35 +399,41 @@ fn load_object_with_entry(
         }
     }
 
-    let align_up = |value: usize, align: usize| value.div_ceil(align) * align;
+    // Every offset is checked arithmetic: a crafted section size or alignment
+    // must fail the load instead of wrapping into the mapping (§12.7 safety).
+    let overflow =
+        || ImageError::Layout("the section layout overflows the address space".to_owned());
+    let place = |cursor: &mut usize, align: usize, len: usize| -> Result<usize, ImageError> {
+        let offset = align_up(*cursor, align).ok_or_else(overflow)?;
+        *cursor = offset.checked_add(len).ok_or_else(overflow)?;
+        Ok(offset)
+    };
 
     let mut slots: Vec<Slot> = Vec::new();
     let mut cursor = 0usize;
-    for (index, align, size) in text_sections {
-        let align = usize::try_from(align).unwrap_or(1).max(1);
-        cursor = align_up(cursor, align);
+    for (index, align, len) in text_sections {
+        let offset = place(&mut cursor, align, len)?;
         slots.push(Slot {
             index,
-            offset: cursor,
+            offset,
+            len,
             text: true,
         });
-        cursor = cursor.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
     }
     let text_len = cursor;
 
     // Read-only data starts on a fresh page so sealing can keep it out of the
     // executable pages (W^X, §12.7).
     let page = page_size_bytes()?;
-    cursor = align_up(text_len.max(1), page);
-    for (index, align, size) in data_sections {
-        let align = usize::try_from(align).unwrap_or(1).max(1);
-        cursor = align_up(cursor, align);
+    cursor = align_up(text_len.max(1), page).ok_or_else(overflow)?;
+    for (index, align, len) in data_sections {
+        let offset = place(&mut cursor, align, len)?;
         slots.push(Slot {
             index,
-            offset: cursor,
+            offset,
+            len,
             text: false,
         });
-        cursor = cursor.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
     }
     let data_end = cursor;
 
@@ -275,15 +457,18 @@ fn load_object_with_entry(
             }
         }
     }
-    let got_base = align_up(data_end, 8);
-    let total = got_base.saturating_add(got_symbols.len() * 8);
+    let got_base = align_up(data_end, 8).ok_or_else(overflow)?;
+    let got_len = got_symbols
+        .len()
+        .checked_mul(8)
+        .ok_or_else(|| ImageError::Layout("the GOT grows past the address space".to_owned()))?;
+    let total = got_base.checked_add(got_len).ok_or_else(overflow)?;
 
     let mut mapping = ExeMapping::new(total)?;
     let base = mapping.as_ptr() as usize;
 
-    let mut offsets = BTreeMap::new();
+    let slot_of: BTreeMap<usize, &Slot> = slots.iter().map(|slot| (slot.index.0, slot)).collect();
     for slot in &slots {
-        offsets.insert(slot.index.0, slot.offset);
         let section = file.section_by_index(slot.index)?;
         let data = section.data()?;
         if !data.is_empty() && !mapping.write(slot.offset, data) {
@@ -306,18 +491,45 @@ fn load_object_with_entry(
     for symbol in file.symbols() {
         match symbol.section() {
             SymbolSection::Section(index) => {
-                let Some(offset) = offsets.get(&index.0) else {
+                let Some(slot) = slot_of.get(&index.0) else {
                     continue;
                 };
                 // ELF/COFF symbol values are section-relative; Mach-O values
                 // include the section's own address, so subtract it to get the
-                // offset inside the section.
+                // offset inside the section. A value outside the section's span
+                // describes a symbol this image does not contain.
                 let section_base = file.section_by_index(index)?.address();
-                let value = symbol.address().saturating_sub(section_base);
-                let address = base + offset + usize::try_from(value).unwrap_or(0);
+                let located = symbol.address();
+                let name = || symbol.name().unwrap_or("<unnamed>").to_owned();
+                if located < section_base {
+                    return Err(ImageError::Layout(format!(
+                        "symbol `{}` at {located:#x} precedes its section base {section_base:#x}",
+                        name()
+                    )));
+                }
+                let value = usize::try_from(located - section_base).map_err(|_| {
+                    ImageError::Layout(format!("symbol `{}` is out of range", name()))
+                })?;
+                // A symbol must address a byte the section really carries: an
+                // offset at or past its end has nothing behind it to run or read.
+                let outside = if slot.len == 0 {
+                    value > 0
+                } else {
+                    value >= slot.len
+                };
+                if outside {
+                    return Err(ImageError::Layout(format!(
+                        "symbol `{}` at offset {value:#x} leaves its {}-byte section",
+                        name(),
+                        slot.len
+                    )));
+                }
+                let address = base
+                    .checked_add(slot.offset)
+                    .and_then(|placed| placed.checked_add(value))
+                    .ok_or_else(overflow)?;
                 defined.insert(symbol.index().0, address);
-                let in_text = slots.iter().any(|slot| slot.text && slot.index == index);
-                if in_text
+                if slot.text
                     && !symbol.is_undefined()
                     && matches!(
                         symbol.kind(),
@@ -337,10 +549,13 @@ fn load_object_with_entry(
                 }
             }
             SymbolSection::Absolute => {
-                defined.insert(
-                    symbol.index().0,
-                    usize::try_from(symbol.address()).unwrap_or(usize::MAX),
-                );
+                let value = usize::try_from(symbol.address()).map_err(|_| {
+                    ImageError::Layout(format!(
+                        "absolute symbol `{}` does not fit this host",
+                        symbol.name().unwrap_or("<unnamed>")
+                    ))
+                })?;
+                defined.insert(symbol.index().0, value);
             }
             _ => {}
         }
@@ -373,15 +588,41 @@ fn load_object_with_entry(
                     None => resolve(&symbol_name)
                         .ok_or_else(|| ImageError::MissingSymbol(symbol_name.clone()))?,
                 },
-                RelocationTarget::Section(index) => match offsets.get(&index.0) {
-                    Some(offset) => base + offset,
+                RelocationTarget::Section(index) => match slot_of.get(&index.0) {
+                    Some(section_slot) => {
+                        base.checked_add(section_slot.offset).ok_or_else(overflow)?
+                    }
                     None => return Err(ImageError::MissingSymbol(symbol_name)),
                 },
                 _ => return Err(ImageError::MissingSymbol(symbol_name)),
             };
-            let place = base + slot.offset + usize::try_from(offset).unwrap_or(usize::MAX);
             let addend = relocation.addend();
             let size = relocation.size();
+            let width = match size {
+                64 => 8,
+                32 => 4,
+                _ => {
+                    return Err(ImageError::UnsupportedRelocation {
+                        kind: relocation.kind(),
+                        size,
+                        symbol: symbol_name,
+                    });
+                }
+            };
+            // The relocated operand has to sit wholly inside the section that
+            // carries the relocation, so a crafted offset cannot address bytes
+            // the mapping never reserved for it (§12.7 safety).
+            let Some(from) = usize::try_from(offset).ok() else {
+                return Err(outside_section(&section, offset, width));
+            };
+            let Some(end) = from.checked_add(width) else {
+                return Err(outside_section(&section, offset, width));
+            };
+            if end > slot.len {
+                return Err(outside_section(&section, offset, width));
+            }
+            let where_ = slot.offset.checked_add(from).ok_or_else(overflow)?;
+            let place = base.checked_add(where_).ok_or_else(overflow)?;
 
             // Mach-O arm64 instruction relocations patch the immediate field
             // of the instruction at the place; GOT-load pairs target a
@@ -416,7 +657,7 @@ fn load_object_with_entry(
                         };
                         let slot_offset =
                             got_slot(&mut got, &mut mapping, got_base, index.0, target)?;
-                        base + slot_offset
+                        base.checked_add(slot_offset).ok_or_else(overflow)?
                     }
                     _ => target,
                 };
@@ -438,7 +679,7 @@ fn load_object_with_entry(
                         symbol: symbol_name.clone(),
                     },
                 })?;
-                if !mapping.write(place - base, &patched.to_le_bytes()) {
+                if !mapping.write(where_, &patched.to_le_bytes()) {
                     return Err(layout_error());
                 }
                 continue;
@@ -463,7 +704,7 @@ fn load_object_with_entry(
                         });
                     };
                     let slot_offset = got_slot(&mut got, &mut mapping, got_base, index.0, target)?;
-                    relative(slot_offset.saturating_add(base))
+                    relative(base.saturating_add(slot_offset))
                 }
                 kind => {
                     return Err(ImageError::UnsupportedRelocation {
@@ -473,23 +714,23 @@ fn load_object_with_entry(
                     });
                 }
             };
-            let overflow = || ImageError::Overflow(format!("{symbol_name}+{addend} at {place:#x}"));
-            let wrote = match size {
-                64 => i64::try_from(value)
-                    .map_err(|_| overflow())
-                    .map(|fitted| mapping.write(place - base, &fitted.to_le_bytes())),
-                32 => i32::try_from(value)
-                    .map_err(|_| overflow())
-                    .map(|fitted| mapping.write(place - base, &fitted.to_le_bytes())),
-                _ => {
-                    return Err(ImageError::UnsupportedRelocation {
-                        kind: relocation.kind(),
-                        size,
-                        symbol: symbol_name,
-                    });
-                }
-            }?;
-            if !wrote {
+            let range_error =
+                || ImageError::Overflow(format!("{symbol_name}+{addend} at {place:#x}"));
+            // `width` already matched an implemented operand size above.
+            let mut operand = [0u8; 8];
+            match width {
+                8 => operand.copy_from_slice(
+                    &i64::try_from(value)
+                        .map_err(|_| range_error())?
+                        .to_le_bytes(),
+                ),
+                _ => operand[..4].copy_from_slice(
+                    &i32::try_from(value)
+                        .map_err(|_| range_error())?
+                        .to_le_bytes(),
+                ),
+            }
+            if !mapping.write(where_, &operand[..width]) {
                 return Err(layout_error());
             }
         }
@@ -766,6 +1007,24 @@ mod tests {
         // arguments, i32 return) in the sealed mapping kept alive by `image`.
         let function: extern "C" fn() -> i32 = unsafe { std::mem::transmute(image.entry()) };
         function()
+    }
+
+    #[test]
+    fn loading_an_image_barriers_the_executable_region() {
+        // The loader writes code and relocations into the mapping, then seals
+        // it; the seal is a publication point, so it must apply the coherence
+        // barrier before any caller can execute the entry.
+        let bytes = helper_and_entry(HostTarget::local().format);
+        let before = crate::mem::icache_barriers();
+        let image = load_object(&bytes, "coral_main", |name| {
+            panic!("unexpected import `{name}`")
+        })
+        .expect("object loads");
+        assert!(
+            crate::mem::icache_barriers() > before,
+            "sealing the loaded image applied the coherence barrier"
+        );
+        assert!(image.mapping_len() > 0, "the image is mapped and sealed");
     }
 
     #[test]
@@ -1133,5 +1392,249 @@ mod tests {
         let bytes = fixture_with(0x95FF_FFFF, object::macho::ARM64_RELOC_BRANCH26);
         let error = load_object(&bytes, "coral_main", |_| None).expect_err("range");
         assert!(matches!(error, ImageError::Overflow(_)));
+    }
+
+    /// Builds a single-section object with a caller-chosen alignment, symbol
+    /// value and (optionally) one 64-bit absolute relocation at a
+    /// caller-chosen offset — the shapes a crafted cache entry can carry.
+    fn crafted(
+        format: BinaryFormat,
+        architecture: object::Architecture,
+        endianness: object::Endianness,
+        text: &[u8],
+        align: u64,
+        symbol_value: u64,
+        reloc: Option<u64>,
+    ) -> Vec<u8> {
+        use object::write::{Object, Relocation, Symbol, SymbolSection};
+        use object::{RelocationEncoding, RelocationFlags, SymbolKind, SymbolScope};
+
+        let macho = format == BinaryFormat::MachO;
+        let mut object = Object::new(format, architecture, endianness);
+        let (segment, name) = if macho {
+            (b"__TEXT".to_vec(), b"__text".to_vec())
+        } else {
+            (Vec::new(), b".text".to_vec())
+        };
+        let section = object.add_section(segment, name, SectionKind::Text);
+        object.append_section_data(section, text, align);
+        let symbol = object.add_symbol(Symbol {
+            name: if macho {
+                b"_coral_main".to_vec()
+            } else {
+                b"coral_main".to_vec()
+            },
+            value: symbol_value,
+            size: 0,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Dynamic,
+            weak: false,
+            section: SymbolSection::Section(section),
+            flags: object::SymbolFlags::None,
+        });
+        if let Some(offset) = reloc {
+            object
+                .add_relocation(
+                    section,
+                    Relocation {
+                        offset,
+                        symbol,
+                        addend: 0,
+                        flags: RelocationFlags::Generic {
+                            kind: RelocationKind::Absolute,
+                            encoding: RelocationEncoding::Generic,
+                            size: 64,
+                        },
+                    },
+                )
+                .expect("crafted relocation");
+        }
+        object.write().expect("crafted object writes")
+    }
+
+    #[test]
+    fn alignment_arithmetic_stays_inside_the_address_space() {
+        assert_eq!(align_up(0, 1), Some(0));
+        assert_eq!(align_up(3, 4), Some(4));
+        assert_eq!(align_up(usize::MAX - 1, 2), Some(usize::MAX - 1));
+        assert_eq!(align_up(usize::MAX, 2), None);
+        assert_eq!(align_up(usize::MAX - 3, 8), None);
+    }
+
+    #[test]
+    fn unusable_section_alignments_are_rejected() {
+        // Helper level: anything not a sane power of two cannot be a slot.
+        for align in [3u64, 5, u64::MAX, 1 << 40, 1 << 62, 1 << 63] {
+            assert!(
+                matches!(section_align(align), Err(ImageError::Layout(_))),
+                "align {align:#x}"
+            );
+        }
+        assert_eq!(section_align(0).expect("zero means one"), 1);
+        assert_eq!(section_align(1).expect("byte aligned"), 1);
+        assert_eq!(section_align(16).expect("native align"), 16);
+        assert_eq!(
+            section_align(MAX_SECTION_ALIGN as u64).expect("largest honoured"),
+            MAX_SECTION_ALIGN
+        );
+    }
+
+    #[test]
+    fn crafted_section_alignments_are_rejected() {
+        // Anything past the largest honoured alignment must be refused before the
+        // slot arithmetic; the object writer pads to the alignment it is given, so
+        // the fixtures use values just above the limit instead of `1 << 62`.
+        for align in [1u64 << 21, 1 << 22] {
+            let bytes = crafted(
+                BinaryFormat::Elf,
+                object::Architecture::X86_64,
+                object::Endianness::Little,
+                &[0xC3],
+                align,
+                0,
+                None,
+            );
+            let error = load_object(&bytes, "coral_main", |name| {
+                panic!("unexpected import `{name}`")
+            })
+            .expect_err("alignment must be rejected");
+            assert!(
+                matches!(&error, ImageError::Layout(message) if message.contains("alignment")),
+                "align {align:#x}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn relocation_writes_outside_their_section_are_rejected() {
+        // Four-byte `text`, so any operand place at or past offset 8 leaves it.
+        for offset in [8u64, 12, 0xFFF, 0x7fff_ffff_ffff_fff8] {
+            let bytes = crafted(
+                BinaryFormat::Elf,
+                object::Architecture::X86_64,
+                object::Endianness::Little,
+                &[0xC3u8; 4],
+                16,
+                0,
+                Some(offset),
+            );
+            let error = load_object(&bytes, "coral_main", |name| {
+                panic!("unexpected import `{name}`")
+            })
+            .expect_err("relocation offset must be bounded");
+            assert!(
+                matches!(error, ImageError::Layout(_)),
+                "offset {offset:#x}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn symbol_values_beyond_their_section_are_rejected() {
+        for value in [4u64, 0x1000, u64::MAX] {
+            let bytes = crafted(
+                BinaryFormat::Elf,
+                object::Architecture::X86_64,
+                object::Endianness::Little,
+                &[0xC3u8; 4],
+                16,
+                value,
+                None,
+            );
+            let error = load_object(&bytes, "coral_main", |name| {
+                panic!("unexpected import `{name}`")
+            })
+            .expect_err("symbol value {value} is outside the section");
+            assert!(
+                matches!(error, ImageError::Layout(_)),
+                "value {value:#x}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn images_of_another_host_never_reach_memory() {
+        let host = HostTarget::local();
+        let formats = [BinaryFormat::Elf, BinaryFormat::Coff, BinaryFormat::MachO];
+        for format in formats {
+            let bytes = crafted(
+                format,
+                host.architecture,
+                host.endianness,
+                &[0xC3],
+                16,
+                0,
+                None,
+            );
+            let outcome = load_object_for_host(&bytes, "coral_main", |name| {
+                panic!("unexpected import `{name}`")
+            });
+            if format == host.format {
+                assert!(outcome.is_ok(), "native {format:?}: {:?}", outcome.err());
+            } else {
+                assert!(
+                    matches!(&outcome, Err(ImageError::IncompatibleHost(message)) if message.contains("format")),
+                    "{format:?} must be refused: {outcome:?}"
+                );
+            }
+        }
+
+        // The host's own format with a foreign instruction set is refused too.
+        let foreign_arch = if host.architecture == object::Architecture::X86_64 {
+            object::Architecture::Aarch64
+        } else {
+            object::Architecture::X86_64
+        };
+        let bytes = crafted(
+            host.format,
+            foreign_arch,
+            host.endianness,
+            &[0xC3],
+            16,
+            0,
+            None,
+        );
+        let error = load_object_for_host(&bytes, "coral_main", |name| {
+            panic!("unexpected import `{name}`")
+        })
+        .expect_err("foreign architecture");
+        assert!(
+            matches!(&error, ImageError::IncompatibleHost(message) if message.contains("architecture")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn host_differences_name_format_architecture_and_byte_order() {
+        let host = HostTarget::local();
+        let bytes = crafted(
+            host.format,
+            host.architecture,
+            host.endianness,
+            &[0xC3],
+            16,
+            0,
+            None,
+        );
+        let native = object::File::parse(bytes.as_slice()).expect("native fixture parses");
+        assert_eq!(host.difference(&native), None);
+
+        let foreign_endian = if host.endianness == object::Endianness::Little {
+            object::Endianness::Big
+        } else {
+            object::Endianness::Little
+        };
+        let wrong = HostTarget {
+            endianness: foreign_endian,
+            ..host
+        };
+        let message = wrong.difference(&native).expect("endianness differs");
+        assert!(message.contains("bytes"), "{message}");
+        let wrong = HostTarget {
+            format: object::BinaryFormat::Xcoff,
+            ..host
+        };
+        let message = wrong.difference(&native).expect("format differs");
+        assert!(message.contains("format"), "{message}");
     }
 }

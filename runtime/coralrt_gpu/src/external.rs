@@ -303,13 +303,16 @@ impl Device {
             prop
         };
         let mut granularity: usize = 0;
-        driver.check(unsafe {
+        // SAFETY: `granularity` is a valid out-pointer and `prop` is a live
+        // allocation property describing this device.
+        let queried = unsafe {
             (driver.api.cu_mem_get_allocation_granularity)(
                 &mut granularity,
                 &prop,
                 CU_MEM_ALLOC_GRANULARITY_MINIMUM,
             )
-        })?;
+        };
+        driver.check(queried)?;
         let granularity = granularity.max(1);
         let len = bytes
             .checked_next_multiple_of(granularity)
@@ -335,9 +338,8 @@ impl Device {
         }
         // SAFETY: the reserved range covers `len` bytes and the allocation is
         // `len` bytes; the mapping is undone on failure and in `Drop`.
-        if let Err(error) =
-            driver.check(unsafe { (driver.api.cu_mem_map)(address, len, 0, allocation, 0) })
-        {
+        let mapped = unsafe { (driver.api.cu_mem_map)(address, len, 0, allocation, 0) };
+        if let Err(error) = driver.check(mapped) {
             // SAFETY: unmapping nothing succeeded yet; the address range and
             // allocation are released exactly once.
             unsafe {
@@ -352,9 +354,8 @@ impl Device {
         };
         // SAFETY: the mapping is live for `len` bytes; one access descriptor
         // grants read-write access to this device.
-        if let Err(error) =
-            driver.check(unsafe { (driver.api.cu_mem_set_access)(address, len, &access, 1) })
-        {
+        let accessed = unsafe { (driver.api.cu_mem_set_access)(address, len, &access, 1) };
+        if let Err(error) = driver.check(accessed) {
             // SAFETY: undoing the mapping created above, then the reservation
             // and allocation, each exactly once.
             unsafe {

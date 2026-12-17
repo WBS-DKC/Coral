@@ -29,6 +29,8 @@ use coralc_ast::patterns::{
     PathPattern, Pattern, PatternKind, RangeBound, RangeBoundKind, StructPatternFieldValue,
 };
 use coralc_ast::tags::{TagExpr, TagExprKind};
+use coralc_ast::types::BaseType;
+use coralc_const::{Outcome, eval_array_length};
 use coralc_hir::hir::{
     HirBlock, HirClosureBody, HirCrate, HirElseBranchKind, HirExpr, HirExprKind, HirId, HirItem,
     HirItemKind, HirMatchArm, HirModuleBody, HirPlace, HirPlaceKind, HirStmt, HirStmtKind,
@@ -37,8 +39,8 @@ use coralc_hir::hir::{
 use coralc_lexer::token::{Delimiter, LiteralKind, Punct, Token, TokenKind, TokenTree};
 use coralc_span::{Sources, Span};
 use coralc_typeck::{
-    CheckOutput, CopyClass, GenericArgTy, ItemSignature, ParamSig, Region, ThreadBuiltin, Ty,
-    TypedBody, UintTy,
+    CheckOutput, ConstArgTy, CopyClass, GenericArgTy, ItemSignature, ParamSig, Region,
+    ThreadBuiltin, Ty, TypedBody, UintTy,
 };
 
 use crate::inline;
@@ -52,11 +54,17 @@ use crate::model::{
 /// order so patterns can address them by index.
 type EnumVariants = BTreeMap<String, Vec<String>>;
 
+/// Crate-level `const` items folded to an integer, by source name. Array repeat
+/// counts and declared array lengths read these so one folded value is reused
+/// instead of being rebuilt per element.
+type ConstValues = BTreeMap<String, i128>;
+
 /// Crate-wide lowering context shared by every body.
 struct LowerCtx<'a> {
     checked: &'a CheckOutput,
     sources: Sources<'a>,
     enums: &'a EnumVariants,
+    consts: &'a ConstValues,
 }
 
 /// Lowers every checked body in the crate.
@@ -69,15 +77,57 @@ pub fn build<'a>(
     let sources = sources.into();
     let mut enums = EnumVariants::new();
     collect_enums(&krate.items, &mut enums);
+    let consts = collect_consts(&krate.items);
     let ctx = LowerCtx {
         checked,
         sources,
         enums: &enums,
+        consts: &consts,
     };
     let mut bodies = Vec::new();
     let mut procs = BTreeSet::new();
     collect(&krate.items, &[], &ctx, &mut bodies, &mut procs);
     inline::inline_procs(bodies, &procs)
+}
+
+/// Folds every crate-level `const` with an integer value, resolving references
+/// between constants until the map stops growing.
+fn collect_consts(items: &[HirItem]) -> ConstValues {
+    let mut consts = ConstValues::new();
+    let declarations = collect_const_declarations(items);
+    for _ in 0..declarations.len().saturating_add(1) {
+        let before = consts.len();
+        for (name, value) in &declarations {
+            if consts.contains_key(name) {
+                continue;
+            }
+            if let Some(folded) = fold_hir_const(value, &consts) {
+                consts.insert(name.clone(), folded);
+            }
+        }
+        if consts.len() == before {
+            break;
+        }
+    }
+    consts
+}
+
+fn collect_const_declarations(items: &[HirItem]) -> Vec<(String, HirExpr)> {
+    let mut out = Vec::new();
+    for item in items {
+        match &item.kind {
+            HirItemKind::Const(definition) => {
+                out.push((definition.name.kind.name.clone(), definition.value.clone()));
+            }
+            HirItemKind::Module(module_item) => {
+                if let HirModuleBody::Inline(items) = &module_item.body {
+                    out.extend(collect_const_declarations(items));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn collect_enums(items: &[HirItem], enums: &mut EnumVariants) {
@@ -206,6 +256,7 @@ struct Builder<'a> {
     typed: &'a TypedBody,
     checked: &'a CheckOutput,
     enums: &'a EnumVariants,
+    consts: &'a ConstValues,
     hir_body: Option<&'a HirBlock>,
     sources: Sources<'a>,
     locals: Vec<LocalDecl>,
@@ -240,6 +291,7 @@ impl<'a> Builder<'a> {
     ) -> Self {
         let checked = ctx.checked;
         let enums = ctx.enums;
+        let consts = ctx.consts;
         let sources = ctx.sources;
         let record = checked.proc_inference.get(&index);
         let ret_ty = signature
@@ -286,6 +338,9 @@ impl<'a> Builder<'a> {
         let mut drop_scopes = vec![Vec::new()];
         let mut flag_by_local = BTreeMap::new();
         let mut drop_flags = 0_u32;
+        // Arity counts the parameter slots actually built, so local `1 + index`
+        // stays the parameter at `index` even when the signature disagrees.
+        let param_count = locals.len() - 1;
         for (local, decl) in locals.iter().enumerate().skip(1) {
             if decl.drop_kind == DropKind::Drop && decl.storage == Storage::Param {
                 let flag = drop_flags;
@@ -299,10 +354,11 @@ impl<'a> Builder<'a> {
             module: module.to_vec(),
             name: signature.name.clone(),
             span: signature.span,
-            param_count: signature.params.len(),
+            param_count,
             typed,
             checked,
             enums,
+            consts,
             hir_body: Some(hir_body),
             sources,
             locals,
@@ -334,6 +390,7 @@ impl<'a> Builder<'a> {
         typed: &'a TypedBody,
         checked: &'a CheckOutput,
         enums: &'a EnumVariants,
+        consts: &'a ConstValues,
         sources: Sources<'a>,
         captures: &[Capture],
         params: &[ClosureParam],
@@ -402,6 +459,7 @@ impl<'a> Builder<'a> {
             typed,
             checked,
             enums,
+            consts,
             hir_body: None,
             sources,
             locals,
@@ -757,7 +815,7 @@ impl<'a> Builder<'a> {
             HirStmtKind::Let {
                 pattern, ty, init, ..
             } => {
-                let local = self.lower_let(pattern, init);
+                let local = self.lower_let(pattern, ty, init);
                 if let (Some(local), Some(ty)) = (local, ty)
                     && let Some(clause) = &ty.kind.tag_clause
                 {
@@ -800,12 +858,24 @@ impl<'a> Builder<'a> {
     fn lower_let(
         &mut self,
         pattern: &Pattern,
+        annotation: &Option<coralc_ast::types::Type>,
         init: &coralc_hir::hir::HirLetInitializer,
     ) -> Option<Local> {
+        // The declared array length survives onto the local so the verifier can
+        // compare it against what the initializer actually builds.
         let init_ty = self.ty(&init.value);
+        let declared = annotation
+            .as_ref()
+            .and_then(|ty| declared_array_length(&ty.kind.base));
+        let local_ty = match (&init_ty, declared) {
+            (Ty::Array(element, _), Some(length)) if length >= 0 => {
+                Ty::Array(element.clone(), ConstArgTy::Literal(length.to_string()))
+            }
+            _ => init_ty,
+        };
         let (name, mutable) = pattern_binding(pattern);
         let local = self.new_local(
-            init_ty,
+            local_ty,
             Storage::Local,
             name.clone(),
             mutable,
@@ -971,10 +1041,12 @@ impl<'a> Builder<'a> {
                 self.temp_operand(local)
             }
             HirExprKind::Repeat { value, count } => {
+                // One folded node: the element lowers once and the count becomes
+                // a decimal, so cost stays linear in the source, not the length.
                 let value = self.lower_value(value);
                 let ty = self.ty(expr);
-                let local =
-                    self.assign_temp(ty, Rvalue::Repeat(value, literal_text(count)), expr.span);
+                let count = self.repeat_count(count);
+                let local = self.assign_temp(ty, Rvalue::Repeat(value, count), expr.span);
                 self.temp_operand(local)
             }
             HirExprKind::Block(block) => {
@@ -1211,6 +1283,15 @@ impl<'a> Builder<'a> {
         self.temp_operand(local)
     }
 
+    /// Renders an array repeat count: folded to a decimal when the count is a
+    /// compile-time constant, otherwise left as the literal text.
+    fn repeat_count(&self, count: &HirExpr) -> String {
+        match fold_hir_const(count, self.consts) {
+            Some(value) => value.to_string(),
+            None => literal_text(count),
+        }
+    }
+
     fn temp_operand(&self, local: Local) -> Operand {
         match self.locals[local].drop_kind {
             DropKind::Copy => Operand::Copy(Place::local(local)),
@@ -1324,7 +1405,7 @@ impl<'a> Builder<'a> {
         Operand::Constant(text)
     }
 
-    fn resolve_function(&self, segments: &[String]) -> Option<(Vec<String>, String)> {
+    fn resolve_function(&self, segments: &[String]) -> Option<(Vec<String>, String, usize)> {
         let name = segments.last()?.clone();
         let module = if segments.len() > 1 {
             segments[..segments.len() - 1].to_vec()
@@ -1337,7 +1418,13 @@ impl<'a> Builder<'a> {
             .find(|signature| {
                 signature.name == name && (signature.module == module || segments.len() == 1)
             })
-            .map(|signature| (signature.module.clone(), signature.name.clone()))
+            .map(|signature| {
+                (
+                    signature.module.clone(),
+                    signature.name.clone(),
+                    signature.params.len(),
+                )
+            })
     }
 
     fn lower_place(&mut self, expr: &HirExpr) -> Option<Place> {
@@ -1775,6 +1862,7 @@ impl<'a> Builder<'a> {
             self.typed,
             self.checked,
             self.enums,
+            self.consts,
             self.sources,
             &captures,
             params,
@@ -1798,6 +1886,16 @@ impl<'a> Builder<'a> {
             if let Some(intrinsic) = device_intrinsic(&segments, args) {
                 return self.emit_call(expr, Callee::Intrinsic(intrinsic), &[]);
             }
+            // A call whose count disagrees with the resolved signature would put
+            // the operands in the wrong `1 + index` slots, so it lowers to a
+            // typed Nop instead of emitting the call.
+            if self
+                .declared_arity(&segments, callee.id)
+                .is_some_and(|declared| declared != args.len())
+            {
+                self.lower_operands(args);
+                return self.unsupported(expr);
+            }
             let callee = self.call_target(&segments, callee.id);
             if let Callee::External(name) = &callee
                 && (name == "Ok" || name == "Err")
@@ -1813,10 +1911,26 @@ impl<'a> Builder<'a> {
                 );
                 return self.temp_operand(local);
             }
+            // A one-segment path naming a live local calls the value in it, so
+            // the target is a closure or function pointer, never an item.
+            if callee.as_indirect().is_none()
+                && matches!(callee, Callee::External(_))
+                && segments.len() == 1
+                && self.lookup(&segments[0]).is_some()
+            {
+                return self.lower_indirect_call(expr, &segments[0], args);
+            }
             return self.emit_call(expr, callee, args);
         }
-        let callee = Callee::External(format!("<expr@{}>", callee.span.start));
-        self.emit_call(expr, callee, args)
+        let name = format!("<expr@{}>", callee.span.start);
+        self.lower_indirect_call(expr, &name, args)
+    }
+
+    /// Lowers a call through a function value. The environment of a captured
+    /// closure has no operand form, so the callee stays a marker the verifier
+    /// reports instead of a symbol the backend can silently call.
+    fn lower_indirect_call(&mut self, expr: &HirExpr, name: &str, args: &[HirExpr]) -> Operand {
+        self.emit_call(expr, Callee::indirect(name), args)
     }
 
     /// Lowers a `match` to ordered pattern-test chains. Each arm owns an entry
@@ -2482,6 +2596,17 @@ impl<'a> Builder<'a> {
         self.temp_operand(dest_local)
     }
 
+    /// Declared parameter count of the callee this call site resolves to, when
+    /// the target is a known item.
+    fn declared_arity(&self, segments: &[String], callee: HirId) -> Option<usize> {
+        if let Some(instantiation) = self.typed.call_instantiations.get(&callee)
+            && let Some(signature) = self.checked.signatures.get(instantiation.signature)
+        {
+            return Some(signature.params.len());
+        }
+        self.resolve_function(segments).map(|(_, _, arity)| arity)
+    }
+
     fn call_target(&self, segments: &[String], callee: HirId) -> Callee {
         let params = self.typed.proc_instantiations.get(&callee).cloned();
         if let Some(instantiation) = self.typed.call_instantiations.get(&callee)
@@ -2494,7 +2619,7 @@ impl<'a> Builder<'a> {
                 params,
             };
         }
-        if let Some((module, name)) = self.resolve_function(segments) {
+        if let Some((module, name, _)) = self.resolve_function(segments) {
             return Callee::Function {
                 module,
                 name,
@@ -2785,6 +2910,83 @@ fn flatten_tokens<'a>(tree: &'a TokenTree, out: &mut Vec<&'a Token>) {
         }
         TokenTree::Fragment(_) | TokenTree::Repetition(_) => {}
     }
+}
+
+/// Constant length of a declared `[T; N]`, folded through the shared
+/// array-length evaluator; `None` when it is not a literal expression.
+fn declared_array_length(base: &BaseType) -> Option<i128> {
+    let BaseType::Array { length, .. } = base else {
+        return None;
+    };
+    match eval_array_length(length) {
+        Outcome::Value(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// Folds an integer constant expression used as an array length, resolving paths
+/// against the crate-level constants; `None` when the value is not constant.
+fn fold_hir_const(expr: &HirExpr, consts: &ConstValues) -> Option<i128> {
+    match &expr.kind {
+        HirExprKind::Literal(literal) => int_literal_value(&literal.kind.text),
+        HirExprKind::Paren(inner) => fold_hir_const(inner, consts),
+        HirExprKind::Path(path) => consts.get(plain_segments(path).last()?.as_str()).copied(),
+        HirExprKind::Unary { op, operand } => {
+            let value = fold_hir_const(operand, consts)?;
+            match op {
+                UnaryOpKind::Neg => value.checked_neg(),
+                UnaryOpKind::Not => Some(!value),
+                _ => None,
+            }
+        }
+        HirExprKind::Binary { op, left, right } => {
+            let left = fold_hir_const(left, consts)?;
+            let right = fold_hir_const(right, consts)?;
+            match op {
+                BinaryOpKind::Add => left.checked_add(right),
+                BinaryOpKind::Sub => left.checked_sub(right),
+                BinaryOpKind::Mul => left.checked_mul(right),
+                BinaryOpKind::Div => left.checked_div(right),
+                BinaryOpKind::Rem => left.checked_rem(right),
+                BinaryOpKind::BitAnd => Some(left & right),
+                BinaryOpKind::BitOr => Some(left | right),
+                BinaryOpKind::BitXor => Some(left ^ right),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Decimal value of an integer literal with an optional integral type suffix.
+fn int_literal_value(text: &str) -> Option<i128> {
+    let cut = text
+        .find(|ch: char| !ch.is_ascii_digit() && ch != '_')
+        .unwrap_or(text.len());
+    let (digits, suffix) = text.split_at(cut);
+    let suffixed = matches!(
+        suffix,
+        "u8" | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+    );
+    if !suffix.is_empty() && !suffixed {
+        return None;
+    }
+    digits
+        .chars()
+        .filter(|ch| *ch != '_')
+        .collect::<String>()
+        .parse()
+        .ok()
 }
 
 fn literal_text(expr: &HirExpr) -> String {

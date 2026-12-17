@@ -351,11 +351,13 @@ impl Resolver {
         name: &str,
     ) -> Result<Option<ModuleId>, UseError> {
         let key = normalize(name);
-        for id in &self.module(search).definitions {
-            let definition = &self.definitions[id.get() as usize];
-            if definition.kind != DefKind::Module || normalize(&definition.name) != key {
-                continue;
-            }
+        if let Some(definition) = self
+            .name_index
+            .get(search, Namespace::Type, &key)
+            .iter()
+            .filter_map(|id| self.definition(*id))
+            .find(|definition| definition.kind == DefKind::Module)
+        {
             if !self.is_visible(origin, definition.module, definition.visibility) {
                 return Err(UseError::Private(definition.name.clone()));
             }
@@ -371,7 +373,9 @@ impl Resolver {
             return match import.target {
                 ImportTarget::External => Ok(None),
                 ImportTarget::Def(id) => {
-                    let definition = &self.definitions[id.get() as usize];
+                    let Some(definition) = self.definition(id) else {
+                        return Err(UseError::Unknown);
+                    };
                     if definition.kind != DefKind::Module {
                         return Err(UseError::Unknown);
                     }
@@ -397,11 +401,12 @@ impl Resolver {
         let key = normalize(name);
         let mut candidates = Vec::new();
         for namespace in Namespace::ALL {
-            if let Some(definition) = self.module(search).definitions.iter().find_map(|id| {
-                let definition = &self.definitions[id.get() as usize];
-                (definition.namespace() == namespace && normalize(&definition.name) == key)
-                    .then_some(definition)
-            }) {
+            if let Some(definition) = self
+                .name_index
+                .get(search, namespace, &key)
+                .iter()
+                .find_map(|id| self.definition(*id))
+            {
                 candidates.push(Candidate {
                     namespace,
                     target: ImportTarget::Def(definition.id),

@@ -216,7 +216,7 @@
       "text": "an inclusive range requires a lower bound"
     },
     "parse.recursion_limit": {
-      "text": "syntax nesting exceeds the limit of {limit}"
+      "text": "syntax exceeds the depth limit of {limit}"
     },
     "parse.struct_update_unsupported": {
       "text": "struct update syntax `..base` is not supported"

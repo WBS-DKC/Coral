@@ -21,7 +21,9 @@ use coralc_hir::hir::{
     HirBlock, HirClosureBody, HirCrate, HirElseBranchKind, HirExpr, HirExprKind, HirId, HirItem,
     HirItemKind, HirModuleBody, HirPlace, HirPlaceKind, HirStmtKind, HirStructExprFieldValue,
 };
-use coralc_lexer::token::{FloatSuffix, ImaginarySuffix, LiteralKind as LexicalKind, TokenTree};
+use coralc_lexer::token::{
+    FloatSuffix, ImaginarySuffix, IntSuffix, LiteralKind as LexicalKind, Radix, TokenTree,
+};
 use coralc_span::{Sources, Span};
 
 use crate::env::{ItemTable, ModuleLookup, path_ident_name};
@@ -32,7 +34,9 @@ use crate::sig::{
     ValueDef, VariantFieldLayout,
 };
 use crate::trait_env;
-use crate::ty::{ConstArgTy, FloatTy, GenericArgTy, GenericParams, LocalDefId, Region, Ty};
+use crate::ty::{
+    ConstArgTy, FloatTy, GenericArgTy, GenericParams, IntTy, LocalDefId, Region, Ty, UintTy,
+};
 use crate::{
     CallInstantiation, CallableKind, CopyClass, ItemSignature, ParamSig, ProcInference, TypedBody,
 };
@@ -162,6 +166,8 @@ struct BodyChecker<'a> {
     /// builtin (`thread::global_id` and friends), directly or through
     /// operands and assignments.
     tainted: BTreeSet<HirId>,
+    /// Integer literals recorded for the range check run at the end of a body.
+    int_literals: Vec<IntLiteral>,
     /// Nesting depth of control flow guarded by a thread-tainted condition.
     /// A barrier inside such a context may diverge across the workgroup.
     divergence: u32,
@@ -200,9 +206,72 @@ impl<'a> BodyChecker<'a> {
             own_omitted: Vec::new(),
             pending_proc_rets: Vec::new(),
             tainted: BTreeSet::new(),
+            int_literals: Vec::new(),
             divergence: 0,
         }
     }
+}
+
+/// An integer literal whose range is checked once its type is resolved.
+struct IntLiteral {
+    id: HirId,
+    span: Span,
+    /// Magnitude as written; `None` when it exceeds every integer type.
+    magnitude: Option<u128>,
+    /// Whether a unary minus folds into this literal.
+    negative: bool,
+    ty: Ty,
+}
+
+/// Returns the bit width and signedness of an integer primitive.
+fn int_width(ty: &Ty) -> Option<(u32, bool)> {
+    let width = match ty {
+        Ty::Int(IntTy::I8) => (8, true),
+        Ty::Int(IntTy::I16) => (16, true),
+        Ty::Int(IntTy::I32) => (32, true),
+        Ty::Int(IntTy::I64) => (64, true),
+        Ty::Int(IntTy::I128) => (128, true),
+        Ty::Int(IntTy::Isize) => (64, true),
+        Ty::Uint(UintTy::U8) => (8, false),
+        Ty::Uint(UintTy::U16) => (16, false),
+        Ty::Uint(UintTy::U32) => (32, false),
+        Ty::Uint(UintTy::U64) => (64, false),
+        Ty::Uint(UintTy::U128) => (128, false),
+        Ty::Uint(UintTy::Usize) => (64, false),
+        _ => return None,
+    };
+    Some(width)
+}
+
+/// Whether a magnitude fits an integer type, mirroring the codegen literal
+/// rule: signed values may reach `MIN` only under a unary minus.
+fn int_magnitude_fits(magnitude: u128, negative: bool, bits: u32, signed: bool) -> bool {
+    if signed {
+        let limit = 1u128 << (bits - 1);
+        magnitude < limit || (magnitude == limit && negative)
+    } else {
+        bits >= 128 || magnitude < (1u128 << bits)
+    }
+}
+
+/// Returns the magnitude of an integer literal, or `None` if it is unparseable
+/// or exceeds `u128::MAX`.
+fn int_literal_magnitude(text: &str, radix: Radix, suffix: Option<IntSuffix>) -> Option<u128> {
+    let mut body = text.trim();
+    if let Some(suffix) = suffix
+        && let Some(stripped) = body.strip_suffix(suffix.as_str())
+    {
+        body = stripped;
+    }
+    let prefix = radix.prefix();
+    if !prefix.is_empty() && body.len() >= 2 && body[..2].eq_ignore_ascii_case(prefix) {
+        body = &body[2..];
+    }
+    let digits: String = body.chars().filter(|ch| *ch != '_').collect();
+    if digits.is_empty() {
+        return None;
+    }
+    u128::from_str_radix(&digits, radix.base()).ok()
 }
 
 /// Resolution of a value-namespace path.
@@ -496,6 +565,9 @@ impl BodyChecker<'_> {
                 (id, params)
             })
             .collect();
+        if self.inference.take_depth_breach() {
+            self.report_type_depth(signature.span);
+        }
         self.bodies.push(TypedBody {
             hir,
             name: signature.name.clone(),
@@ -524,6 +596,55 @@ impl BodyChecker<'_> {
                 messages::TY_TYPE_UNCERTAIN,
                 span,
             ));
+        }
+        if self.inference.take_depth_breach() {
+            self.report_type_depth(span);
+        }
+        self.check_int_ranges();
+    }
+
+    /// Reports the shared structural-descent bound (E-TY-026) at `span`.
+    fn report_type_depth(&mut self, span: Span) {
+        let limit = i64::try_from(crate::infer::TYPE_DEPTH_LIMIT).expect("limit fits in i64");
+        self.diagnostics.push(
+            Diagnostic::error(
+                messages::TY_TYPE_DEPTH_CODE,
+                messages::TY_TYPE_DEPTH_LIMIT,
+                span,
+            )
+            .with_arg("limit", limit),
+        );
+    }
+
+    /// Reports every integer literal whose value its resolved type cannot
+    /// represent; a type left unresolved by inference falls back to the
+    /// `{integer}` default and is checked against it too.
+    fn check_int_ranges(&mut self) {
+        for literal in std::mem::take(&mut self.int_literals) {
+            let resolved = self.inference.resolve(&literal.ty);
+            let Some((bits, signed)) = int_width(&resolved) else {
+                continue;
+            };
+            let fits = literal.magnitude.is_some_and(|magnitude| {
+                int_magnitude_fits(magnitude, literal.negative, bits, signed)
+            });
+            if fits {
+                continue;
+            }
+            let value = match literal.magnitude {
+                Some(magnitude) if literal.negative => format!("-{magnitude}"),
+                Some(magnitude) => magnitude.to_string(),
+                None => "too large".to_owned(),
+            };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    messages::TY_CONST_CODE,
+                    messages::TY_LITERAL_OUT_OF_RANGE,
+                    literal.span,
+                )
+                .with_arg("value", value)
+                .with_arg("ty", render(&resolved, self.table)),
+            );
         }
     }
 
@@ -1123,7 +1244,7 @@ impl BodyChecker<'_> {
 
     fn infer_expr_inner(&mut self, expr: &HirExpr) -> Ty {
         match &expr.kind {
-            HirExprKind::Literal(literal) => self.literal_ty(literal, expr.span),
+            HirExprKind::Literal(literal) => self.literal_ty(literal, expr.id, expr.span),
             HirExprKind::Path(path) => self.infer_path(path),
             HirExprKind::Struct { path, fields } => self.infer_struct(path, fields),
             HirExprKind::Paren(inner) => self.infer_expr(inner),
@@ -1500,7 +1621,7 @@ impl BodyChecker<'_> {
         ty
     }
 
-    fn literal_ty(&mut self, literal: &Literal, span: Span) -> Ty {
+    fn literal_ty(&mut self, literal: &Literal, id: HirId, span: Span) -> Ty {
         let Some(lexical) = &literal.kind.lexical else {
             return match literal.kind.text.as_str() {
                 "true" | "false" => Ty::Bool,
@@ -1508,10 +1629,21 @@ impl BodyChecker<'_> {
             };
         };
         match lexical {
-            LexicalKind::Int { suffix, .. } => match suffix {
-                Some(suffix) => int_suffix_ty(suffix.as_str()).unwrap_or(Ty::Error),
-                None => self.inference.fresh_int(),
-            },
+            LexicalKind::Int { radix, suffix } => {
+                let ty = match suffix {
+                    Some(suffix) => int_suffix_ty(suffix.as_str()).unwrap_or(Ty::Error),
+                    None => self.inference.fresh_int(),
+                };
+                let magnitude = int_literal_magnitude(&literal.kind.text, *radix, *suffix);
+                self.int_literals.push(IntLiteral {
+                    id,
+                    span,
+                    magnitude,
+                    negative: false,
+                    ty: ty.clone(),
+                });
+                ty
+            }
             LexicalKind::Float { suffix } => match suffix {
                 None => self.inference.fresh_float(),
                 Some(FloatSuffix::Bf16) => Ty::External {
@@ -2595,6 +2727,13 @@ impl BodyChecker<'_> {
             }
             UnaryOpKind::Neg => {
                 let ty = self.infer_expr(operand);
+                if let Some(literal) = self
+                    .int_literals
+                    .iter_mut()
+                    .find(|literal| literal.id == operand.id)
+                {
+                    literal.negative = true;
+                }
                 let resolved = self.inference.resolve(&ty);
                 if !is_numeric(&resolved) && !matches!(resolved, Ty::Error) {
                     let found = render(&resolved, self.table);
@@ -3250,7 +3389,12 @@ impl BodyChecker<'_> {
     }
 
     fn unify_or(&mut self, expected: &Ty, found: &Ty, span: Span) {
-        if self.inference.unify(expected, found) {
+        let unified = self.inference.unify(expected, found);
+        if self.inference.take_depth_breach() {
+            self.report_type_depth(span);
+            return;
+        }
+        if unified {
             return;
         }
         let expected = render(&self.inference.resolve(expected), self.table);

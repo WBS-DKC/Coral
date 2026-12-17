@@ -104,6 +104,11 @@ fi
 stage "cargo fmt --all -- --check"
 cargo fmt --all -- --check
 
+stage "shell script syntax"
+for script in scripts/*.sh scripts/lib/*.sh; do
+    bash -n "$script"
+done
+
 stage "dependency audit (scripts/audit.sh)"
 bash scripts/audit.sh
 

@@ -105,12 +105,50 @@ pub fn resolve_entry(registry: &Registry, artifact: &Artifact) -> Result<usize, 
         .ok_or_else(|| LoadError::MissingEntry(ENTRY_SYMBOL.to_owned()))
 }
 
+/// Registry bindings that have to be cleared again if the call unwinds.
+struct Cleanup<'a> {
+    registry: &'a Registry,
+    artifact: &'a Artifact,
+    /// Set once the call returned, which disarms the unbinding.
+    returned: bool,
+}
+
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        if !self.returned {
+            for symbol in self.artifact.symbols.keys() {
+                self.registry.unbind(symbol);
+            }
+        }
+    }
+}
+
+/// Runs `program` with every artifact binding removed again when it unwinds.
+///
+/// The owner of the code region is a value in the unwinding frame, so its
+/// mapping is freed on the way out; a target left in the registry would then be
+/// a dangling address the next reader jumps to (§12.5).
+fn with_cleanup<T>(registry: &Registry, artifact: &Artifact, program: impl FnOnce() -> T) -> T {
+    let mut cleanup = Cleanup {
+        registry,
+        artifact,
+        returned: false,
+    };
+    let outcome = program();
+    cleanup.returned = true;
+    outcome
+}
+
 /// Loads `artifact`, resolves the entry and runs it, returning the exit code.
 ///
 /// Executing JIT code is unsafe in general; this function keeps the unsafe
 /// step inside the registered runtime by requiring the owner of the code
 /// region: `keeper` must be the session whose memory the artifact's addresses
 /// point into, which the token check enforces.
+///
+/// A panic inside the program unwinds through [`Registry`] and out of here; the
+/// artifact's bindings are dropped on that path, so no entry survives with the
+/// address of the freed session.
 ///
 /// # Errors
 ///
@@ -128,10 +166,12 @@ pub fn run(
         });
     }
     let entry = resolve_entry(registry, artifact)?;
-    // SAFETY: the token check ties the artifact addresses to the keeper, whose
-    // contract requires it to keep the code region alive until drop; `entry`
-    // therefore addresses a live `coral_main` ABI function for this call.
-    Ok(unsafe { call_entry(entry) })
+    Ok(with_cleanup(registry, artifact, move || {
+        // SAFETY: the token check ties the artifact addresses to the keeper, whose
+        // contract requires it to keep the code region alive until drop; `entry`
+        // therefore addresses a live `coral_main` ABI function for this call.
+        unsafe { call_entry(entry) }
+    }))
 }
 
 /// Calls the program entry and returns its exit code.
@@ -197,5 +237,39 @@ mod tests {
         load(&registry, &artifact).expect("load");
         let error = run(&registry, &artifact, &Keeper(2)).expect_err("mismatch");
         assert!(matches!(error, LoadError::TokenMismatch { .. }));
+    }
+
+    #[test]
+    fn an_unwound_call_leaves_no_target_behind() {
+        let registry = Registry::new();
+        let mut artifact = Artifact::new(1);
+        artifact.insert(ENTRY_SYMBOL, program as *const () as usize);
+        artifact.insert("helper", program as *const () as usize);
+        load(&registry, &artifact).expect("load");
+        assert_eq!(
+            registry.target("helper"),
+            Some(program as *const () as usize)
+        );
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_cleanup(&registry, &artifact, || panic!("the program panics"));
+        }));
+        assert!(outcome.is_err(), "the panic continues unwinding");
+        assert_eq!(registry.target(ENTRY_SYMBOL), None, "no stale address");
+        assert_eq!(registry.target("helper"), None, "no stale address");
+        assert!(registry.names().is_empty(), "the entries are gone");
+    }
+
+    #[test]
+    fn a_returning_call_keeps_its_bindings() {
+        let registry = Registry::new();
+        let mut artifact = Artifact::new(1);
+        artifact.insert(ENTRY_SYMBOL, program as *const () as usize);
+        assert_eq!(run(&registry, &artifact, &Keeper(1)).expect("run"), 7);
+        assert_eq!(
+            registry.target(ENTRY_SYMBOL),
+            Some(program as *const () as usize),
+            "a normal return keeps the session usable"
+        );
     }
 }

@@ -23,7 +23,7 @@ use coralc_ast::items::{
 };
 use coralc_ast::path::{ExprPath, ExprPathKind, PathIdentKind};
 use coralc_ast::statements::{Block, Place, PlaceKind, Stmt, StmtKind};
-use coralc_diag::Diagnostic;
+use coralc_diag::{Diagnostic, DiagnosticBudget};
 use coralc_lexer::token::{
     Delimiter, FragmentKind, Keyword, MacroFragment, MacroRepetition, Punct, RepeatOp, Token,
     TokenKind, TokenTree,
@@ -81,7 +81,7 @@ pub fn expand(file: &coralc_ast::items::File, cfg: &CfgSet, source: &SourceFile)
         cfg,
         source,
         env: MacroEnv::default(),
-        diagnostics: Vec::new(),
+        diagnostics: DiagnosticBudget::new(),
         trace: Vec::new(),
         expansions: 0,
         exhausted: false,
@@ -91,7 +91,7 @@ pub fn expand(file: &coralc_ast::items::File, cfg: &CfgSet, source: &SourceFile)
     expander.expand_items(&mut expanded.kind.items, &Context::default(), 0);
     ExpandOutput {
         file: expanded,
-        diagnostics: expander.diagnostics,
+        diagnostics: expander.diagnostics.finish(),
         trace: expander.trace,
     }
 }
@@ -123,7 +123,7 @@ struct Expander<'a> {
     cfg: &'a CfgSet,
     source: &'a SourceFile,
     env: MacroEnv,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: DiagnosticBudget,
     trace: Vec<ExpansionTrace>,
     expansions: u32,
     exhausted: bool,

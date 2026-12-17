@@ -190,6 +190,42 @@ pub struct ModuleData {
     pub external: bool,
 }
 
+/// Normalized module-level name index.
+///
+/// Keys are already NFC-normalized, so a lookup never re-normalizes candidate
+/// names, and values keep declaration order, so the first entry is the
+/// definition a linear scan of `ModuleData::definitions` would return.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct NameIndex {
+    scopes: BTreeMap<(ModuleId, Namespace), BTreeMap<String, Vec<DefId>>>,
+}
+
+impl std::fmt::Debug for NameIndex {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "NameIndex({} scopes)", self.scopes.len())
+    }
+}
+
+impl NameIndex {
+    /// Registers `id` under its already normalized `key`.
+    fn insert(&mut self, module: ModuleId, namespace: Namespace, key: String, id: DefId) {
+        self.scopes
+            .entry((module, namespace))
+            .or_default()
+            .entry(key)
+            .or_default()
+            .push(id);
+    }
+
+    /// Definition ids registered for `key`, in declaration order.
+    fn get(&self, module: ModuleId, namespace: Namespace, key: &str) -> &[DefId] {
+        self.scopes
+            .get(&(module, namespace))
+            .and_then(|scope| scope.get(key))
+            .map_or(&[][..], Vec::as_slice)
+    }
+}
+
 /// HIR of one external module file.
 #[derive(Clone, Debug)]
 pub struct ModuleUnit {
@@ -208,6 +244,8 @@ pub struct ResolveOutput {
     pub definitions: Vec<Definition>,
     /// Name resolution diagnostics in production order.
     pub diagnostics: Vec<Diagnostic>,
+    /// Normalized definition names, maintained alongside [`Self::modules`].
+    name_index: NameIndex,
 }
 
 impl ResolveOutput {
@@ -232,11 +270,11 @@ impl ResolveOutput {
         name: &str,
     ) -> Option<&Definition> {
         let key = normalize(name);
-        self.module(module)?.definitions.iter().find_map(|id| {
-            let definition = self.definition(*id)?;
-            (definition.namespace() == namespace && normalize(&definition.name) == key)
-                .then_some(definition)
-        })
+        // Index entries follow declaration order, so the first is the scan's first match.
+        self.name_index
+            .get(module, namespace, &key)
+            .iter()
+            .find_map(|id| self.definition(*id))
     }
 }
 
@@ -251,6 +289,7 @@ pub fn resolve(krate: &HirCrate, units: &[ModuleUnit]) -> ResolveOutput {
         modules: resolver.modules,
         definitions: resolver.definitions,
         diagnostics: resolver.diagnostics,
+        name_index: resolver.name_index,
     }
 }
 
@@ -258,6 +297,7 @@ struct Resolver {
     modules: Vec<ModuleData>,
     definitions: Vec<Definition>,
     diagnostics: Vec<Diagnostic>,
+    name_index: NameIndex,
     pending_uses: Vec<(ModuleId, Use)>,
 }
 
@@ -275,6 +315,7 @@ impl Resolver {
             }],
             definitions: Vec::new(),
             diagnostics: Vec::new(),
+            name_index: NameIndex::default(),
             pending_uses: Vec::new(),
         }
     }
@@ -283,16 +324,21 @@ impl Resolver {
         &self.modules[id.get() as usize]
     }
 
+    fn module_mut(&mut self, id: ModuleId) -> &mut ModuleData {
+        &mut self.modules[id.get() as usize]
+    }
+
+    fn definition(&self, id: DefId) -> Option<&Definition> {
+        self.definitions.get(id.get() as usize)
+    }
+
     fn module_path(&self, id: ModuleId) -> &[String] {
         &self.module(id).path
     }
 
     /// Returns whether `module` already holds a definition of `key` in `namespace`.
     fn defines_in_namespace(&self, module: ModuleId, namespace: Namespace, key: &str) -> bool {
-        self.module(module).definitions.iter().any(|id| {
-            let definition = &self.definitions[id.get() as usize];
-            definition.namespace() == namespace && normalize(&definition.name) == key
-        })
+        !self.name_index.get(module, namespace, key).is_empty()
     }
 
     fn collect_items(&mut self, module: ModuleId, items: &[HirItem]) {
@@ -513,7 +559,9 @@ impl Resolver {
             has_generics,
             has_contract,
         });
-        self.modules[module.get() as usize].definitions.push(id);
+        self.module_mut(module).definitions.push(id);
+        // Sole definition insertion point: keep the normalized-name index in step.
+        self.name_index.insert(module, namespace, key, id);
         Some(id)
     }
 
@@ -589,5 +637,78 @@ impl Resolver {
         visibility: VisibilityClass,
     ) -> bool {
         visibility.visible_from(self.module_path(def_module), self.module_path(origin))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DefId, DefKind, Definition, ModuleId, Namespace, ResolveOutput, Resolver, VisibilityClass,
+        normalize,
+    };
+    use coralc_span::{FileId, Span};
+
+    /// Forges module state that `define` cannot produce, keeping every view in step.
+    fn forged(module: ModuleId, definitions: &[Definition]) -> ResolveOutput {
+        let mut resolver = Resolver::new();
+        for definition in definitions {
+            resolver.definitions.push(definition.clone());
+            resolver.module_mut(module).definitions.push(definition.id);
+            let key = normalize(&definition.name);
+            resolver
+                .name_index
+                .insert(module, definition.namespace(), key, definition.id);
+        }
+        ResolveOutput {
+            modules: resolver.modules,
+            definitions: resolver.definitions,
+            diagnostics: resolver.diagnostics,
+            name_index: resolver.name_index,
+        }
+    }
+
+    fn named(id: u32, kind: DefKind, name: &str) -> Definition {
+        Definition {
+            id: DefId::new(id),
+            kind,
+            name: name.to_owned(),
+            span: Span::empty(FileId::new(0), 0),
+            module: ModuleId::ROOT,
+            visibility: VisibilityClass::Private,
+            has_generics: false,
+            has_contract: false,
+        }
+    }
+
+    #[test]
+    fn repeated_name_in_one_namespace_resolves_to_the_first_definition() {
+        let output = forged(
+            ModuleId::ROOT,
+            &[
+                named(0, DefKind::Const, "limit"),
+                named(1, DefKind::Function, "limit"),
+                named(2, DefKind::Static, "limit"),
+            ],
+        );
+        let hit = output
+            .find_definition(ModuleId::ROOT, Namespace::Value, "limit")
+            .expect("value definition");
+        assert_eq!(hit.id, DefId::new(0));
+        assert_eq!(hit.kind, DefKind::Const);
+    }
+
+    #[test]
+    fn canonically_equal_names_share_one_index_key() {
+        let output = forged(
+            ModuleId::ROOT,
+            &[
+                named(0, DefKind::Struct, "caf\u{e9}"),
+                named(1, DefKind::Enum, "cafe\u{301}"),
+            ],
+        );
+        let hit = output
+            .find_definition(ModuleId::ROOT, Namespace::Type, "cafe\u{301}")
+            .expect("type definition");
+        assert_eq!(hit.id, DefId::new(0));
     }
 }

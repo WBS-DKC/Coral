@@ -11,6 +11,10 @@ coralc=target/release/coralc
 
 runs=${1:-5}
 
+# shellcheck source=lib/ns_clock.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/ns_clock.sh"
+coral_setup_ns_clock jit_bench_cpu.sh >/dev/null
+
 row() { printf '| %s | %s | %s | %s | %s | %s | %s |\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7"; }
 
 echo
@@ -25,7 +29,7 @@ probe() {
     /usr/bin/time -q -f '%U %S %M' -o /tmp/probe.tmp "$@" "$source" >/dev/null 2>&1 || true
     for _ in $(seq "$runs"); do
         local start end u s m
-        start=$(date +%s%N)
+        start=$(time_ns)
         /usr/bin/time -q -f '%U %S %M' -o /tmp/probe.tmp "$@" "$source" >/dev/null 2>&1 || true
         end=$(date +%s%N)
         read -r u s m </tmp/probe.tmp

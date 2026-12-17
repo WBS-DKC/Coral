@@ -13,10 +13,13 @@ coralc_span = { path = "../coralc_span" }
 coralc_typeck = { path = "../coralc_typeck" }
 
 [dev-dependencies]
+coralc_borrowck = { path = "../coralc_borrowck" }
 coralc_hir = { path = "../coralc_hir" }
 coralc_lexer = { path = "../coralc_lexer" }
 coralc_parser = { path = "../coralc_parser" }
+coralc_resolve = { path = "../coralc_resolve" }
 coralc_span = { path = "../coralc_span" }
+coralc_tags = { path = "../coralc_tags" }
 insta.workspace = true
 
 [lints]

@@ -315,3 +315,24 @@ pub enum Callee {
     /// Compiler intrinsic such as `Clone::clone`.
     Intrinsic(String),
 }
+
+/// Prefix of an `External` name standing for a call through a function value;
+/// no backend may link against it, and the verifier rejects every body using it.
+const INDIRECT_CALLEE_PREFIX: &str = "<indirect:";
+
+impl Callee {
+    /// Marks a call whose callee is a value in a local rather than an item.
+    #[must_use]
+    pub fn indirect(name: &str) -> Self {
+        Self::External(format!("{INDIRECT_CALLEE_PREFIX}{name}"))
+    }
+
+    /// Recovers the callee name of a marked indirect call.
+    #[must_use]
+    pub fn as_indirect(&self) -> Option<&str> {
+        match self {
+            Self::External(name) => name.strip_prefix(INDIRECT_CALLEE_PREFIX),
+            _ => None,
+        }
+    }
+}

@@ -17,7 +17,7 @@ use coralc_ast::path::{PathIdent, PathIdentKind};
 use coralc_ast::patterns::Pattern;
 use coralc_ast::statements::Stmt;
 use coralc_ast::types::Type;
-use coralc_diag::{Diagnostic, Severity, messages, sort_diagnostics};
+use coralc_diag::{Diagnostic, DiagnosticBudget, Severity, messages};
 use coralc_lexer::token::{Keyword, Punct, Token, TokenKind};
 use coralc_span::{SourceFile, Span};
 
@@ -47,14 +47,19 @@ impl ParseOutput {
 pub fn parse(file: &SourceFile, tokens: &[Token]) -> ParseOutput {
     let mut parser = Parser::new(file, tokens);
     let tree = parser.parse_file();
-    sort_diagnostics(&mut parser.diagnostics);
     ParseOutput {
         file: tree,
-        diagnostics: parser.diagnostics,
+        diagnostics: parser.into_diagnostics(),
     }
 }
 
-const MAX_DEPTH: u32 = 64;
+/// Nested syntax the parser will represent, shared with every later stage.
+const MAX_DEPTH: u32 = coralc_lexer::SYNTAX_NESTING_LIMIT;
+
+/// Ceiling on the tree spine that loop-built chains may reach. Higher than
+/// `MAX_DEPTH` because `a + b + ...` is not nesting, yet every stage that walks
+/// the finished tree recurses once per link, so the link count bounds it too.
+const MAX_SPINE: u32 = MAX_DEPTH * 8;
 
 /// Result of parsing one macro fragment from a token prefix.
 #[derive(Clone, Debug)]
@@ -77,7 +82,7 @@ fn parse_fragment_with<T>(
     FragmentOutput {
         node,
         consumed: parser.position,
-        diagnostics: parser.diagnostics,
+        diagnostics: parser.into_diagnostics(),
     }
 }
 
@@ -118,9 +123,10 @@ pub(super) struct Parser<'a> {
     /// Remaining half of a `>`, `>=`, `>>` or `>>=` token split while
     /// closing generic arguments.
     pending: Option<Token>,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: DiagnosticBudget,
     next_id: u32,
-    depth: u32,
+    nesting: u32,
+    spine: u32,
     allow_struct: bool,
 }
 
@@ -131,9 +137,10 @@ impl<'a> Parser<'a> {
             tokens,
             position: 0,
             pending: None,
-            diagnostics: Vec::new(),
+            diagnostics: DiagnosticBudget::new(),
             next_id: 0,
-            depth: 0,
+            nesting: 0,
+            spine: 0,
             allow_struct: true,
         }
     }
@@ -144,9 +151,10 @@ impl<'a> Parser<'a> {
             tokens: self.tokens,
             position: self.position,
             pending: self.pending,
-            diagnostics: Vec::new(),
+            diagnostics: DiagnosticBudget::new(),
             next_id: 0,
-            depth: 0,
+            nesting: 0,
+            spine: 0,
             allow_struct: self.allow_struct,
         }
     }
@@ -256,6 +264,11 @@ impl<'a> Parser<'a> {
 
     fn push(&mut self, diagnostic: Diagnostic) {
         self.diagnostics.push(diagnostic);
+    }
+
+    /// Diagnostics in source order plus the suppression summary.
+    fn into_diagnostics(self) -> Vec<Diagnostic> {
+        self.diagnostics.finish()
     }
 
     fn error(&mut self, message_id: &'static str, span: Span) -> Diagnostic {
@@ -435,24 +448,54 @@ impl<'a> Parser<'a> {
     }
 
     fn enter_depth(&mut self) -> bool {
-        if self.depth >= MAX_DEPTH {
-            let span = self.current().span;
-            let limit = i64::from(MAX_DEPTH);
-            let diagnostic = self
-                .error(messages::PARSE_RECURSION_LIMIT, span)
-                .with_arg("limit", limit);
-            self.push(diagnostic);
-            if !self.current().is_eof() {
-                self.bump();
-            }
+        let bounded = self.reserve_depth(self.current().span);
+        if !bounded && !self.current().is_eof() {
+            self.bump();
+        }
+        bounded
+    }
+
+    /// Reserves a nesting level without consuming a token, for entries that
+    /// cannot afford to drop the token they were handed.
+    fn reserve_depth(&mut self, span: Span) -> bool {
+        if self.nesting >= MAX_DEPTH {
+            self.report_depth_limit(span, MAX_DEPTH);
             return false;
         }
-        self.depth = self.depth.saturating_add(1);
+        self.nesting = self.nesting.saturating_add(1);
+        self.spine = self.spine.saturating_add(1);
         true
     }
 
+    /// Reports that syntax stopped growing at `limit`.
+    fn report_depth_limit(&mut self, span: Span, limit: u32) {
+        let diagnostic = self
+            .error(messages::PARSE_RECURSION_LIMIT, span)
+            .with_arg("limit", i64::from(limit));
+        self.push(diagnostic);
+    }
+
+    /// Charges one spine level to a link of a chain built by a loop. Left-
+    /// associative chains are not nesting, so they may outgrow `MAX_DEPTH`, but
+    /// they must stay bounded: the stages after the parser recurse per link.
+    fn chain_link(&mut self, links: &mut u32, span: Span) -> bool {
+        if self.spine >= MAX_SPINE {
+            self.report_depth_limit(span, MAX_SPINE);
+            return false;
+        }
+        self.spine = self.spine.saturating_add(1);
+        *links = links.saturating_add(1);
+        true
+    }
+
+    /// Hands back the spine levels a finished chain charged.
+    fn release_chain(&mut self, links: u32) {
+        self.spine = self.spine.saturating_sub(links);
+    }
+
     fn leave_depth(&mut self) {
-        self.depth = self.depth.saturating_sub(1);
+        self.nesting = self.nesting.saturating_sub(1);
+        self.spine = self.spine.saturating_sub(1);
     }
 
     fn dummy_expr(&mut self) -> Expr {

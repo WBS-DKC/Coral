@@ -23,13 +23,14 @@ use coralc_ast::items::{
     AssocTypeDecl, AssocTypeDef, Enum, ExternBlock, FnQualifiers, Function, ImplMethod, Item,
     ItemKind, MacroDef, Param, Proc, Struct, Tag, Trait, TraitSignature, TypeAlias, Union, Use,
 };
-use coralc_ast::node::{Ident, Lifetime, Literal};
-use coralc_ast::path::ExprPath;
+use coralc_ast::node::{Ident, Lifetime, Literal, Node, NodeId};
+use coralc_ast::path::{ExprPath, ExprPathKind};
 use coralc_ast::patterns::Pattern;
 use coralc_ast::statements::{Block, LetOp};
 use coralc_ast::tags::TagExpr;
 use coralc_ast::types::Type;
-use coralc_diag::Diagnostic;
+use coralc_diag::{Diagnostic, DiagnosticBudget, messages};
+use coralc_lexer::SYNTAX_NESTING_LIMIT;
 use coralc_lexer::token::TokenTree;
 use coralc_span::{SourceFile, Span};
 
@@ -701,6 +702,14 @@ pub enum HirClosureBody {
     },
 }
 
+/// Syntax nesting the lowering pass accepts.
+///
+/// Each macro fragment is parsed with a fresh parser budget, so the lowered
+/// graph can nest deeper than any single parse; the bound is a small multiple
+/// of the shared syntax limit so such programs are reported instead of
+/// overflowing the stack.
+const MAX_LOWER_DEPTH: u32 = SYNTAX_NESTING_LIMIT * 4;
+
 /// Result of lowering one file.
 #[derive(Clone, Debug, Default)]
 pub struct LowerOutput {
@@ -734,12 +743,15 @@ pub fn lower_from(
         cfg,
         source,
         next_id: base,
-        diagnostics: Vec::new(),
+        next_node_id: u32::MAX,
+        diagnostics: DiagnosticBudget::new(),
+        depth: 0,
+        depth_reported: false,
     };
     let items = lowerer.lower_items(&file.kind.items);
     LowerOutput {
         krate: HirCrate { items },
-        diagnostics: lowerer.diagnostics,
+        diagnostics: lowerer.diagnostics.finish(),
         node_count: lowerer.next_id - base,
     }
 }
@@ -748,7 +760,10 @@ struct Lowerer<'a> {
     cfg: &'a CfgSet,
     source: &'a SourceFile,
     next_id: u32,
-    diagnostics: Vec<Diagnostic>,
+    next_node_id: u32,
+    diagnostics: DiagnosticBudget,
+    depth: u32,
+    depth_reported: bool,
 }
 
 impl Lowerer<'_> {
@@ -756,6 +771,67 @@ impl Lowerer<'_> {
         let id = HirId(self.next_id);
         self.next_id += 1;
         HirNode { id, span, kind }
+    }
+
+    /// Reserves one nesting level; past the budget it reports and recovers.
+    fn enter_depth(&mut self, span: Span) -> bool {
+        if self.depth >= MAX_LOWER_DEPTH {
+            if !self.depth_reported {
+                self.depth_reported = true;
+                let diagnostic =
+                    Diagnostic::error(messages::PARSE_CODE, messages::PARSE_RECURSION_LIMIT, span)
+                        .with_arg("limit", i64::from(MAX_LOWER_DEPTH));
+                self.diagnostics.push(diagnostic);
+            }
+            return false;
+        }
+        self.depth = self.depth.saturating_add(1);
+        true
+    }
+
+    fn leave_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Placeholder for an expression subtree below the nesting budget.
+    fn dummy_expr(&mut self, span: Span) -> HirExpr {
+        self.node(
+            span,
+            HirExprKind::Break {
+                label: None,
+                value: None,
+            },
+        )
+    }
+
+    /// Placeholder for a place subtree below the nesting budget.
+    fn dummy_place(&mut self, span: Span) -> HirPlace {
+        let path = Node::new(
+            self.synthetic_node_id(),
+            span,
+            ExprPathKind::Plain {
+                leading_colon: false,
+                segments: Vec::new(),
+            },
+        );
+        self.node(span, HirPlaceKind::Path(path))
+    }
+
+    /// Ids for synthesized nodes; the parser counts up from zero.
+    fn synthetic_node_id(&mut self) -> NodeId {
+        self.next_node_id = self.next_node_id.saturating_sub(1);
+        NodeId::new(self.next_node_id)
+    }
+
+    /// Placeholder for a block below the nesting budget.
+    fn dummy_block(&mut self, span: Span) -> HirBlock {
+        self.node(
+            span,
+            HirBlockKind {
+                statements: Vec::new(),
+                tail: None,
+            },
+        )
     }
 
     fn attrs_enabled(&mut self, attrs: &[Attribute]) -> bool {
@@ -779,6 +855,15 @@ impl Lowerer<'_> {
     }
 
     fn lower_item(&mut self, item: &Item) -> Option<HirItem> {
+        if !self.enter_depth(item.span) {
+            return None;
+        }
+        let lowered = self.lower_item_inner(item);
+        self.leave_depth();
+        lowered
+    }
+
+    fn lower_item_inner(&mut self, item: &Item) -> Option<HirItem> {
         if let Some(attrs) = cfg::item_attributes(item)
             && !self.attrs_enabled(attrs)
         {
@@ -956,6 +1041,15 @@ impl Lowerer<'_> {
     }
 
     fn lower_block(&mut self, block: &Block) -> HirBlock {
+        if !self.enter_depth(block.span) {
+            return self.dummy_block(block.span);
+        }
+        let lowered = self.lower_block_inner(block);
+        self.leave_depth();
+        lowered
+    }
+
+    fn lower_block_inner(&mut self, block: &Block) -> HirBlock {
         let mut statements = Vec::new();
         for statement in &block.kind.statements {
             if let Some(statement) = self.lower_stmt(statement) {
@@ -971,6 +1065,15 @@ impl Lowerer<'_> {
     }
 
     fn lower_stmt(&mut self, statement: &coralc_ast::statements::Stmt) -> Option<HirStmt> {
+        if !self.enter_depth(statement.span) {
+            return None;
+        }
+        let lowered = self.lower_stmt_inner(statement);
+        self.leave_depth();
+        lowered
+    }
+
+    fn lower_stmt_inner(&mut self, statement: &coralc_ast::statements::Stmt) -> Option<HirStmt> {
         let kind = match &statement.kind {
             coralc_ast::statements::StmtKind::Empty => HirStmtKind::Empty,
             coralc_ast::statements::StmtKind::Let { pattern, ty, init } => HirStmtKind::Let {
@@ -1127,6 +1230,20 @@ impl Lowerer<'_> {
         condition: &coralc_ast::expressions::Expr,
         loops: &mut Vec<Option<String>>,
     ) {
+        if !self.enter_depth(block.span) {
+            return;
+        }
+        self.rewrite_continues_in_block_inner(block, do_while_label, condition, loops);
+        self.leave_depth();
+    }
+
+    fn rewrite_continues_in_block_inner(
+        &mut self,
+        block: &mut HirBlock,
+        do_while_label: &Option<Lifetime>,
+        condition: &coralc_ast::expressions::Expr,
+        loops: &mut Vec<Option<String>>,
+    ) {
         for statement in &mut block.kind.statements {
             self.rewrite_continues_in_stmt(statement, do_while_label, condition, loops);
         }
@@ -1136,6 +1253,20 @@ impl Lowerer<'_> {
     }
 
     fn rewrite_continues_in_stmt(
+        &mut self,
+        statement: &mut HirStmt,
+        do_while_label: &Option<Lifetime>,
+        condition: &coralc_ast::expressions::Expr,
+        loops: &mut Vec<Option<String>>,
+    ) {
+        if !self.enter_depth(statement.span) {
+            return;
+        }
+        self.rewrite_continues_in_stmt_inner(statement, do_while_label, condition, loops);
+        self.leave_depth();
+    }
+
+    fn rewrite_continues_in_stmt_inner(
         &mut self,
         statement: &mut HirStmt,
         do_while_label: &Option<Lifetime>,
@@ -1166,6 +1297,20 @@ impl Lowerer<'_> {
         condition: &coralc_ast::expressions::Expr,
         loops: &mut Vec<Option<String>>,
     ) {
+        if !self.enter_depth(place.span) {
+            return;
+        }
+        self.rewrite_continues_in_place_inner(place, do_while_label, condition, loops);
+        self.leave_depth();
+    }
+
+    fn rewrite_continues_in_place_inner(
+        &mut self,
+        place: &mut HirPlace,
+        do_while_label: &Option<Lifetime>,
+        condition: &coralc_ast::expressions::Expr,
+        loops: &mut Vec<Option<String>>,
+    ) {
         match &mut place.kind {
             HirPlaceKind::Path(_) => {}
             HirPlaceKind::Field { base, .. } | HirPlaceKind::Deref(base) => {
@@ -1179,6 +1324,20 @@ impl Lowerer<'_> {
     }
 
     fn rewrite_continues_in_expr(
+        &mut self,
+        expr: &mut HirExpr,
+        do_while_label: &Option<Lifetime>,
+        condition: &coralc_ast::expressions::Expr,
+        loops: &mut Vec<Option<String>>,
+    ) {
+        if !self.enter_depth(expr.span) {
+            return;
+        }
+        self.rewrite_continues_in_expr_inner(expr, do_while_label, condition, loops);
+        self.leave_depth();
+    }
+
+    fn rewrite_continues_in_expr_inner(
         &mut self,
         expr: &mut HirExpr,
         do_while_label: &Option<Lifetime>,
@@ -1415,6 +1574,15 @@ impl Lowerer<'_> {
     }
 
     fn lower_place(&mut self, place: &coralc_ast::statements::Place) -> HirPlace {
+        if !self.enter_depth(place.span) {
+            return self.dummy_place(place.span);
+        }
+        let lowered = self.lower_place_inner(place);
+        self.leave_depth();
+        lowered
+    }
+
+    fn lower_place_inner(&mut self, place: &coralc_ast::statements::Place) -> HirPlace {
         let kind = match &place.kind {
             coralc_ast::statements::PlaceKind::Path(path) => HirPlaceKind::Path(path.clone()),
             coralc_ast::statements::PlaceKind::Field { base, field } => HirPlaceKind::Field {
@@ -1433,6 +1601,15 @@ impl Lowerer<'_> {
     }
 
     fn lower_expr(&mut self, expr: &coralc_ast::expressions::Expr) -> HirExpr {
+        if !self.enter_depth(expr.span) {
+            return self.dummy_expr(expr.span);
+        }
+        let lowered = self.lower_expr_inner(expr);
+        self.leave_depth();
+        lowered
+    }
+
+    fn lower_expr_inner(&mut self, expr: &coralc_ast::expressions::Expr) -> HirExpr {
         use coralc_ast::expressions::ExprKind;
         let kind = match &expr.kind {
             ExprKind::Literal(literal) => HirExprKind::Literal(literal.clone()),

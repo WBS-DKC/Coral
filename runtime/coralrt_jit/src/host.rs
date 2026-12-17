@@ -78,6 +78,8 @@ pub extern "C" fn coral_profile_hit(id: u64) {
 /// call, or null with `length == 0`.
 pub unsafe extern "C" fn coral_write(stream: i32, buffer: *const u8, length: usize) -> i32 {
     let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the `unsafe extern` contract makes `buffer` readable for
+        // `length` bytes, or null with `length == 0`.
         let Some(bytes) = (unsafe { slice(buffer, length) }) else {
             return -1;
         };
@@ -103,6 +105,8 @@ pub unsafe extern "C" fn coral_write(stream: i32, buffer: *const u8, length: usi
 /// call, or null with `length == 0`.
 pub unsafe extern "C" fn coral_panic(buffer: *const u8, length: usize) -> ! {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the `unsafe extern` contract makes `buffer` readable for
+        // `length` bytes, or null with `length == 0`.
         if let Some(bytes) = unsafe { slice(buffer, length) } {
             let mut stderr = io::stderr();
             let _ = stderr.write_all(bytes).and_then(|()| stderr.flush());

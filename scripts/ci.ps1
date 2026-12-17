@@ -79,6 +79,21 @@ if ($llvmPrefix) {
     # would make every path probe fail; tolerate them.
     $llvmPrefix = $llvmPrefix.Trim().Trim('"')
 }
+# Candidate directories mirror the breadth of `scripts/ci.sh`'s Unix probe list
+# (system keg, versioned keg, `@`-keg, …): the official installer lands in
+# `C:\Program Files\LLVM`, MSYS-style copies in `C:\LLVM`, and the self-built
+# `/MD` static 21.1.8 this project documents for every Windows gate run lives in
+# `C:\LLVM-21-md`. Probing only the first two silently skipped the LLVM stages on
+# the gate host and over-reported a clean run, so the documented locations come
+# first.
+$llvmCandidates = @("C:\LLVM-21-md", "C:\LLVM-21", "C:\llvm-21-md", "D:\LLVM-21-md",
+                    "C:\Program Files\LLVM", "C:\Program Files (x86)\LLVM", "C:\LLVM")
+if ($env:LOCALAPPDATA) {
+    $llvmCandidates += (Join-Path $env:LOCALAPPDATA "Programs\LLVM")
+}
+if ($env:USERPROFILE) {
+    $llvmCandidates += (Join-Path $env:USERPROFILE "scoop\apps\llvm\current")
+}
 $llvmRejected = ""
 if ($llvmPrefix) {
     if (-not (Test-LlvmUsable $llvmPrefix)) {
@@ -87,7 +102,7 @@ if ($llvmPrefix) {
     }
 }
 else {
-    foreach ($candidate in @("C:\Program Files\LLVM", "C:\LLVM")) {
+    foreach ($candidate in $llvmCandidates) {
         if (Test-Path (Join-Path $candidate "bin\llvm-config.exe")) {
             if (Test-LlvmUsable $candidate) {
                 $llvmPrefix = $candidate
@@ -97,6 +112,21 @@ else {
         }
     }
 }
+# `llvm-config` on PATH is the last resort, like `llvm-config-21` in ci.sh.
+if (-not $llvmPrefix) {
+    foreach ($tool in @("llvm-config", "llvm-config-21", "llvm-config.exe")) {
+        $command = Get-Command $tool -ErrorAction SilentlyContinue
+        if (-not $command) {
+            continue
+        }
+        $candidate = Split-Path -Parent (Split-Path -Parent $command.Source)
+        if (Test-LlvmUsable $candidate) {
+            $llvmPrefix = $candidate
+            break
+        }
+        $llvmRejected = $candidate
+    }
+}
 $driverLlvmArgs = @()
 if ($llvmPrefix) {
     $env:LLVM_SYS_211_PREFIX = $llvmPrefix
@@ -104,10 +134,20 @@ if ($llvmPrefix) {
     $driverLlvmArgs = @("-p", "coralc_driver", "--features", "llvm")
 }
 elseif ($llvmRejected) {
-    Write-Host "==> LLVM at $llvmRejected is not LLVM 21: building the backend stub and skipping the driver's llvm feature."
+    Write-Host ""
+    Write-Host ">>> LLVM STAGES SKIPPED: the LLVM at $llvmRejected is not a usable LLVM 21"
+    Write-Host ">>> (llvm-config missing or its --version is not 21.*), so the backend stub is"
+    Write-Host ">>> built and the driver's llvm feature plus the LLVM clippy/test/doc stages are"
+    Write-Host ">>> NOT part of this run - a green result here does not cover the LLVM backend."
+    Write-Host ">>> Probed: $($llvmCandidates -join ', ') and llvm-config on PATH."
 }
 else {
-    Write-Host "==> LLVM 21 not found: building the backend stub and skipping the driver's llvm feature."
+    Write-Host ""
+    Write-Host ">>> LLVM STAGES SKIPPED: no LLVM 21 installation was found, so the backend stub"
+    Write-Host ">>> is built and the driver's llvm feature plus the LLVM clippy/test/doc stages"
+    Write-Host ">>> are NOT part of this run - a green result here does not cover the LLVM backend."
+    Write-Host ">>> Probed: $($llvmCandidates -join ', ') and llvm-config on PATH."
+    Write-Host ">>> Set LLVM_SYS_211_PREFIX to an LLVM 21 prefix to include them."
 }
 
 Start-Stage "cargo fmt --all -- --check"
@@ -214,6 +254,29 @@ Assert-LastExit
 Start-Stage "cargo build (coralrt_core)"
 cargo build --manifest-path $runtimeManifest --locked 2>&1 | Tee-Object -FilePath $ciLog -Append | Out-Host
 Assert-LastExit
+
+# Hybrid executables (`--emit=exe` with `#[jit]` code, design §12.5) link a
+# second static library, `coralrt_jit`, whose `staticlib` variant only exists as
+# an artifact when the package itself is built. Same stage and position as
+# `scripts/ci.sh`; without it the driver's hybrid tests skip silently below.
+Start-Stage "cargo build (coralrt_jit)"
+cargo build -p coralrt_jit --locked 2>&1 | Tee-Object -FilePath $ciLog -Append | Out-Host
+Assert-LastExit
+
+# The skip is silent by design (`compile_executable_with` reads "was not found"
+# as a host that cannot link and returns), so a green `cargo test` would hide a
+# missing static library and with it the whole hybrid tier. Fail the run instead
+# when the artifact the linker discovers is still absent; the names cover MSVC
+# and GNU toolchain hosts, the directories the two profiles the driver searches.
+$jitLibraries = @("target\debug\coralrt_jit.lib", "target\debug\libcoralrt_jit.a",
+                  "target\release\coralrt_jit.lib", "target\release\libcoralrt_jit.a")
+$jitLibrary = $jitLibraries | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $jitLibrary) {
+    $script:StageName = "coralrt_jit staticlib check"
+    Write-Host "::error title=ci.ps1 failed (coralrt_jit staticlib check)::none of $($jitLibraries -join ', ') exists; the hybrid-executable tests would skip instead of running"
+    exit 1
+}
+Write-Host "coralrt_jit static library: $jitLibrary"
 
 Start-Stage "cargo test"
 cargo test --workspace --all-targets --locked 2>&1 | Tee-Object -FilePath $ciLog -Append | Out-Host

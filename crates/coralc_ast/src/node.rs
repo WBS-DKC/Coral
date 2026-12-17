@@ -20,7 +20,9 @@ impl fmt::Display for NodeId {
 }
 
 /// One AST node with its identity, source span and payload.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` is hand-written in [`fn@crate::dump`] to bound how deep a dump nests.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Node<K> {
     /// Stable node identity.
     pub id: NodeId,

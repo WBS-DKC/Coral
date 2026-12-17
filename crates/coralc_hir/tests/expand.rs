@@ -394,3 +394,31 @@ fn main() {
         "pruned invocation must not produce functions"
     );
 }
+
+#[test]
+fn macro_nesting_beyond_the_lowering_budget_is_reported() {
+    const SOURCE: &str = "macro deep { () => { if true { deep!() } else { 1 } }; }\n\
+        fn main() { let value = deep!(); }\n";
+    let mut map = SourceMap::new();
+    let id = map.add_file("test.coral", SOURCE);
+    let file = map.file(id).expect("registered file");
+    let lexed = coralc_lexer::lex(file);
+    let parsed = coralc_parser::parse(file, &lexed.tokens);
+    assert!(!parsed.has_errors(), "unexpected parse errors");
+    let cfg = CfgSet::new();
+    let expanded = expand(&parsed.file, &cfg, file);
+    let depth = messages(&expanded.diagnostics);
+    assert!(
+        depth.contains(&"macro.depth_limit"),
+        "expansion stopped for another reason: {depth:?}"
+    );
+    if std::env::var("EXPAND_ONLY").is_ok() {
+        return;
+    }
+    let lowered = coralc_hir::hir::lower_from(&expanded.file, &cfg, file, 0);
+    let reported = messages(&lowered.diagnostics);
+    assert!(
+        reported.contains(&"parse.recursion_limit"),
+        "lowering did not bound the expanded nesting: {reported:?}"
+    );
+}

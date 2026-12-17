@@ -17,6 +17,9 @@
     "cfg.invalid_when": {
       "text": "`#[when]` 需要括号包裹的配置标签表达式"
     },
+    "diag.too_many_diagnostics": {
+      "text": "超出上限 {limit} 后又有 {count} 条诊断被抑制"
+    },
     "io.read_failed": {
       "text": "无法读取 `{path}`：{error}"
     },
@@ -213,7 +216,7 @@
       "text": "闭区间必须写出下界"
     },
     "parse.recursion_limit": {
-      "text": "语法嵌套深度超过上限 {limit}"
+      "text": "语法深度超过上限 {limit}"
     },
     "parse.struct_update_unsupported": {
       "text": "不支持结构体更新语法 `..base`"

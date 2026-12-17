@@ -14,11 +14,11 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use coralc_typeck::Ty;
+use coralc_typeck::{ConstArgTy, Ty};
 
 use crate::model::{
-    BasicBlock, BlockId, Body, Local, Operand, Place, Projection, Rvalue, Statement, StatementKind,
-    Storage, Terminator, TerminatorKind,
+    AggregateKind, BasicBlock, BlockId, Body, Local, Operand, Place, Projection, Rvalue, Statement,
+    StatementKind, Storage, Terminator, TerminatorKind,
 };
 
 /// One structural problem in a body.
@@ -107,6 +107,47 @@ fn verify_block(body: &Body, index: BlockId, block: &BasicBlock, errors: &mut Ve
     }
 }
 
+/// Compares a whole-local array construction with the constant length the
+/// destination declares; a disagreement is a lowering defect, never a user type
+/// error, because the type checker rejects mismatched arrays first.
+fn check_array_length(
+    body: &Body,
+    index: BlockId,
+    place: &Place,
+    rvalue: &Rvalue,
+    errors: &mut Vec<VerifyError>,
+) {
+    if !place.projections.is_empty() {
+        return;
+    }
+    let Some(declared) = body
+        .locals
+        .get(place.local)
+        .and_then(|local| match &local.ty {
+            Ty::Array(_, ConstArgTy::Literal(text)) => text.parse::<u64>().ok(),
+            _ => None,
+        })
+    else {
+        return;
+    };
+    let actual = match rvalue {
+        Rvalue::Repeat(_, count) => count.parse::<u64>().ok(),
+        Rvalue::Aggregate(AggregateKind::Array, operands) => u64::try_from(operands.len()).ok(),
+        _ => None,
+    };
+    if let Some(actual) = actual
+        && actual != declared
+    {
+        errors.push(VerifyError {
+            block: Some(index),
+            message: format!(
+                "local _{local} declares an array of {declared} elements but is assigned {actual}",
+                local = place.local
+            ),
+        });
+    }
+}
+
 fn verify_statement(
     body: &Body,
     index: BlockId,
@@ -119,6 +160,7 @@ fn verify_statement(
         }
         StatementKind::Assign(place, rvalue) => {
             check_place(place, body, index, "assignment target", errors);
+            check_array_length(body, index, place, rvalue, errors);
             match rvalue {
                 Rvalue::Use(operand) | Rvalue::Cast(operand, _) | Rvalue::Repeat(operand, _) => {
                     check_operand(operand, body, index, "rvalue", errors);
@@ -172,12 +214,21 @@ fn verify_terminator(
             check_target(*otherwise, body, index, errors);
         }
         TerminatorKind::Call {
+            callee,
             args,
             dest,
             target,
             unwind,
-            ..
         } => {
+            if let Some(name) = callee.as_indirect() {
+                errors.push(VerifyError {
+                    block: Some(index),
+                    message: format!(
+                        "indirect call of `{name}` is unsupported: a call through a function \
+                         value drops the captured environment of its closure"
+                    ),
+                });
+            }
             for arg in args {
                 check_operand(arg, body, index, "call argument", errors);
             }

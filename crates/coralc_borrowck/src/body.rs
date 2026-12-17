@@ -1154,30 +1154,62 @@ fn operand_origins(state: &TaintState, operand: &Operand) -> BTreeSet<Local> {
 /// Returns whether values of `ty` may carry a reference into local storage, so
 /// that returning one could dangle.
 fn ty_contains_reference(ty: &Ty) -> bool {
-    match ty {
-        Ty::Ref { .. } => true,
-        Ty::Vec(inner) | Ty::Slice(inner) | Ty::Array(inner, _) => ty_contains_reference(inner),
-        Ty::Tuple(items) => items.iter().any(ty_contains_reference),
-        Ty::Ptr { .. } => true,
-        // Function pointers are plain addresses; taint tracking does not apply.
-        Ty::Fn { .. } => false,
-        // Trait objects, projections, and unresolved types are treated
-        // conservatively so the escape check never silently disappears.
-        Ty::Dyn(_) | Ty::ImplTrait(_) | Ty::Projection { .. } => true,
-        Ty::Param { .. } | Ty::SelfType | Ty::Infer(_) | Ty::Error => true,
-        Ty::Adt { args, .. } | Ty::External { args, .. } => args.iter().any(|arg| match arg {
-            GenericArgTy::Type(ty) => ty_contains_reference(ty),
-            GenericArgTy::Assoc { ty, .. } => ty_contains_reference(ty),
-            GenericArgTy::Region(_) | GenericArgTy::Const(_) => false,
-        }),
-        Ty::Unit
-        | Ty::Never
-        | Ty::Bool
-        | Ty::Char
-        | Ty::Int(_)
-        | Ty::Uint(_)
-        | Ty::Float(_)
-        | Ty::Str
-        | Ty::String => false,
+    // Iterative descent: nested-tuple drop scaffolding must not turn the
+    // type's depth into stack depth.
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        match ty {
+            Ty::Ref { .. } | Ty::Ptr { .. } => return true,
+            Ty::Vec(inner) | Ty::Slice(inner) | Ty::Array(inner, _) => pending.push(inner),
+            Ty::Tuple(items) => pending.extend(items.iter()),
+            // Function pointers are plain addresses; taint tracking does not apply.
+            Ty::Fn { .. } => {}
+            // Trait objects, projections, and unresolved types are treated
+            // conservatively so the escape check never silently disappears.
+            Ty::Dyn(_) | Ty::ImplTrait(_) | Ty::Projection { .. } => return true,
+            Ty::Param { .. } | Ty::SelfType | Ty::Infer(_) | Ty::Error => return true,
+            Ty::Adt { args, .. } | Ty::External { args, .. } => {
+                for arg in args {
+                    match arg {
+                        GenericArgTy::Type(ty) => pending.push(ty),
+                        GenericArgTy::Assoc { ty, .. } => pending.push(ty),
+                        GenericArgTy::Region(_) | GenericArgTy::Const(_) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coralc_typeck::UintTy;
+
+    fn tuple_nest(depth: usize, leaf: Ty) -> Ty {
+        let mut ty = leaf;
+        for _ in 0..depth {
+            ty = Ty::Tuple(vec![ty]);
+        }
+        ty
+    }
+
+    #[test]
+    fn nested_tuple_scan_accepts_depth_64_and_512() {
+        assert!(!ty_contains_reference(&tuple_nest(64, Ty::Unit)));
+        assert!(!ty_contains_reference(&tuple_nest(
+            512,
+            Ty::Uint(UintTy::U8)
+        )));
+    }
+
+    #[test]
+    fn nested_tuple_scan_finds_marker_far_below_without_overflowing() {
+        // 2k nesting is far past any pipeline-capped type; recursive Ty
+        // drop bounds how deep a unit test can build, not the scan.
+        assert!(ty_contains_reference(&tuple_nest(2_048, Ty::Error)));
+        assert!(!ty_contains_reference(&tuple_nest(2_048, Ty::Unit)));
     }
 }

@@ -110,9 +110,14 @@ impl Parser<'_> {
                 inclusive,
             },
         );
+        let mut links: u32 = 0;
         while self.at_punct(Punct::DotDot) || self.at_punct(Punct::DotDotEq) {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             range = self.parse_chained_range(range);
         }
+        self.release_chain(links);
         range
     }
 
@@ -134,9 +139,14 @@ impl Parser<'_> {
                 inclusive,
             },
         );
+        let mut links: u32 = 0;
         while self.at_punct(Punct::DotDot) || self.at_punct(Punct::DotDotEq) {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             range = self.parse_chained_range(range);
         }
+        self.release_chain(links);
         range
     }
 
@@ -163,21 +173,31 @@ impl Parser<'_> {
 
     fn parse_or(&mut self) -> Expr {
         let mut left = self.parse_and();
+        let mut links: u32 = 0;
         while let TokenKind::Punct(Punct::OrOr) = self.current().kind {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             let op_span = self.bump().span;
             let right = self.parse_and();
             left = self.make_binary(BinaryOpKind::Or, op_span, left, right);
         }
+        self.release_chain(links);
         left
     }
 
     fn parse_and(&mut self) -> Expr {
         let mut left = self.parse_compare();
+        let mut links: u32 = 0;
         while let TokenKind::Punct(Punct::AndAnd) = self.current().kind {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             let op_span = self.bump().span;
             let right = self.parse_compare();
             left = self.make_binary(BinaryOpKind::And, op_span, left, right);
         }
+        self.release_chain(links);
         left
     }
 
@@ -189,13 +209,18 @@ impl Parser<'_> {
         let op_span = self.bump().span;
         let right = self.parse_bitor();
         let mut expr = self.make_binary(kind, op_span, left, right);
+        let mut links: u32 = 1;
         while let Some(kind) = self.compare_op() {
             let op_span = self.current().span;
+            if !self.chain_link(&mut links, op_span) {
+                break;
+            }
             self.emit_error(messages::PARSE_CHAINED_COMPARISON, op_span);
             self.bump();
             let right = self.parse_bitor();
             expr = self.make_binary(kind, op_span, expr, right);
         }
+        self.release_chain(links);
         expr
     }
 
@@ -213,66 +238,92 @@ impl Parser<'_> {
 
     fn parse_bitor(&mut self) -> Expr {
         let mut left = self.parse_bitxor();
+        let mut links: u32 = 0;
         while let TokenKind::Punct(Punct::Pipe) = self.current().kind {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             let op_span = self.bump().span;
             let right = self.parse_bitxor();
             left = self.make_binary(BinaryOpKind::BitOr, op_span, left, right);
         }
+        self.release_chain(links);
         left
     }
 
     fn parse_bitxor(&mut self) -> Expr {
         let mut left = self.parse_bitand();
+        let mut links: u32 = 0;
         while let TokenKind::Punct(Punct::Caret) = self.current().kind {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             let op_span = self.bump().span;
             let right = self.parse_bitand();
             left = self.make_binary(BinaryOpKind::BitXor, op_span, left, right);
         }
+        self.release_chain(links);
         left
     }
 
     fn parse_bitand(&mut self) -> Expr {
         let mut left = self.parse_shift();
+        let mut links: u32 = 0;
         while let TokenKind::Punct(Punct::Amp) = self.current().kind {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             let op_span = self.bump().span;
             let right = self.parse_shift();
             left = self.make_binary(BinaryOpKind::BitAnd, op_span, left, right);
         }
+        self.release_chain(links);
         left
     }
 
     fn parse_shift(&mut self) -> Expr {
         let mut left = self.parse_add();
+        let mut links: u32 = 0;
         loop {
             let kind = match self.current().kind {
                 TokenKind::Punct(Punct::Shl) => BinaryOpKind::Shl,
                 TokenKind::Punct(Punct::Shr) => BinaryOpKind::Shr,
                 _ => break,
             };
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             let op_span = self.bump().span;
             let right = self.parse_add();
             left = self.make_binary(kind, op_span, left, right);
         }
+        self.release_chain(links);
         left
     }
 
     fn parse_add(&mut self) -> Expr {
         let mut left = self.parse_mul();
+        let mut links: u32 = 0;
         loop {
             let kind = match self.current().kind {
                 TokenKind::Punct(Punct::Plus) => BinaryOpKind::Add,
                 TokenKind::Punct(Punct::Minus) => BinaryOpKind::Sub,
                 _ => break,
             };
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             let op_span = self.bump().span;
             let right = self.parse_mul();
             left = self.make_binary(kind, op_span, left, right);
         }
+        self.release_chain(links);
         left
     }
 
     fn parse_mul(&mut self) -> Expr {
         let mut left = self.parse_cast();
+        let mut links: u32 = 0;
         loop {
             let kind = match self.current().kind {
                 TokenKind::Punct(Punct::Star) => BinaryOpKind::Mul,
@@ -281,16 +332,24 @@ impl Parser<'_> {
                 TokenKind::Punct(Punct::At) => BinaryOpKind::MatMul,
                 _ => break,
             };
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             let op_span = self.bump().span;
             let right = self.parse_cast();
             left = self.make_binary(kind, op_span, left, right);
         }
+        self.release_chain(links);
         left
     }
 
     fn parse_cast(&mut self) -> Expr {
         let mut expr = self.parse_unary();
+        let mut links: u32 = 0;
         while let TokenKind::Keyword(Keyword::As) = self.current().kind {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             self.bump();
             let ty = self.parse_type();
             let span = self.span_from(expr.span, ty.span);
@@ -302,6 +361,7 @@ impl Parser<'_> {
                 },
             );
         }
+        self.release_chain(links);
         expr
     }
 
@@ -380,7 +440,11 @@ impl Parser<'_> {
 
     fn parse_postfix(&mut self) -> Expr {
         let mut expr = self.parse_primary();
+        let mut links: u32 = 0;
         loop {
+            if !self.chain_link(&mut links, self.current().span) {
+                break;
+            }
             match self.current().kind {
                 TokenKind::Punct(Punct::Dot) => {
                     self.bump();
@@ -437,6 +501,7 @@ impl Parser<'_> {
                 _ => break,
             }
         }
+        self.release_chain(links);
         expr
     }
 
@@ -791,6 +856,16 @@ impl Parser<'_> {
     }
 
     fn parse_if(&mut self) -> Expr {
+        let open = self.current().span;
+        if !self.reserve_depth(open) {
+            return self.dummy_expr();
+        }
+        let expr = self.parse_if_inner();
+        self.leave_depth();
+        expr
+    }
+
+    fn parse_if_inner(&mut self) -> Expr {
         let start = self.bump().span;
         let condition = self.parse_head_expression();
         let then_branch = self.parse_block();
