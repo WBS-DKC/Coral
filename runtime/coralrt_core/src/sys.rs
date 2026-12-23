@@ -20,6 +20,8 @@ pub(crate) enum Stream {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WriteError {
     /// The stream is not reachable: no handle, or a rejected descriptor.
+    /// Only the Windows path constructs it; Unix `write` fails with an errno.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Unavailable,
     /// The call succeeded but consumed no byte, so retrying cannot progress.
     NoProgress,
@@ -152,7 +154,7 @@ mod platform {
         fn _exit(code: i32) -> !;
     }
 
-    /// Thread-local `errno` slot of the host C library.
+    // Thread-local `errno` slot of the host C library.
     unsafe extern "C" {
         #[cfg(target_vendor = "apple")]
         #[link_name = "__error"]
