@@ -160,17 +160,6 @@ mod tests {
         SymbolFlags, SymbolKind, SymbolScope,
     };
 
-    /// Mach-O spells C symbols with a leading underscore, which the loader strips.
-    fn spelled(name: &[u8], macho: bool) -> Vec<u8> {
-        if macho {
-            let mut with_underscore = b"_".to_vec();
-            with_underscore.extend_from_slice(name);
-            with_underscore
-        } else {
-            name.to_vec()
-        }
-    }
-
     /// Builds a host-shaped one-section object exporting `coral_probe` at
     /// offset 0 of `text`; `import` optionally becomes an undefined symbol
     /// referenced by a 64-bit absolute relocation at offset 0. The embedded
@@ -187,8 +176,9 @@ mod tests {
         };
         let section = object.add_section(segment, name, SectionKind::Text);
         object.append_section_data(section, text, 16);
+        // The writer's default mangling adds the Mach-O `_` prefix itself.
         object.add_symbol(Symbol {
-            name: spelled(b"coral_probe", macho),
+            name: b"coral_probe".to_vec(),
             value: 0,
             size: 0,
             kind: SymbolKind::Text,
@@ -199,7 +189,7 @@ mod tests {
         });
         if let Some(name) = import {
             let symbol = object.add_symbol(Symbol {
-                name: spelled(name, macho),
+                name: name.to_vec(),
                 value: 0,
                 size: 0,
                 kind: SymbolKind::Text,

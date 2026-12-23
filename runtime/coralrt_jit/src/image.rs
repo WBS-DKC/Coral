@@ -920,10 +920,21 @@ mod tests {
         use object::{Architecture, Endianness, RelocationEncoding, SymbolKind};
 
         let mut object = Object::new(format, Architecture::X86_64, Endianness::Little);
-        let text_id = object.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+        // Mach-O readers classify sections by segment/name, not header flags.
+        let ((text_seg, text_name), (data_seg, data_name)) = if format == BinaryFormat::MachO {
+            (
+                (b"__TEXT".to_vec(), b"__text".to_vec()),
+                (b"__TEXT".to_vec(), b"__const".to_vec()),
+            )
+        } else {
+            (
+                (Vec::new(), b".text".to_vec()),
+                (Vec::new(), b".rodata".to_vec()),
+            )
+        };
+        let text_id = object.add_section(text_seg, text_name, SectionKind::Text);
         object.append_section_data(text_id, text, 16);
-        let data_id =
-            object.add_section(Vec::new(), b".rodata".to_vec(), SectionKind::ReadOnlyData);
+        let data_id = object.add_section(data_seg, data_name, SectionKind::ReadOnlyData);
         object.append_section_data(data_id, rodata, 1);
         let mut symbol_ids = BTreeMap::new();
         add_fixture_symbols(
@@ -1419,11 +1430,7 @@ mod tests {
         let section = object.add_section(segment, name, SectionKind::Text);
         object.append_section_data(section, text, align);
         let symbol = object.add_symbol(Symbol {
-            name: if macho {
-                b"_coral_main".to_vec()
-            } else {
-                b"coral_main".to_vec()
-            },
+            name: b"coral_main".to_vec(),
             value: symbol_value,
             size: 0,
             kind: SymbolKind::Text,
